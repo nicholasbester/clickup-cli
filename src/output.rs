@@ -57,11 +57,14 @@ impl OutputConfig {
                     .map(|&f| f.strip_suffix('?').unwrap_or(f))
                     .collect();
                 if !self.no_header {
-                    println!("{}", names.join(","));
+                    let header: Vec<String> = names.iter().map(|f| csv_field(f)).collect();
+                    println!("{}", header.join(","));
                 }
                 for item in items {
-                    let row: Vec<String> =
-                        names.iter().map(|&f| flatten_value(item.get(f))).collect();
+                    let row: Vec<String> = names
+                        .iter()
+                        .map(|&f| csv_field(&flatten_value(item.get(f))))
+                        .collect();
                     println!("{}", row.join(","));
                 }
             }
@@ -96,6 +99,43 @@ impl OutputConfig {
         } else {
             println!("{}", message);
         }
+    }
+}
+
+/// Return the object under `key` when ClickUp wraps a single resource in an
+/// envelope (`{data: {...}}`, `{tag: {...}}`, `{id, webhook: {...}}`),
+/// otherwise the response unchanged. Without this the table/csv output
+/// looks up top-level fields that only exist inside the wrapper and prints
+/// `-` everywhere (#161).
+pub fn unwrap_key(resp: serde_json::Value, key: &str) -> serde_json::Value {
+    match resp.get(key) {
+        Some(inner @ serde_json::Value::Object(_)) => inner.clone(),
+        _ => resp,
+    }
+}
+
+/// Webhook objects report their state as `health.status`, not a top-level
+/// `status`; copy it up so the `status` column is populated.
+pub fn normalize_webhook(mut webhook: serde_json::Value) -> serde_json::Value {
+    if webhook.get("status").is_none_or(|v| v.is_null()) {
+        if let Some(status) = webhook.get("health").and_then(|h| h.get("status")).cloned() {
+            if let Some(obj) = webhook.as_object_mut() {
+                obj.insert("status".into(), status);
+            }
+        }
+    }
+    webhook
+}
+
+/// Quote a CSV field per RFC 4180: fields containing a comma, double quote,
+/// CR or LF are wrapped in double quotes, with embedded quotes doubled.
+/// Multi-value cells (e.g. "alice, bob" for several assignees) would
+/// otherwise shift every following column.
+pub fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
     }
 }
 

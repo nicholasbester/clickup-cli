@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Writes are no longer retried after a 5xx (#161). ClickUp can apply a POST/PUT/PATCH/DELETE and still answer 5xx, so the old 4-attempt backoff could create duplicate tasks, comments or time entries. Only GET/HEAD are retried now; a failed write (5xx or timeout) exits with a "not retried … check its current state before repeating it" message. 429 is still retried once for every method.
+- `--output csv` quotes fields per RFC 4180 (commas, double quotes, CR/LF), so multi-value cells such as several assignees no longer shift the following columns (#161).
+- `workspace seats` reads the documented `members.*` / `guests.*` objects instead of a non-existent `seats.members.*` wrapper that always printed 0/0, and adds `empty_seats`, `filled_guest_seats` and `total_guest_seats` columns (#161).
+- Table/CSV output for wrapped single-resource responses no longer prints `-` (#161): `chat channel-get`/`channel-create`/`channel-update`/`dm` (and the MCP channel tools) unwrap `{data: …}`, `tag update` unwraps `{tag: …}` and maps `fg_color`/`bg_color` to the `tag_fg`/`tag_bg` columns, `webhook create`/`update` unwrap `{id, webhook: …}`, `webhook list` (CLI and MCP) fills `status` from `health.status`, and `task set-estimate --assignee` / `task replace-estimates` show `total_time_estimate` plus the per-user estimates from `{data: …}`.
+- The 404 hint names the request path (e.g. `Check the IDs in '/v2/task/abc'`) instead of `Check the ID ''` (#161).
+
 ## [0.19.0] - 2026-11-19
 
 ### Fixed

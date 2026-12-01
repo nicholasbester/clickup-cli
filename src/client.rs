@@ -16,6 +16,21 @@ pub(crate) fn encode_query_value(value: &str) -> String {
         .collect()
 }
 
+/// Appended to errors from writes whose outcome is unknown (5xx or timeout).
+const WRITE_STATE_UNKNOWN: &str = " (the request was not retried: ClickUp may already have applied this change, so check its current state before repeating it)";
+
+/// Whether a request can be replayed after a 5xx without risking a
+/// duplicated side effect.
+fn is_replayable(method: &reqwest::Method) -> bool {
+    matches!(*method, reqwest::Method::GET | reqwest::Method::HEAD)
+}
+
+/// The request path without its query string, used to tell the user which
+/// IDs a 404 refers to.
+fn request_path(path: &str) -> String {
+    path.split('?').next().unwrap_or(path).to_string()
+}
+
 pub struct ClickUpClient {
     http: reqwest::Client,
     base_url: String,
@@ -88,6 +103,12 @@ impl ClickUpClient {
     ) -> Result<serde_json::Value, CliError> {
         let url = format!("{}{}", self.base_url, path);
         let max_retries = 3;
+        // Only reads are safe to replay after a 5xx: ClickUp may have applied
+        // a write before failing the response, so retrying POST/PUT/PATCH/
+        // DELETE can create duplicate tasks, comments, or time entries (#161).
+        // 429 is still retried for every method — the request was rejected
+        // before it was processed.
+        let replayable = is_replayable(&method);
 
         for attempt in 0..=max_retries {
             let mut req = self
@@ -100,9 +121,12 @@ impl ClickUpClient {
                 req = req.json(b);
             }
 
-            let resp = req.send().await.map_err(|e| CliError::ClientError {
-                message: format!("Request failed: {}", e),
-                status: 0,
+            let resp = req.send().await.map_err(|e| {
+                let mut message = format!("Request failed: {}", e);
+                if e.is_timeout() && !replayable {
+                    message.push_str(WRITE_STATE_UNKNOWN);
+                }
+                CliError::ClientError { message, status: 0 }
             })?;
 
             let status = resp.status().as_u16();
@@ -126,7 +150,7 @@ impl ClickUpClient {
             }
 
             // Retry on 5xx with exponential backoff
-            if (500..=599).contains(&status) && attempt < max_retries {
+            if (500..=599).contains(&status) && replayable && attempt < max_retries {
                 let wait = 1u64 << attempt; // 1, 2, 4 seconds
                 eprintln!("Server error ({}). Retrying in {}s...", status, wait);
                 sleep(Duration::from_secs(wait)).await;
@@ -167,11 +191,14 @@ impl ClickUpClient {
                 403 => Err(CliError::Forbidden { message }),
                 404 => Err(CliError::NotFound {
                     message,
-                    resource_id: String::new(),
+                    resource_id: request_path(path),
                 }),
                 429 => Err(CliError::RateLimited {
                     message,
                     retry_after: None,
+                }),
+                500..=599 if !replayable => Err(CliError::ServerError {
+                    message: format!("{}{}", message, WRITE_STATE_UNKNOWN),
                 }),
                 500..=599 => Err(CliError::ServerError { message }),
                 _ => Err(CliError::ClientError { message, status }),
@@ -270,13 +297,15 @@ impl ClickUpClient {
             401 => CliError::AuthError { message },
             404 => CliError::NotFound {
                 message,
-                resource_id: String::new(),
+                resource_id: request_path(path),
             },
             429 => CliError::RateLimited {
                 message,
                 retry_after: None,
             },
-            500..=599 => CliError::ServerError { message },
+            500..=599 => CliError::ServerError {
+                message: format!("{}{}", message, WRITE_STATE_UNKNOWN),
+            },
             _ => CliError::ClientError { message, status },
         })
     }

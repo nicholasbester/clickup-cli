@@ -84,28 +84,36 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
             if cli.output == "json" {
                 println!("{}", serde_json::to_string_pretty(&resp).unwrap());
             } else {
-                // seats response has filled_members_seats, empty_members_seats, etc.
-                let filled = resp
-                    .get("seats")
-                    .and_then(|s| s.get("members"))
-                    .and_then(|m| m.get("filled_members_seats"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let total = resp
-                    .get("seats")
-                    .and_then(|s| s.get("members"))
-                    .and_then(|m| m.get("total_members_seats"))
-                    .and_then(|v| v.as_u64())
-                    .or_else(|| {
-                        // Try alternative: top-level fields
-                        resp.get("filled_members_seats").and_then(|v| v.as_u64())
-                    })
-                    .unwrap_or(0);
+                // GET /v2/team/{id}/seats returns
+                //   {members: {filled_members_seats, total_member_seats, empty_member_seats},
+                //    guests:  {filled_guest_seats, total_guest_seats, empty_guest_seats}}
+                // (an earlier version read a non-existent `seats.members.*`
+                // wrapper and always printed 0/0, #161).
+                let seat = |group: &str, key: &str| {
+                    resp.get(group)
+                        .and_then(|g| g.get(key))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                };
                 let items = vec![serde_json::json!({
-                    "filled_seats": filled,
-                    "total_seats": total,
+                    "filled_seats": seat("members", "filled_members_seats"),
+                    "total_seats": seat("members", "total_member_seats"),
+                    "empty_seats": seat("members", "empty_member_seats"),
+                    "filled_guest_seats": seat("guests", "filled_guest_seats"),
+                    "total_guest_seats": seat("guests", "total_guest_seats"),
+                    "empty_guest_seats": seat("guests", "empty_guest_seats"),
                 })];
-                output.print_items(&items, &["filled_seats", "total_seats"], "filled_seats");
+                output.print_items(
+                    &items,
+                    &[
+                        "filled_seats",
+                        "total_seats",
+                        "empty_seats",
+                        "filled_guest_seats",
+                        "total_guest_seats",
+                    ],
+                    "filled_seats",
+                );
             }
             Ok(())
         }

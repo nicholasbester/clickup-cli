@@ -117,6 +117,18 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .put(&format!("/v2/space/{}/tag/{}", space, tag), &body)
                 .await?;
+            // Update answers {tag: {name, fg_color, bg_color}}; map the colour
+            // names back to the tag_fg/tag_bg columns that list/create use.
+            let mut resp = crate::output::unwrap_key(resp, "tag");
+            if let Some(obj) = resp.as_object_mut() {
+                for (from, to) in [("fg_color", "tag_fg"), ("bg_color", "tag_bg")] {
+                    if !obj.contains_key(to) {
+                        if let Some(v) = obj.get(from).cloned() {
+                            obj.insert(to.into(), v);
+                        }
+                    }
+                }
+            }
             output.print_single(&resp, TAG_FIELDS, "name");
             Ok(())
         }
