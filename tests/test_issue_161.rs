@@ -332,6 +332,199 @@ async fn workspace_seats_reads_members_and_guests() {
         .assert()
         .success()
         .stdout(predicate::eq(
-            "filled_seats,total_seats,empty_seats,filled_guest_seats,total_guest_seats\n9,10,1,2,50\n",
+            "filled_seats,total_seats,empty_seats,filled_guest_seats,total_guest_seats,empty_guest_seats\n9,10,1,2,50,48\n",
         ));
+}
+
+// ── Retry edge cases (review follow-ups) ────────────────────────────────
+
+// 429 means ClickUp rejected the request before processing it, so a write is
+// still retried once.
+#[tokio::test]
+async fn write_is_retried_once_after_429() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/list/1/task"))
+        .respond_with(ResponseTemplate::new(429))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/list/1/task"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "t1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let resp = test_client(&server)
+        .post("/v2/list/1/task", &json!({"name": "x"}))
+        .await
+        .unwrap();
+    assert_eq!(resp["id"], "t1");
+}
+
+#[tokio::test]
+async fn write_timeout_warns_state_unknown() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/list/1/task"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "t1"}))
+                .set_delay(std::time::Duration::from_secs(3)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = ClickUpClient::new("pk_test_token", 1)
+        .unwrap()
+        .with_base_url(&server.uri());
+    let msg = client
+        .post("/v2/list/1/task", &json!({"name": "x"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("not retried"), "{msg}");
+}
+
+#[tokio::test]
+async fn upload_timeout_warns_state_unknown() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/task/abc/attachment"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "a1"}))
+                .set_delay(std::time::Duration::from_secs(3)),
+        )
+        .mount(&server)
+        .await;
+
+    let client = ClickUpClient::new("pk_test_token", 1)
+        .unwrap()
+        .with_base_url(&server.uri());
+    let msg = client
+        .upload_file("/v2/task/abc/attachment", &file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("not retried"), "{msg}");
+}
+
+// A read-only POST (the audit-log search) is replayable: retried after a 5xx,
+// and its final error carries no "change may have been applied" warning.
+#[tokio::test]
+async fn post_read_is_retried_after_5xx() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v3/workspaces/99/auditlogs"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v3/workspaces/99/auditlogs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert!(test_client(&server)
+        .post_read("/v3/workspaces/99/auditlogs", &json!({}))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn audit_log_query_is_retried_after_5xx() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v3/workspaces/99/auditlogs"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v3/workspaces/99/auditlogs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "e1", "eventType": "auth"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    clickup(dir.path(), &server)
+        .args([
+            "audit-log",
+            "query",
+            "--applicability",
+            "AUTH",
+            "--output",
+            "csv",
+            "--fields",
+            "id",
+        ])
+        .assert()
+        .success()
+        .stdout("id\ne1\n");
+}
+
+#[tokio::test]
+async fn not_found_hint_omits_custom_task_id_for_non_task_paths() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/space/123"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"err": "Not found"})))
+        .mount(&server)
+        .await;
+
+    let hint = test_client(&server)
+        .get("/v2/space/123")
+        .await
+        .unwrap_err()
+        .hint()
+        .unwrap();
+    assert!(hint.contains("'/v2/space/123'"), "{hint}");
+    assert!(!hint.contains("custom-task-id"), "{hint}");
+}
+
+#[tokio::test]
+async fn set_estimate_assignee_unwraps_data() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/v3/workspaces/99/tasks/abc/time_estimates_by_user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"total_time_estimate": 600000, "updated_estimates": {"123": 600000}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    clickup(dir.path(), &server)
+        .args([
+            "task",
+            "set-estimate",
+            "--id",
+            "abc",
+            "--assignee",
+            "123",
+            "--time",
+            "600000",
+            "--output",
+            "csv",
+            "--fields",
+            "total_time_estimate",
+        ])
+        .assert()
+        .success()
+        .stdout("total_time_estimate\n600000\n");
 }

@@ -111,6 +111,7 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
                         "empty_seats",
                         "filled_guest_seats",
                         "total_guest_seats",
+                        "empty_guest_seats",
                     ],
                     "filled_seats",
                 );

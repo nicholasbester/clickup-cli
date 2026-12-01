@@ -87,11 +87,16 @@ impl CliError {
                 "Check the ID, or use --custom-task-id if using a custom task ID".to_string()
             } else if resource_id.starts_with('/') {
                 // The client records the request path, which carries every
-                // ID the request referenced.
-                format!(
-                    "Check the IDs in '{}', or use --custom-task-id if using a custom task ID",
-                    resource_id
-                )
+                // ID the request referenced. The custom-task-id advice only
+                // applies to task endpoints.
+                if resource_id.contains("/task/") || resource_id.contains("/tasks/") {
+                    format!(
+                        "Check the IDs in '{}', or use --custom-task-id if using a custom task ID",
+                        resource_id
+                    )
+                } else {
+                    format!("Check the IDs in '{}'", resource_id)
+                }
             } else {
                 format!(
                     "Check the ID '{}', or use --custom-task-id if using a custom task ID",

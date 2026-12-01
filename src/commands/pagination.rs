@@ -253,7 +253,7 @@ where
             body["pagination"] = Value::Object(pagination);
         }
 
-        let resp = client.post(path, &body).await?;
+        let resp = client.post_read(path, &body).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
         let count = items.len();
         let next = items.last().and_then(&next_timestamp);

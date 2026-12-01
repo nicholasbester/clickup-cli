@@ -25,6 +25,12 @@ fn is_replayable(method: &reqwest::Method) -> bool {
     matches!(*method, reqwest::Method::GET | reqwest::Method::HEAD)
 }
 
+/// Whether a failed send may have delivered the request: anything except a
+/// failure to connect or to build the request leaves a write's outcome unknown.
+fn may_have_reached_server(e: &reqwest::Error) -> bool {
+    !e.is_connect() && !e.is_builder()
+}
+
 /// The request path without its query string, used to tell the user which
 /// IDs a 404 refers to.
 fn request_path(path: &str) -> String {
@@ -101,14 +107,24 @@ impl ClickUpClient {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, CliError> {
-        let url = format!("{}{}", self.base_url, path);
-        let max_retries = 3;
         // Only reads are safe to replay after a 5xx: ClickUp may have applied
         // a write before failing the response, so retrying POST/PUT/PATCH/
         // DELETE can create duplicate tasks, comments, or time entries (#161).
         // 429 is still retried for every method — the request was rejected
         // before it was processed.
         let replayable = is_replayable(&method);
+        self.request_with(method, path, body, replayable).await
+    }
+
+    async fn request_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        replayable: bool,
+    ) -> Result<serde_json::Value, CliError> {
+        let url = format!("{}{}", self.base_url, path);
+        let max_retries = 3;
 
         for attempt in 0..=max_retries {
             let mut req = self
@@ -123,7 +139,7 @@ impl ClickUpClient {
 
             let resp = req.send().await.map_err(|e| {
                 let mut message = format!("Request failed: {}", e);
-                if e.is_timeout() && !replayable {
+                if !replayable && may_have_reached_server(&e) {
                     message.push_str(WRITE_STATE_UNKNOWN);
                 }
                 CliError::ClientError { message, status: 0 }
@@ -222,6 +238,18 @@ impl ClickUpClient {
         self.request(reqwest::Method::POST, path, Some(body)).await
     }
 
+    /// POST a read-only query (e.g. the audit-log search). Unlike `post`,
+    /// it is retried after a 5xx like a GET, and its errors carry no
+    /// "change may have been applied" warning.
+    pub async fn post_read(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, CliError> {
+        self.request_with(reqwest::Method::POST, path, Some(body), true)
+            .await
+    }
+
     pub async fn put(
         &self,
         path: &str,
@@ -275,9 +303,12 @@ impl ClickUpClient {
             .multipart(form)
             .send()
             .await
-            .map_err(|e| CliError::ClientError {
-                message: format!("Upload failed: {}", e),
-                status: 0,
+            .map_err(|e| {
+                let mut message = format!("Upload failed: {}", e);
+                if may_have_reached_server(&e) {
+                    message.push_str(WRITE_STATE_UNKNOWN);
+                }
+                CliError::ClientError { message, status: 0 }
             })?;
 
         let status = resp.status().as_u16();

@@ -570,7 +570,10 @@ where
             body["pagination"] = Value::Object(pagination);
         }
 
-        let resp = client.post(path, &body).await.map_err(|e| e.to_string())?;
+        let resp = client
+            .post_read(path, &body)
+            .await
+            .map_err(|e| e.to_string())?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
         let count = items.len();
 
