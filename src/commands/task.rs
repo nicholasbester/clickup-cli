@@ -699,7 +699,17 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 );
                 client.put(&path, &body).await?
             };
-            output.print_single(&resp, TASK_FIELDS, "id");
+            if resp.get("data").is_some_and(|d| d.is_object()) {
+                // v3 per-user branch: {data: {total_time_estimate, updated_estimates}}
+                let resp = crate::output::unwrap_key(resp, "data");
+                output.print_single(
+                    &resp,
+                    &["total_time_estimate", "updated_estimates"],
+                    "total_time_estimate",
+                );
+            } else {
+                output.print_single(&resp, TASK_FIELDS, "id");
+            }
             Ok(())
         }
         TaskCommands::ReplaceEstimates {
@@ -793,7 +803,13 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     &body,
                 )
                 .await?;
-            output.print_single(&resp, TASK_FIELDS, "id");
+            // {data: {total_time_estimate, assignee_estimates}}
+            let resp = crate::output::unwrap_key(resp, "data");
+            output.print_single(
+                &resp,
+                &["total_time_estimate", "assignee_estimates"],
+                "total_time_estimate",
+            );
             Ok(())
         }
         TaskCommands::TimeInStatus { ids } => {
