@@ -1,8 +1,34 @@
 use clap::Parser;
 use clickup_cli::{commands, Cli, Commands};
 
-#[tokio::main]
-async fn main() {
+/// Stack size for the thread that parses arguments and drives the runtime.
+///
+/// The clap command tree (~130 subcommands) and the dispatch future in `run`
+/// need well over 1 MiB of stack in debug builds. That is Windows' default
+/// main-thread stack, so every invocation (even `--version`) aborted with a
+/// stack overflow there. 8 MiB matches the Linux/macOS main-thread default.
+const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
+
+fn main() {
+    let handle = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(MAIN_STACK_SIZE)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime")
+                .block_on(async_main())
+        })
+        .expect("failed to spawn main thread");
+    // `async_main` always ends in `process::exit`; reaching here means the
+    // thread panicked, so propagate the panic.
+    if let Err(panic) = handle.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn async_main() {
     // Cli::parse() would exit(2) on usage errors — clap's default — but the
     // documented exit-code contract reserves 2 for auth errors (401/403) and
     // maps bad input to 1 (issue #109). Map usage errors to 1 ourselves;
@@ -16,7 +42,9 @@ async fn main() {
             std::process::exit(code);
         }
     };
-    let exit_code = run(cli).await;
+    // Box the dispatch future (as large as the biggest command future) so it
+    // lives on the heap rather than the block_on caller's stack.
+    let exit_code = Box::pin(run(cli)).await;
     std::process::exit(exit_code);
 }
 
