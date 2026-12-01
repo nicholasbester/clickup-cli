@@ -42,10 +42,10 @@ pub enum CommentCommands {
         /// Comment text (use @path to read from a file, @- for stdin, @@ for a literal leading @). `@Display Name` / `<@user_id>` resolve to real ClickUp mentions (tag ops). Markdown is literal unless --markdown is set.
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
-        /// Assignee user ID (task comments only)
-        #[arg(long)]
+        /// Assignee user ID (task and list comments; view comments have no assignee)
+        #[arg(long, conflicts_with = "view")]
         assignee: Option<i64>,
-        /// Notify all watchers (task comments only)
+        /// Also notify the comment's creator (watchers and assignees are always notified)
         #[arg(long)]
         notify_all: bool,
         /// Parse --text as markdown and submit ClickUp rich formatting
@@ -222,17 +222,25 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             link_preview,
         } => {
             let ws = crate::commands::workspace::resolve_workspace(cli).ok();
+            // notify_all is required on all three endpoints; list and task
+            // comments also take an assignee. --list/--view used to drop
+            // both flags silently (#161).
             let resp = if let Some(id) = list {
-                let body =
+                let mut body =
                     comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview)
                         .await;
+                body["notify_all"] = serde_json::json!(notify_all);
+                if let Some(a) = assignee {
+                    body["assignee"] = serde_json::json!(a);
+                }
                 client
                     .post(&format!("/v2/list/{}/comment", id), &body)
                     .await?
             } else if let Some(id) = view {
-                let body =
+                let mut body =
                     comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview)
                         .await;
+                body["notify_all"] = serde_json::json!(notify_all);
                 client
                     .post(&format!("/v2/view/{}/comment", id), &body)
                     .await?

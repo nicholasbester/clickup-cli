@@ -50,9 +50,10 @@ async fn test_task_set_estimate_v3() {
         .and(path_matcher(
             "/v3/workspaces/99/tasks/abc123/time_estimates_by_user",
         ))
-        .and(body_json(serde_json::json!({
-            "time_estimates": [{"user_id": "123", "time_estimate": 900000}]
-        })))
+        // Spec body: a bare array of {assignee: int, time: ms} (#161).
+        .and(body_json(serde_json::json!([
+            {"assignee": 123, "time": 900000}
+        ])))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "id": "abc123"
         })))

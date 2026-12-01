@@ -138,6 +138,9 @@ pub enum ChatCommands {
         /// Reply text (use @path to read from a file, @- for stdin, @@ for a literal leading @)
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
+        /// Message type: message or post
+        #[arg(long, default_value = "message")]
+        r#type: String,
     },
     /// Get users tagged in a message
     #[command(name = "tagged-users")]
@@ -347,8 +350,13 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             output.print_items(&replies, MESSAGE_FIELDS, "id");
             Ok(())
         }
-        ChatCommands::ReplySend { msg_id, text } => {
-            let body = serde_json::json!({ "content": text });
+        ChatCommands::ReplySend {
+            msg_id,
+            text,
+            r#type,
+        } => {
+            // `type` is required by the replies endpoint (#161).
+            let body = serde_json::json!({ "content": text, "type": r#type });
             let resp = client
                 .post(&format!("{}/messages/{}/replies", base, msg_id), &body)
                 .await?;

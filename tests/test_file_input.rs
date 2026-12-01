@@ -63,7 +63,8 @@ async fn test_comment_create_text_from_file() {
     Mock::given(method("POST"))
         .and(path_matcher("/v2/list/list-1/comment"))
         .and(body_json(serde_json::json!({
-            "comment_text": "line one\nline two"
+            "comment_text": "line one\nline two",
+            "notify_all": false
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "id": "c1"
@@ -94,7 +95,8 @@ async fn test_literal_at_is_escaped_with_double_at() {
     Mock::given(method("POST"))
         .and(path_matcher("/v2/list/list-1/comment"))
         .and(body_json(serde_json::json!({
-            "comment_text": "@everyone ship it"
+            "comment_text": "@everyone ship it",
+            "notify_all": false
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "c2"})))
         .expect(1)

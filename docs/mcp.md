@@ -248,7 +248,7 @@ The contract is **opt-in and non-breaking**:
       "next_start": 1700000000,        // start_id-style only, omitted when exhausted
       "next_start_id": "...",          // start_id-style only, omitted when exhausted
       "next_page_timestamp": 1700000,  // body-style only, omitted when exhausted
-      "page_direction": "NEXT",        // body-style only, echoes caller input
+      "page_direction": "before",      // body-style only, echoes caller input
       "has_more": true,
       "returned": 42,
       "all": false

@@ -196,7 +196,8 @@ clickup-cli task remove-tag <ID> <TAG_NAME>
 
 # Time and estimates
 clickup-cli task time-in-status <ID>...
-clickup-cli task move <ID> --list <LIST_ID>
+clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STATUS_ID]... \
+  [--move-custom-fields] [--custom-field FIELD_ID]...
 clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
 clickup-cli task replace-estimates <ID> --assignee USER_ID --time MS
 ```
@@ -250,8 +251,8 @@ clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```bash
 clickup-cli comment list --task <ID> [--start MS --start-id ID]   # also --list, --view
 clickup-cli comment create --task <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
-clickup-cli comment create --list <ID> --text TEXT [--markdown] [--link-preview inline|card]
-clickup-cli comment create --view <ID> --text TEXT [--markdown] [--link-preview inline|card]
+clickup-cli comment create --list <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
+clickup-cli comment create --view <ID> --text TEXT [--notify-all] [--markdown] [--link-preview inline|card]
 clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text TEXT [--resolved] [--assignee ID]
 clickup-cli comment delete <ID>
 clickup-cli comment replies <ID> [--start MS --start-id ID]        # list threaded replies
@@ -342,7 +343,7 @@ clickup-cli time list [--start-date DATE] [--end-date DATE] [--assignee ID] [--t
 clickup-cli time get <ID>
 clickup-cli time current
 clickup-cli time create --start DATE --duration MS [--task ID] [--description TEXT] [--billable]
-clickup-cli time update <ID> [--start DATE] [--end DATE] [--description TEXT] [--billable]
+clickup-cli time update <ID> [--start MS --end MS] [--description TEXT] [--billable BOOL]
 clickup-cli time delete <ID>
 
 # Tags
@@ -382,7 +383,7 @@ Key result types: `number`, `currency`, `boolean`, `percentage`, `automatic`
 clickup-cli view list --workspace-level       # also --space, --folder, --list
 clickup-cli view get <ID>
 clickup-cli view create --name NAME --type TYPE --space <ID>   # also --folder, --list, --workspace-level
-clickup-cli view update <ID> [--name NAME]
+clickup-cli view update <ID> [--name NAME]   # fetches the view and re-sends its full config (PUT replaces the view)
 clickup-cli view delete <ID>
 clickup-cli view tasks <ID>
 ```
@@ -435,7 +436,7 @@ clickup-cli chat reaction-list <MSG_ID>
 clickup-cli chat reaction-add <MSG_ID> --emoji NAME
 clickup-cli chat reaction-remove <MSG_ID> <EMOJI>
 clickup-cli chat reply-list <MSG_ID>
-clickup-cli chat reply-send <MSG_ID> --text TEXT
+clickup-cli chat reply-send <MSG_ID> --text TEXT [--type message|post]
 clickup-cli chat tagged-users <MSG_ID>
 ```
 
@@ -534,10 +535,10 @@ clickup-cli shared list    # Tasks, lists, and folders shared with you
 ```bash
 clickup-cli audit-log query --applicability APPLICABILITY [--event-type TYPE] [--event-status STATUS] \
   [--user-id ID]... [--user-email EMAIL]... [--start-time MS] [--end-time MS] \
-  [--page-rows N] [--page-timestamp MS] [--page-direction NEXT|PREVIOUS]
+  [--page-rows N] [--page-timestamp MS] [--page-direction before|after]
 ```
 
-`--applicability` is required (ClickUp's documented values: `WORKSPACE`, `TEAMS`, `USERS`). Event types: `AUTH`, `CUSTOM_FIELDS`, `HIERARCHY`, `USER`, `AGENT`, `OTHER`; event status e.g. `SUCCESS`, `FAILURE`. `--user-id` and `--user-email` are repeatable. Times are Unix milliseconds. `--page-direction` is sent as given. `--all` walks pages (maximum 100); `--limit N` caps returned items.
+`--applicability` is required: `auth-and-security` (most use cases), `custom-fields`, `hierarchy-activity`, `user-activity`, `agent-settings-activity`, or `other-activity`; other values fail locally. `--event-type` takes ClickUp's upper-snake event names such as `USER_LOGIN`, `ROLE_CHANGE`, `TASK_CREATED` (case-insensitive). `--event-status` is one of `success`, `failed`, `warn`, `skipped`, `started`, `completed`, `error`, `system_error`. `--user-id` and `--user-email` are repeatable. Times are Unix milliseconds. `--page-direction` is `before` (older, the usual choice) or `after` (newer); `NEXT`/`PREVIOUS` are accepted as aliases. `--all` walks pages (maximum 100); `--limit N` caps returned items.
 
 ---
 

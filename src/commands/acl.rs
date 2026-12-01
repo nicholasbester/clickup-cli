@@ -23,10 +23,10 @@ pub enum AclCommands {
         /// Grant a group permission. Same format as --grant-user but the id refers to a user group.
         #[arg(long = "grant-group")]
         grant_group: Vec<String>,
-        /// Revoke a user (sends permission_level=0). Repeat for multiple users.
+        /// Revoke a user (sends permission_level=null). Repeat for multiple users.
         #[arg(long = "revoke-user")]
         revoke_user: Vec<String>,
-        /// Revoke a group (sends permission_level=0). Repeat for multiple groups.
+        /// Revoke a group (sends permission_level=null). Repeat for multiple groups.
         #[arg(long = "revoke-group")]
         revoke_group: Vec<String>,
         /// Raw JSON body (overrides all other flags). Use this for advanced shapes the flags don't cover.
@@ -37,7 +37,7 @@ pub enum AclCommands {
 
 fn permission_to_level(name: &str) -> Result<u8, CliError> {
     // ClickUp's documented permission_level integers on ACL entries.
-    // The API enum is 1, 3, 4, 5 (0 used here for revocation).
+    // The API enum is 1, 3, 4, 5; `null` removes access.
     match name.to_lowercase().as_str() {
         "read" | "1" => Ok(1),
         "comment" | "3" => Ok(3),
@@ -67,13 +67,12 @@ fn parse_grant(raw: &str, kind: &'static str) -> Result<serde_json::Value, CliEr
 }
 
 fn revoke_entry(id: &str, kind: &'static str) -> serde_json::Value {
-    // permission_level=0 to indicate removal. ClickUp's spec treats
-    // permission_level as optional and 0 is conventionally used to revoke.
-    // If a workspace requires a different shape, use --body for raw JSON.
+    // The v3 spec documents `null` as "remove access"; 0 is outside the
+    // 1/3/4/5 enum and was rejected (#161).
     serde_json::json!({
         "kind": kind,
         "id": id,
-        "permission_level": 0,
+        "permission_level": null,
     })
 }
 

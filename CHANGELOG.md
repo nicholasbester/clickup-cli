@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+Request bodies that did not match ClickUp's OpenAPI spec (#161):
+- `task set-estimate --assignee` and MCP `clickup_task_set_estimate` with `user_id` send the spec's bare array `[{assignee, time}]` to `PATCH time_estimates_by_user` instead of `{time_estimates: [{user_id, time_estimate}]}`. `--assignee` accepts a numeric user id or `unassigned`.
+- `time update` (CLI and MCP) always sends the required `tags` field (an empty `add`, so existing tags are untouched) and sends `start`/`end` as integers. `start` and `end` must now be given together, as the spec requires; MCP `clickup_time_update` gains `end`.
+- `acl update --revoke-user/--revoke-group` send `permission_level: null` (the spec's "remove access") instead of `0`, which is outside the 1/3/4/5 enum. MCP `clickup_acl_update` accepts `null` and still maps a legacy `0` to `null`; other values fail locally.
+- `audit-log query` and MCP `clickup_audit_log_query` use the spec's values: `--applicability` is one of `auth-and-security`, `custom-fields`, `hierarchy-activity`, `user-activity`, `agent-settings-activity`, `other-activity` (validated locally), `--event-status` is lowercase (`success`, `failed`, …), `--event-type` is upper snake case (`USER_LOGIN`, …), and `--page-direction` is `before`/`after` (`PREVIOUS`/`NEXT` still accepted as aliases).
+- `chat reply-send` and MCP `clickup_chat_reply_send` send the required `type` (default `message`; `--type post` available).
+- `comment create --list` sends `--assignee` and `notify_all`, and `--view` sends `notify_all`, instead of silently dropping them. `--assignee` with `--view` is now a usage error (view comments have no assignee). MCP `clickup_comment_create` always sends `notify_all` (default `false`).
+- `view update` and MCP `clickup_view_update` fetch the view and send its full configuration with the changes applied, since `PUT /v2/view/{id}` replaces the whole view; previously only `{name}` (or `{name, type}`) was sent.
+
+### Added
+- `task move` accepts `--status-map SOURCE_STATUS_ID:DESTINATION_STATUS_ID` (repeatable), `--move-custom-fields` and `--custom-field ID` (repeatable), sent as `status_mappings`, `move_custom_fields` and `custom_fields_to_move`. ClickUp requires a status mapping when the task's status does not exist in the destination list. MCP `clickup_task_move` gains the matching `status_mappings`, `move_custom_fields` and `custom_fields_to_move` arguments. A plain move still sends `{}`.
+
 ## [0.19.0] - 2026-11-19
 
 ### Fixed

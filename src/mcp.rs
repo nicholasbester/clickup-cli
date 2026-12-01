@@ -1055,7 +1055,8 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "timer_id": {"type": "string", "description": "ID of the time entry to update. Obtain from clickup_time_list (field: id)."},
-                    "start": {"type": "integer", "description": "New start time as a Unix timestamp in milliseconds. Omit to keep current start."},
+                    "start": {"type": "integer", "description": "New start time as a Unix timestamp in milliseconds. ClickUp requires `end` with it. Omit to keep current start."},
+                    "end": {"type": "integer", "description": "New end time as a Unix timestamp in milliseconds. ClickUp requires `start` with it. Omit to keep current end."},
                     "duration": {"type": "integer", "description": "New duration in milliseconds (e.g. 3600000 for one hour). Omit to keep current duration."},
                     "description": {"type": "string", "description": "New description for the entry. Omit to keep current description."},
                     "billable": {"type": "boolean", "description": "true = billable, false = non-billable. Omit to keep current value."}
@@ -1603,7 +1604,21 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "task_id": {"type": "string", "description": "Task ID"},
                     "list_id": {"type": "string", "description": "Destination list ID"},
-                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."}
+                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
+                    "status_mappings": {
+                        "type": "array",
+                        "description": "Map statuses of the current list to the destination list. Required by ClickUp when the task's current status does not exist in the new list.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "source_status_id": {"type": "string", "description": "Status ID in the task's current list."},
+                                "destination_status_id": {"type": "string", "description": "Matching status ID in the destination list."}
+                            },
+                            "required": ["source_status_id", "destination_status_id"]
+                        }
+                    },
+                    "move_custom_fields": {"type": "boolean", "description": "true = add the current list's Custom Fields to the destination list."},
+                    "custom_fields_to_move": {"type": "array", "items": {"type": "string"}, "description": "Only move these Custom Field IDs (implies move_custom_fields)."}
                 },
                 "required": ["task_id", "list_id"]
             }
@@ -1820,7 +1835,8 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "message_id": {"type": "string", "description": "ID of the parent message to reply to. Obtain from clickup_chat_message_list (field: id)."},
-                    "text": {"type": "string", "description": "Reply body. Markdown, emoji, and @mentions supported."}
+                    "text": {"type": "string", "description": "Reply body. Markdown, emoji, and @mentions supported."},
+                    "type": {"type": "string", "enum": ["message", "post"], "description": "Message type. Defaults to message."}
                 },
                 "required": ["message_id", "text"]
             }
@@ -2165,14 +2181,14 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_audit_log_query",
-            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime). Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction (default NEXT) until the server returns an empty page or limit is reached.",
+            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime). Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction until the server returns an empty page or limit is reached.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
-                    "applicability": {"type": "string", "description": "Required. Scope of the query. ClickUp's documented values: WORKSPACE, TEAMS, USERS."},
-                    "event_type": {"type": "string", "description": "Optional filter on event category. ClickUp's documented categories include AUTH, HIERARCHY, USER, CUSTOM_FIELDS, AGENT, OTHER. Maps to filter.eventType."},
-                    "event_status": {"type": "string", "description": "Optional filter on event status (e.g. SUCCESS, FAILURE). Maps to filter.eventStatus."},
+                    "applicability": {"type": "string", "enum": ["auth-and-security", "custom-fields", "hierarchy-activity", "user-activity", "agent-settings-activity", "other-activity"], "description": "Required. Log category; most use cases want auth-and-security."},
+                    "event_type": {"type": "string", "description": "Optional event type filter in upper snake case, e.g. USER_LOGIN, ROLE_CHANGE, TASK_CREATED, TASK_STATUS_CHANGED. Maps to filter.eventType."},
+                    "event_status": {"type": "string", "enum": ["success", "failed", "warn", "skipped", "started", "completed", "error", "system_error"], "description": "Optional event status filter. Maps to filter.eventStatus."},
                     "user_id": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -2187,7 +2203,7 @@ pub fn tool_list() -> Value {
                     "end_time": {"type": "integer", "description": "Inclusive upper bound as a Unix timestamp in milliseconds. Maps to filter.endTime."},
                     "page_rows": {"type": "integer", "minimum": 1, "description": "Pagination page size. Maps to pagination.pageRows."},
                     "page_timestamp": {"type": "integer", "description": "Boundary timestamp (Unix ms) — pass the previous response's `pagination.next_page_timestamp` to continue. Maps to pagination.pageTimestamp. Omit for the first page."},
-                    "page_direction": {"type": "string", "enum": ["NEXT", "PREVIOUS"], "description": "Direction to walk relative to `page_timestamp`: NEXT for newer events, PREVIOUS for older. Maps to pagination.pageDirection."},
+                    "page_direction": {"type": "string", "enum": ["before", "after"], "description": "Direction to walk relative to `page_timestamp`: before for older events (the usual choice), after for newer. Maps to pagination.pageDirection. NEXT/PREVIOUS are accepted as aliases for after/before."},
                     "limit": {"type": "integer", "minimum": 1, "description": "Cap total items returned. With all=true this caps across pages; otherwise it caps the single page."},
                     "all": {"type": "boolean", "description": "true = auto-fetch pages in the chosen direction until the server returns an empty page or limit is reached (hard cap 100 pages); false or omitted = fetch one page only."}
                 },
@@ -2206,13 +2222,13 @@ pub fn tool_list() -> Value {
                     "private": {"type": "boolean", "description": "true = make the object private (only explicit members see it); false = make it public (visible to the whole workspace). Omit to leave unchanged."},
                     "entries": {
                         "type": "array",
-                        "description": "Grant or revoke per-principal access. Each entry: {kind: 'user'|'group', id: string, permission_level?: integer}. permission_level enum: 1=read, 3=comment, 4=edit, 5=create; pass 0 to revoke. Maps directly to ClickUp's `entries` array per the v3 spec.",
+                        "description": "Grant or revoke per-principal access. Each entry: {kind: 'user'|'group', id: string, permission_level?: integer}. permission_level enum: 1=read, 3=comment, 4=edit, 5=create; pass null to revoke. Maps directly to ClickUp's `entries` array per the v3 spec.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "kind": {"type": "string", "enum": ["user", "group"], "description": "Principal type."},
                                 "id": {"type": "string", "description": "User ID (for kind='user') or user-group ID (for kind='group')."},
-                                "permission_level": {"type": "integer", "description": "1=read, 3=comment, 4=edit, 5=create. Pass 0 to revoke. Defaults to read (1) if omitted on a grant."}
+                                "permission_level": {"type": ["integer", "null"], "enum": [1, 3, 4, 5, null], "description": "1=read, 3=comment, 4=edit, 5=create. Pass null to revoke access. Defaults to read (1) if omitted on a grant."}
                             },
                             "required": ["kind", "id"]
                         }
@@ -2721,9 +2737,12 @@ async fn dispatch_tool(
             if let Some(assignee) = args.get("assignee").and_then(|v| v.as_i64()) {
                 body["assignee"] = json!(assignee);
             }
-            if let Some(notify_all) = args.get("notify_all").and_then(|v| v.as_bool()) {
-                body["notify_all"] = json!(notify_all);
-            }
+            // notify_all is a required field of Create Task Comment.
+            let notify_all = args
+                .get("notify_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            body["notify_all"] = json!(notify_all);
             let path = match custom_q {
                 Some(q) => format!("/v2/task/{}/comment?{}", task_id, q),
                 None => format!("/v2/task/{}/comment", task_id),
@@ -3663,9 +3682,18 @@ async fn dispatch_tool(
                 .get("timer_id")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: timer_id")?;
-            let mut body = json!({});
-            if let Some(start) = args.get("start").and_then(|v| v.as_i64()) {
-                body["start"] = json!(start);
+            // Spec: `tags` is required; an empty "add" leaves tags untouched.
+            // start and end must be sent together (#161).
+            let mut body = json!({"tags": [], "tag_action": "add"});
+            let start = args.get("start").and_then(|v| v.as_i64());
+            let end = args.get("end").and_then(|v| v.as_i64());
+            match (start, end) {
+                (Some(s), Some(e)) => {
+                    body["start"] = json!(s);
+                    body["end"] = json!(e);
+                }
+                (None, None) => {}
+                _ => return Err("start and end must be provided together".to_string()),
             }
             if let Some(duration) = args.get("duration").and_then(|v| v.as_i64()) {
                 body["duration"] = json!(duration);
@@ -3759,7 +3787,15 @@ async fn dispatch_tool(
                 .get("type")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: type")?;
-            let body = json!({"name": name, "type": view_type});
+            // PUT replaces the whole view: merge onto the current config (#161).
+            let body = crate::commands::view::full_view_update_body(
+                client,
+                view_id,
+                Some(name),
+                Some(view_type),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             let resp = client
                 .put(&format!("/v2/view/{}", view_id), &body)
                 .await
@@ -4531,13 +4567,37 @@ async fn dispatch_tool(
                 .get("list_id")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: list_id")?;
+            let mut mappings = Vec::new();
+            if let Some(arr) = args.get("status_mappings").and_then(|v| v.as_array()) {
+                for (i, m) in arr.iter().enumerate() {
+                    let field = |k: &str| {
+                        m.get(k)
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| format!("status_mappings[{}] missing '{}'", i, k))
+                    };
+                    mappings.push(json!({
+                        "source_status_id": field("source_status_id")?,
+                        "destination_status_id": field("destination_status_id")?,
+                    }));
+                }
+            }
+            let body = crate::commands::task::move_task_body(
+                args.get("move_custom_fields")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                args.get("custom_fields_to_move")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+                mappings,
+            );
             client
                 .put(
                     &format!(
                         "/v3/workspaces/{}/tasks/{}/home_list/{}",
                         team_id, task_id, list_id
                     ),
-                    &json!({}),
+                    &body,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -4566,7 +4626,8 @@ async fn dispatch_tool(
                     ));
                 }
                 let team_id = resolve_workspace(args)?;
-                let body = json!({"time_estimates": [{"user_id": user_id, "time_estimate": time_estimate}]});
+                // Spec body is a bare array of {assignee, time} (#161).
+                let body = json!([{"assignee": user_id, "time": time_estimate}]);
                 client
                     .patch(
                         &format!(
@@ -4930,7 +4991,12 @@ async fn dispatch_tool(
                 .get("text")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: text")?;
-            let body = json!({"content": text});
+            let msg_type = args
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("message");
+            // `type` is required by the replies endpoint (#161).
+            let body = json!({"content": text, "type": msg_type});
             let resp = client
                 .post(
                     &format!(
@@ -5442,22 +5508,23 @@ async fn dispatch_tool(
 
         "clickup_audit_log_query" => {
             let team_id = resolve_workspace(args)?;
-            let applicability = args
-                .get("applicability")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: applicability")?
-                .to_string();
+            let applicability = crate::commands::audit_log::normalize_applicability(
+                args.get("applicability")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing required parameter: applicability")?,
+            )?;
 
             // Snapshot the filter-related args once so the base_body closure
             // can be called fresh on every iteration without re-parsing.
             let event_type = args
                 .get("event_type")
                 .and_then(|v| v.as_str())
-                .map(String::from);
+                .map(crate::commands::audit_log::normalize_event_type);
             let event_status = args
                 .get("event_status")
                 .and_then(|v| v.as_str())
-                .map(String::from);
+                .map(crate::commands::audit_log::normalize_event_status)
+                .transpose()?;
             let user_ids = args
                 .get("user_id")
                 .and_then(|v| v.as_array())
@@ -5471,7 +5538,12 @@ async fn dispatch_tool(
             let start_time = args.get("start_time").and_then(|v| v.as_i64());
             let end_time = args.get("end_time").and_then(|v| v.as_i64());
 
-            let bargs = pagination::BodyPaginationArgs::from_args(args);
+            let mut bargs = pagination::BodyPaginationArgs::from_args(args);
+            bargs.page_direction = bargs
+                .page_direction
+                .as_deref()
+                .map(crate::commands::audit_log::normalize_page_direction)
+                .transpose()?;
             let path = format!("/v3/workspaces/{}/auditlogs", team_id);
 
             pagination::body_pagination_dispatch(
@@ -5573,8 +5645,25 @@ async fn dispatch_tool(
                     let mut out = serde_json::Map::new();
                     out.insert("kind".into(), json!(kind));
                     out.insert("id".into(), json!(id));
-                    if let Some(level) = entry.get("permission_level").and_then(|v| v.as_i64()) {
-                        out.insert("permission_level".into(), json!(level));
+                    match entry.get("permission_level") {
+                        None => {}
+                        // `null` is the spec's "remove access". 0 was this
+                        // tool's documented revoke value before #161, so it
+                        // is translated to null rather than rejected.
+                        Some(v) if v.is_null() || v.as_i64() == Some(0) => {
+                            out.insert("permission_level".into(), Value::Null);
+                        }
+                        Some(v) => match v.as_i64() {
+                            Some(level) if [1, 3, 4, 5].contains(&level) => {
+                                out.insert("permission_level".into(), json!(level));
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "entries[{}] permission_level must be 1, 3, 4, 5 or null (got {})",
+                                    i, v
+                                ));
+                            }
+                        },
                     }
                     normalized.push(Value::Object(out));
                 }

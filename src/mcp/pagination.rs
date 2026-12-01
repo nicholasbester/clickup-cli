@@ -18,7 +18,7 @@
 //! - cursor style: `cursor` (opaque string), `limit` (int ≥1), `all` (bool); or
 //! - start-id style: `start` (int ms), `start_id` (string), `limit` (int ≥1), `all` (bool); or
 //! - body style: `page_rows`, `page_timestamp` (int ms), `page_direction`
-//!   (`"NEXT"`/`"PREVIOUS"`), `limit`, `all`.
+//!   (`"before"`/`"after"`), `limit`, `all`.
 //!
 //! **Output.** The contract is _opt-in_:
 //! - If the caller passes NO pagination arg, the response is unchanged from
@@ -36,7 +36,7 @@
 //!       "next_start": 1700000000,        // start_id style only, omitted when exhausted
 //!       "next_start_id": "...",          // start_id style only, omitted when exhausted
 //!       "next_page_timestamp": 1700000,  // body style only, omitted when exhausted
-//!       "page_direction": "NEXT",        // body style only, echoes caller input
+//!       "page_direction": "before",      // body style only, echoes caller input
 //!       "has_more": true,
 //!       "returned": 42,
 //!       "all": false
@@ -160,9 +160,9 @@ impl StartIdArgs {
 /// Parsed body-pagination input. ClickUp's v3 audit-log endpoint
 /// (`POST /v3/workspaces/{ws}/auditlogs`) puts pagination state inside the
 /// request **body** as `pagination: { pageRows, pageTimestamp, pageDirection }`,
-/// not in query params. `pageDirection` is `"NEXT"` or `"PREVIOUS"` —
-/// `--all` walks in whatever direction the caller passes, defaulting to
-/// `"NEXT"` (newer events) if unspecified.
+/// not in query params. `pageDirection` is `"before"` (older events) or
+/// `"after"` (newer) per the v3 spec — `--all` walks in whatever direction
+/// the caller passes; when omitted, ClickUp's own default applies.
 #[derive(Debug, Clone, Default)]
 pub struct BodyPaginationArgs {
     pub page_rows: Option<i64>,

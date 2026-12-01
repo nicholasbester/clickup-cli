@@ -53,12 +53,12 @@ pub enum TimeCommands {
     Update {
         /// Time entry ID
         id: String,
-        /// New start time (Unix ms)
-        #[arg(long)]
-        start: Option<String>,
-        /// New end time (Unix ms)
-        #[arg(long)]
-        end: Option<String>,
+        /// New start time (Unix ms). ClickUp requires --end with it.
+        #[arg(long, requires = "end")]
+        start: Option<i64>,
+        /// New end time (Unix ms). ClickUp requires --start with it.
+        #[arg(long, requires = "start")]
+        end: Option<i64>,
         /// New description (use @path to read from a file, @- for stdin, @@ for a literal leading @)
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         description: Option<String>,
@@ -249,12 +249,17 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             description,
             billable,
         } => {
+            // Spec: `tags` is required and start/end are integers (#161).
+            // An empty "add" leaves the entry's tags untouched; tag changes
+            // go through `time add-tags` / `time remove-tags`.
             let mut body = serde_json::Map::new();
+            body.insert("tags".into(), serde_json::json!([]));
+            body.insert("tag_action".into(), serde_json::json!("add"));
             if let Some(s) = start {
-                body.insert("start".into(), serde_json::Value::String(s));
+                body.insert("start".into(), serde_json::json!(s));
             }
             if let Some(e) = end {
-                body.insert("end".into(), serde_json::Value::String(e));
+                body.insert("end".into(), serde_json::json!(e));
             }
             if let Some(d) = description {
                 body.insert("description".into(), serde_json::Value::String(d));
