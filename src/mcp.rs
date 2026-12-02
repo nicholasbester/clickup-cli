@@ -4579,7 +4579,7 @@ async fn dispatch_tool(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(json!({"message": format!("Tag '{}' updated", tag_name)}))
+            Ok(json!({"message": format!("Tag '{}' updated", path_name)}))
         }
 
         "clickup_tag_delete" => {

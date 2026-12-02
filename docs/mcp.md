@@ -222,7 +222,7 @@ Argument notes:
 - `doc_pages`: `content: true` reads `/pages` (page bodies); otherwise `/page_listing` (metadata).
 - `webhook_create`: `space_id` / `folder_id` / `list_id` are numeric (a numeric string is accepted); `task_id` is a string.
 - `view_create`: `scope` must be `team`, `space`, `folder`, or `list`.
-- `tag_update`: without both `tag_fg` and `tag_bg`, the tag is looked up (case-insensitively) to keep its current colours and name; an unknown tag is a tool error.
+- `tag_update`: without both `tag_fg` and `tag_bg`, the tag is looked up (exact name first, then case-insensitively) to keep its current colours and name, and its stored name is used in the request path; an unknown tag is a tool error.
 - `task_link` / `task_unlink`: `links_to` is parsed like `task_id` (`CU-` stripped, custom IDs supported); a custom/regular mix is rejected.
 - `goal_create` requires `due_date`; `goal_update_kr` requires `steps_current`; key-result step values must be whole numbers.
 - `space_create`: always sends the full `features` object and `multiple_assignees` (default `false`).

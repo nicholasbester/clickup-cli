@@ -517,6 +517,25 @@ async fn tag_update_prefers_exact_name_match() {
 }
 
 #[tokio::test]
+async fn tag_update_case_insensitive_match_uses_stored_name_cli() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_tag_list(&server).await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/space/s1/tag/old",
+        json!({"tag": {"name": "old", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["tag", "update", "--space", "s1", "--tag", "OLD"])
+        .assert()
+        .success();
+}
+
+#[tokio::test]
 async fn tag_update_unknown_tag_fails_cli() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
