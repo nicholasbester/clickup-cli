@@ -35,12 +35,15 @@ pub struct Cli {
     pub output: String,
 
     /// Print each write request (method, URL, body) as a JSON line instead of
-    /// sending it; reads still run so lookups resolve. Also CLICKUP_DRY_RUN=1
+    /// sending it; reads still run so lookups resolve. Also CLICKUP_DRY_RUN=1.
+    /// Covers ClickUp API requests only, not local file writes (setup, agent-config inject)
     #[arg(long, global = true)]
     pub dry_run: bool,
 
-    /// Refuse every write request before it is sent (exit 1); reads still run.
-    /// Also CLICKUP_READ_ONLY=1. For `mcp serve`, also limits tools to the read profile
+    /// Refuse every write request before it is sent (exit 1); reads and the typed
+    /// audit-log query still run (a raw `api` POST is refused even to that endpoint).
+    /// Also CLICKUP_READ_ONLY=1. For `mcp serve`, also limits tools to the read profile.
+    /// Covers ClickUp API requests only, not local file writes (setup, agent-config inject)
     #[arg(long, global = true)]
     pub read_only: bool,
 
@@ -104,34 +107,45 @@ impl Cli {
 }
 
 /// Resolve the output mode: `--output` > CLICKUP_OUTPUT > project
-/// `.clickup.toml` > global config > `table`. Unknown values are an error
-/// naming where the value came from.
+/// `.clickup.toml` > global config > `table`. An unknown `--output` value is
+/// an error (exit 1); an unknown value from CLICKUP_OUTPUT or a config file
+/// only prints a one-line warning naming its source and falls back to
+/// `table`, so a stale environment or config never breaks every command.
 pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
     let (value, source) = if let Some(v) = flag {
-        (v.to_string(), "--output".to_string())
+        (v.to_string(), None)
     } else if let Some(v) = std::env::var("CLICKUP_OUTPUT")
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
-        (v, "CLICKUP_OUTPUT".to_string())
+        (v, Some("CLICKUP_OUTPUT".to_string()))
     } else if let Some((v, path)) = config_output() {
-        (v, format!("[defaults] output in {}", path.display()))
+        (v, Some(format!("[defaults] output in {}", path.display())))
     } else {
         return Ok("table".to_string());
     };
     let value = value.trim().to_string();
     if output::OUTPUT_MODES.contains(&value.as_str()) {
-        Ok(value)
-    } else {
-        Err(error::CliError::ClientError {
+        return Ok(value);
+    }
+    match source {
+        None => Err(error::CliError::ClientError {
             message: format!(
-                "Unknown output mode '{}' (from {}). Valid: {}",
+                "Unknown output mode '{}' (from --output). Valid: {}",
                 value,
-                source,
                 output::OUTPUT_MODES.join(", ")
             ),
             status: 0,
-        })
+        }),
+        Some(source) => {
+            eprintln!(
+                "warning: ignoring unknown output mode '{}' from {} (valid: {}); using table",
+                value,
+                source,
+                output::OUTPUT_MODES.join(", ")
+            );
+            Ok("table".to_string())
+        }
     }
 }
 

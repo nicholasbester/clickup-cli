@@ -37,23 +37,41 @@ fn may_have_reached_server(e: &reqwest::Error) -> bool {
     !e.is_connect() && !e.is_builder()
 }
 
-/// The request path without its query string, used to tell the user which
-/// IDs a 404 refers to.
-/// Body keys whose values are secrets and must never appear in a dry-run plan.
-const SECRET_BODY_KEYS: &[&str] = &["client_secret"];
+/// Body keys whose values are secrets and must never appear in a dry-run
+/// plan, at any nesting depth (exact key match).
+const SECRET_BODY_KEYS: &[&str] = &["client_secret", "password", "access_token", "token"];
 
-/// Replace secret values (e.g. the OAuth `client_secret`) in a planned body.
-fn redact_secrets(mut body: serde_json::Value) -> serde_json::Value {
-    if let Some(obj) = body.as_object_mut() {
-        for key in SECRET_BODY_KEYS {
-            if let Some(v) = obj.get_mut(*key) {
-                *v = serde_json::Value::String("[REDACTED]".into());
-            }
-        }
-    }
+/// Replace secret values (e.g. the OAuth `client_secret`) anywhere in a
+/// planned body. For the OAuth code exchange (`/v2/oauth/token`) the
+/// single-use authorization `code` is redacted too.
+fn redact_secrets(mut body: serde_json::Value, path: &str) -> serde_json::Value {
+    let oauth = request_path(path).trim_end_matches('/') == "/v2/oauth/token";
+    redact_value(&mut body, oauth);
     body
 }
 
+fn redact_value(value: &mut serde_json::Value, redact_code: bool) {
+    match value {
+        serde_json::Value::Object(obj) => {
+            for (key, v) in obj.iter_mut() {
+                if SECRET_BODY_KEYS.contains(&key.as_str()) || (redact_code && key == "code") {
+                    *v = serde_json::Value::String("[REDACTED]".into());
+                } else {
+                    redact_value(v, redact_code);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_value(item, redact_code);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The request path without its query string, used to tell the user which
+/// IDs a 404 refers to.
 fn request_path(path: &str) -> String {
     path.split('?').next().unwrap_or(path).to_string()
 }
@@ -151,7 +169,7 @@ impl ClickUpClient {
         let entry = serde_json::json!({
             "method": method.as_str(),
             "url": format!("{}{}", self.base_url, path),
-            "body": redact_secrets(body),
+            "body": redact_secrets(body, path),
         });
         match &self.dry_run {
             DryRun::Off => Ok(None),

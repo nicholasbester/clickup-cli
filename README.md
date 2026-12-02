@@ -6,7 +6,7 @@
 
 <p align="center">
   A CLI for the <a href="https://clickup.com/api/">ClickUp API</a>, optimized for AI agents and human users.<br/>
-  Covers all ~130 endpoints across 28 resource groups and 4 utility commands.
+  Covers all ~130 endpoints across 28 resource groups and 5 utility commands.
 </p>
 
 <p align="center">
@@ -321,7 +321,7 @@ By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read`; also refuses writes at the HTTP client layer |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses writes at the HTTP client layer. Because `CLICKUP_READ_ONLY=1` implies it, combining that env var with `--profile all`/`safe` is a startup error |
 | `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
@@ -355,6 +355,8 @@ Task-focused agent (task + comment + time groups only):
 ```
 
 Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter.
+
+The raw-request tool `clickup_api` can send any method (a `DELETE`, or a `POST .../merge`), so it is classed destructive: the `read` and `safe` profiles hide it entirely. A narrower `--exclude-tools`/`--exclude-groups` list does not constrain what it can reach; exclude `clickup_api` (or the `api` group) too.
 
 ## Configuration
 
@@ -433,8 +435,8 @@ Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clic
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run |
-| `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads still run |
+| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes (`setup`, `agent-config inject`) |
+| `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads and the typed `audit-log query` still run (a raw `api POST` is refused even to the audit-log endpoint) |
 | `api METHOD PATH [--body JSON] [--query K=V]` | Raw request through the same auth/retry/safety layer |
 
 ## Exit Codes

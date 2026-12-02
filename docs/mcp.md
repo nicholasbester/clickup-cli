@@ -123,7 +123,7 @@ By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses every write at the HTTP client layer |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses every write at the HTTP client layer. `CLICKUP_READ_ONLY=1` (the CLI-wide switch) implies it, so combining that env var with `--profile all`/`safe` is a startup error |
 | `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` (or `CLICKUP_DRY_RUN=1`) | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
@@ -156,7 +156,7 @@ Task-focused agent (task + comment + time groups only):
 }
 ```
 
-Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Under `--read-only` the HTTP client additionally refuses any non-GET request (only the read-only audit-log query POST is allowed), so a write can never be sent even if a tool were misclassified.
+Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Under `--read-only` the HTTP client additionally refuses any non-GET request (only the typed audit-log query POST is allowed; a raw `clickup_api`/`api` POST is refused even to the audit-log endpoint), so a write can never be sent even if a tool were misclassified.
 
 ### Dry-run
 
@@ -164,7 +164,7 @@ Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`,
 
 ### Raw requests: `clickup_api`
 
-`clickup_api` takes `method` (GET/POST/PUT/PATCH/DELETE), `path` (relative, starting with `/v2/` or `/api/v3/`), an optional `query` object and an optional JSON `body`, and returns the raw JSON response. It is a Write-class tool in group `api`: hidden by `--read-only`/`--profile read`, and DELETE is refused under `--profile safe`.
+`clickup_api` takes `method` (GET/POST/PUT/PATCH/DELETE), `path` (relative, starting with `/v2/` or `/api/v3/`), an optional `query` object and an optional JSON `body`, and returns the raw JSON response. It is in group `api` and classed **destructive**, because it can send any method (a `DELETE`, or a `POST /v2/task/{id}/merge` that `clickup_task_merge` would be hidden for): the `read` and `safe` profiles (and `--read-only`) hide it entirely and reject calls to it. `--exclude-tools`/`--exclude-groups` lists do not constrain what it can reach unless they name `clickup_api` or the `api` group as well. Under `--dry-run` its non-GET requests are returned as a plan and not sent.
 
 ## vs. ClickUp's official MCP server
 

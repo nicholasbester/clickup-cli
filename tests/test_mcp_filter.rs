@@ -98,6 +98,8 @@ fn safe_profile_excludes_destructives_only() {
     assert!(names.contains(&"clickup_task_create".to_string()));
     assert!(!names.contains(&"clickup_task_delete".to_string()));
     assert!(!names.contains(&"clickup_list_remove_task".to_string()));
+    // The raw-request escape hatch can send any method, so it is destructive.
+    assert!(!names.contains(&"clickup_api".to_string()));
 }
 
 #[test]

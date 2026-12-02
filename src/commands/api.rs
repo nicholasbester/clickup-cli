@@ -49,7 +49,8 @@ pub fn parse_method(raw: &str) -> Result<reqwest::Method, CliError> {
 /// Validate a user-supplied API path and return it relative to the client
 /// base URL (which already ends in `/api`). Accepts `/v2/...`, `/v3/...`,
 /// `/api/v2/...` and `/api/v3/...`; rejects absolute URLs, query strings,
-/// fragments, `..` segments, whitespace and control characters so the
+/// fragments, `.`/`..` segments (also percent-encoded), whitespace and
+/// control characters so the
 /// request can only ever reach the configured ClickUp API host.
 pub fn normalize_path(raw: &str) -> Result<String, CliError> {
     let hint =
@@ -79,13 +80,42 @@ pub fn normalize_path(raw: &str) -> Result<String, CliError> {
             raw
         )));
     }
-    if path.split('/').any(|seg| seg == ".." || seg == ".") {
+    if path.split('/').any(is_dot_segment) {
         return Err(invalid(format!(
             "Invalid API path '{}': '.' and '..' segments are not allowed",
             raw
         )));
     }
     Ok(path.to_string())
+}
+
+/// Percent-decode a path segment (invalid escapes are kept verbatim).
+fn percent_decode(seg: &str) -> String {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether a path segment is (or, once percent-decoded, contains) a `.` or
+/// `..` component, e.g. `..`, `%2e%2E`, `.%2e` or `..%2f`: a server or proxy
+/// that decodes the path could otherwise resolve it outside the API base.
+fn is_dot_segment(seg: &str) -> bool {
+    percent_decode(seg)
+        .split(['/', '\\'])
+        .any(|part| part == "." || part == "..")
 }
 
 /// Build the `?k=v&...` suffix. Keys are kept verbatim (ClickUp uses

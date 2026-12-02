@@ -401,15 +401,49 @@ async fn output_precedence_flag_env_project_config() {
         .unwrap();
     assert_eq!(first_line(&out), "[");
 
-    // Unknown values are a clear error, exit 1.
+    // An unknown env value warns (naming its source) and falls back to table.
     let out = clickup(dir.path(), &server)
         .env("CLICKUP_OUTPUT", "yaml")
         .args(list)
         .output()
         .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let err = stderr_of(&out);
+    assert!(err.contains("warning") && err.contains("yaml") && err.contains("CLICKUP_OUTPUT"));
+    assert!(stdout_of(&out).starts_with("+--"), "{}", stdout_of(&out));
+
+    // An unknown --output flag is still a clear error, exit 1.
+    let out = clickup(dir.path(), &server)
+        .args(list)
+        .args(["--output", "yaml"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_of(&out);
-    assert!(err.contains("yaml") && err.contains("CLICKUP_OUTPUT") && err.contains("tsv"));
+    assert!(err.contains("yaml") && err.contains("--output") && err.contains("tsv"));
+}
+
+#[tokio::test]
+async fn invalid_config_output_warns_and_falls_back_to_table() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_task_list(&server).await;
+    std::fs::write(
+        dir.path().join(".clickup.toml"),
+        "[defaults]\noutput = \"xml\"\n",
+    )
+    .unwrap();
+    let out = clickup(dir.path(), &server)
+        .args(["task", "list", "--list", "L1", "--fields", "id,name"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("xml") && err.contains("[defaults] output"),
+        "{err}"
+    );
+    assert!(stdout_of(&out).starts_with("+--"), "{}", stdout_of(&out));
 }
 
 #[cfg(not(windows))]
@@ -518,6 +552,13 @@ async fn api_rejects_bad_paths_and_bodies_without_sending() {
         vec!["api", "GET", "/v1/team"],
         vec!["api", "GET", "v2/team"],
         vec!["api", "GET", "/v2/../v2/team"],
+        vec!["api", "GET", "/v2/%2e%2e/v2/team"],
+        vec!["api", "GET", "/v2/%2E%2E/v2/team"],
+        vec!["api", "GET", "/v2/.%2e/v2/team"],
+        vec!["api", "GET", "/v2/%2e./v2/team"],
+        vec!["api", "GET", "/v2/%2e/team"],
+        vec!["api", "GET", "/v2/%2E/team"],
+        vec!["api", "GET", "/v2/..%2fv2/team"],
         vec!["api", "GET", "/v2/team?x=1"],
         vec!["api", "TRACE", "/v2/team"],
         vec!["api", "GET", "/v2/team", "--body", "{}"],
@@ -637,22 +678,106 @@ async fn mcp_read_only_hides_writes_including_clickup_api() {
 }
 
 #[tokio::test]
-async fn mcp_safe_profile_refuses_raw_delete() {
+async fn mcp_safe_profile_hides_clickup_api_entirely() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
-    mount(&server, "DELETE", "/v2/task/t1", json!({}), 0).await;
 
+    // A raw POST /merge is as destructive as clickup_task_merge (which the
+    // safe profile hides), so the whole raw tool is filtered out, for every
+    // method, and nothing reaches the API.
     let resps = mcp(
         dir.path(),
         &server,
         &["--profile", "safe"],
-        &[call(
-            1,
-            "clickup_api",
-            json!({"method": "delete", "path": "/v2/task/t1"}),
-        )],
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            call(
+                2,
+                "clickup_api",
+                json!({"method": "delete", "path": "/v2/task/t1"}),
+            ),
+            call(
+                3,
+                "clickup_api",
+                json!({"method": "POST", "path": "/v2/task/t1/merge",
+                       "body": {"source_task_ids": ["t2"]}}),
+            ),
+            call(
+                4,
+                "clickup_api",
+                json!({"method": "GET", "path": "/v2/team"}),
+            ),
+        ],
     );
-    assert_eq!(resps[0]["result"]["isError"], json!(true));
+    let names: Vec<&str> = resps[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"clickup_api"));
+    assert!(!names.contains(&"clickup_task_merge"));
+    assert!(names.contains(&"clickup_task_create"));
+    for resp in &resps[1..] {
+        assert_eq!(resp["error"]["code"], json!(-32601), "{resp}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_clickup_api_rejects_encoded_dot_segments() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let resps = mcp(
+        dir.path(),
+        &server,
+        &[],
+        &[
+            call(
+                1,
+                "clickup_api",
+                json!({"method": "GET", "path": "/v2/%2e%2E/v2/team"}),
+            ),
+            call(
+                2,
+                "clickup_api",
+                json!({"method": "GET", "path": "/v2/team/.%2e/x"}),
+            ),
+        ],
+    );
+    for resp in &resps {
+        assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dry_run_api_redacts_nested_secrets() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "api", "POST", "/v2/team/99/user", "--body"])
+        .arg(
+            r#"{"email":"a@b.c","auth":{"password":"hunter2","nested":[{"access_token":"at1"},{"token":"tk1"}]},"client_secret":"cs1","code":"keep"}"#,
+        )
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let stdout = stdout_of(&out);
+    for secret in ["hunter2", "at1", "tk1", "cs1"] {
+        assert!(!stdout.contains(secret), "{secret} leaked: {stdout}");
+    }
+    let plan = &json_lines(&stdout)[0];
+    assert_eq!(plan["body"]["auth"]["password"], json!("[REDACTED]"));
+    assert_eq!(
+        plan["body"]["auth"]["nested"][1]["token"],
+        json!("[REDACTED]")
+    );
+    assert_eq!(plan["body"]["email"], json!("a@b.c"));
+    // `code` is only a secret on the OAuth exchange.
+    assert_eq!(plan["body"]["code"], json!("keep"));
 }
 
 #[tokio::test]

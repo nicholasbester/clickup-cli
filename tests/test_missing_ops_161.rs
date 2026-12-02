@@ -416,6 +416,26 @@ async fn task_time_list_flattens_intervals() {
 }
 
 #[tokio::test]
+async fn task_time_list_default_columns_include_user_id() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    expect_once(&server, "GET", "/v2/task/t1/time", tracked_time_reply()).await;
+    let out = clickup(dir.path(), &server)
+        .args(["--output", "csv", "task", "time-list", "t1"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(
+        out.lines().next().unwrap(),
+        "id,user,user_id,start,end,time,source"
+    );
+    assert!(out.lines().nth(1).unwrap().contains(",7,"), "{out}");
+}
+
+#[tokio::test]
 async fn task_time_list_custom_id_and_env_task() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
@@ -952,6 +972,42 @@ async fn attachment_entity_list_walks_cursor_on_tasks_entity() {
 }
 
 #[tokio::test]
+async fn attachment_entity_list_manual_cursor_is_encoded_once() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    expect_once(
+        &server,
+        "GET",
+        "/v3/workspaces/99/tasks/t1/attachments",
+        json!({"data": [], "next_cursor": ""}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["attachment", "entity-list", "--task", "t1"])
+        .args(["--cursor", "a+b/c=="])
+        .assert()
+        .success();
+    assert_eq!(queries(&server).await, vec!["cursor=a%2Bb%2Fc%3D%3D"]);
+
+    let server = MockServer::start().await;
+    expect_once(
+        &server,
+        "GET",
+        "/v3/workspaces/99/tasks/t1/attachments",
+        json!({"data": [], "next_cursor": ""}),
+    )
+    .await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_attachment_entity_list",
+        json!({"task_id": "t1", "cursor": "a+b/c=="}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    assert_eq!(queries(&server).await, vec!["cursor=a%2Bb%2Fc%3D%3D"]);
+}
+
+#[tokio::test]
 async fn attachment_entity_list_custom_field_entity() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
@@ -1207,7 +1263,7 @@ async fn oauth_token_dry_run_redacts_secret_and_sends_nothing() {
     let server = MockServer::start().await;
     let out = clickup(dir.path(), &server)
         .args(["--dry-run", "auth", "oauth-token", "--client-id", "cid"])
-        .args(["--client-secret", "s3cr3t", "--code", "abc"])
+        .args(["--client-secret", "s3cr3t", "--code", "authc0de"])
         .assert()
         .success()
         .get_output()
@@ -1217,6 +1273,11 @@ async fn oauth_token_dry_run_redacts_secret_and_sends_nothing() {
     assert!(stdout.contains("/v2/oauth/token"), "{stdout}");
     assert!(stdout.contains("[REDACTED]"), "{stdout}");
     assert!(!stdout.contains("s3cr3t"));
+    // The single-use authorization code is a credential too.
+    assert!(!stdout.contains("authc0de"), "{stdout}");
+    let plan: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+    assert_eq!(plan["body"]["code"], json!("[REDACTED]"));
+    assert_eq!(plan["body"]["client_id"], json!("cid"));
     assert!(!String::from_utf8(out.stderr).unwrap().contains("s3cr3t"));
 }
 

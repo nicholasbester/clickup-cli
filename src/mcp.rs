@@ -193,24 +193,6 @@ pub fn handle_tools_call_early(
         ));
     }
 
-    // `clickup_api` is a Write-class tool, so the `safe` profile keeps it;
-    // a raw DELETE would bypass that profile's "no destructive tools" rule.
-    if tool_name == "clickup_api" && filter.profile == filter::Profile::Safe {
-        let method = params
-            .get("arguments")
-            .and_then(|a| a.get("method"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("");
-        if method.trim().eq_ignore_ascii_case("DELETE") {
-            return Some(ok_response(
-                id,
-                tool_error(
-                    "Error: clickup_api DELETE is not allowed under --profile safe (destructive requests are excluded)".to_string(),
-                ),
-            ));
-        }
-    }
-
     None
 }
 
@@ -2316,14 +2298,14 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_api",
-            "description": "Raw ClickUp API request — escape hatch for endpoints or request shapes no other tool covers. Uses the server's token, timeout and retry policy (only GETs are retried after a 5xx). Returns the raw JSON response (not compacted). Under a read-only server only GET is permitted; under --profile safe DELETE is refused; under a dry-run server non-GET requests are returned as a plan and not sent.",
+            "description": "Raw ClickUp API request — escape hatch for endpoints or request shapes no other tool covers. Uses the server's token, timeout and retry policy (only GETs are retried after a 5xx). Returns the raw JSON response (not compacted). Classed destructive (it can send any method), so the read and safe profiles (and --read-only) do not expose it; --exclude-tools/--exclude-groups only drop it when clickup_api or the api group is listed. Under a dry-run server non-GET requests are returned as a plan and not sent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP method."},
                     "path": {"type": "string", "description": "Path relative to the API base, starting with /v2/ or /api/v3/ (e.g. '/v2/team', '/api/v3/workspaces/123/docs'). Absolute URLs, query strings and '..' segments are rejected; pass query parameters in `query`."},
                     "query": {"type": "object", "description": "Query parameters as {key: value}. Values are percent-encoded; an array value repeats the key (use keys like 'statuses[]' where ClickUp expects them).", "additionalProperties": true},
-                    "body": {"description": "JSON request body (object or array). Not allowed with GET."}
+                    "body": {"type": ["object", "array"], "description": "JSON request body (object or array). Not allowed with GET."}
                 },
                 "required": ["method", "path"]
             }

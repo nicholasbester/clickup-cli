@@ -411,7 +411,7 @@ pub(crate) fn flatten_tracked_time(resp: &serde_json::Value) -> Vec<serde_json::
     rows
 }
 
-const TRACKED_TIME_FIELDS: &[&str] = &["id", "user", "start", "end", "time", "source"];
+const TRACKED_TIME_FIELDS: &[&str] = &["id", "user", "user_id", "start", "end", "time", "source"];
 
 /// Parse `--status-map SOURCE:DESTINATION` into a home_list status mapping.
 pub(crate) fn parse_status_mapping(raw: &str) -> Result<serde_json::Value, String> {
