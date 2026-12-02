@@ -165,7 +165,7 @@ const PAGE_FIELDS: &[&str] = &["id", "name", "date_created", "date_updated"];
 
 pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let ws_id = resolve_workspace(cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
     let base = format!("/v3/workspaces/{}/docs", ws_id);

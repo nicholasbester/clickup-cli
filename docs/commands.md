@@ -13,7 +13,7 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 
 | Flag | Description |
 |------|-------------|
-| `--output MODE` | `table` (default), `json`, `json-compact`, `csv` |
+| `--output MODE` | `table` (default), `json`, `json-compact`, `csv`, `tsv`. Default precedence: `--output` > `CLICKUP_OUTPUT` env > `[defaults] output` in `.clickup.toml` > global config > `table` |
 | `--fields LIST` | Comma-separated field names to display |
 | `--no-header` | Omit table header row |
 | `-q` / `--quiet` | Print IDs only, one per line |
@@ -25,6 +25,8 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 | `--token TOKEN` | Override config file token |
 | `--workspace ID` | Override default workspace |
 | `--timeout SECS` | HTTP timeout (default 30) |
+| `--dry-run` | Print each write request as one JSON line `{"method","url","body"}` on stdout and send nothing (also `CLICKUP_DRY_RUN=1`). Reads still run, so lookups (tags, @mentions, members) resolve. Uploads show file name and size, not bytes. The token is never printed. Exit 0 |
+| `--read-only` | Refuse every write (POST/PUT/PATCH/DELETE, uploads) before it is sent, exit 1 (also `CLICKUP_READ_ONLY=1`). Reads and the read-only `audit-log query` POST still run |
 
 ---
 
@@ -563,6 +565,22 @@ clickup-cli audit-log query --applicability APPLICABILITY [--event-type TYPE] [-
 ```bash
 clickup-cli acl update <OBJECT_TYPE> <OBJECT_ID> [--private] [--grant-user ID --permission LEVEL] [--revoke-user ID] [--body JSON]
 ```
+
+---
+
+## api
+
+Raw request escape hatch for endpoints or request shapes the typed commands don't cover. It uses the same transport as every command: auth, `--timeout`, the retry policy (only GETs are retried after a 5xx), `--read-only` and `--dry-run`.
+
+```bash
+clickup-cli api GET /v2/team
+clickup-cli api GET /v2/list/123/task --query 'statuses[]=in progress' --query page=0
+clickup-cli api POST /api/v3/workspaces/123/docs --body '{"name":"Spec"}'
+clickup-cli api PUT /v2/task/abc --body @body.json
+clickup-cli api DELETE /v2/task/abc --dry-run
+```
+
+`PATH` is relative to the API base and must start with `/v2/` or `/api/v3/` (`/api/v2/` and `/v3/` are accepted too). Absolute URLs, query strings in `PATH`, `..` segments and whitespace are rejected (exit 1). `--query KEY=VALUE` is repeatable; values are percent-encoded. `--body` takes JSON, `@file` or `@-` (stdin) and is not allowed with GET. The raw JSON response is printed (`--output json-compact` prints it on one line).
 
 ---
 

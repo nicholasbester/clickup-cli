@@ -53,7 +53,7 @@ pub fn custom_task_query(cli: &Cli, task: &crate::git::ResolvedTask) -> Result<S
 
 pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {
@@ -82,7 +82,7 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/seats", ws_id)).await?;
             if cli.output == "json" {
-                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                crate::output::print_json(&resp);
             } else {
                 // GET /v2/team/{id}/seats returns
                 //   {members: {filled_members_seats, total_member_seats, empty_member_seats},
@@ -122,7 +122,7 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/plan", ws_id)).await?;
             if cli.output == "json" {
-                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                crate::output::print_json(&resp);
             } else {
                 let plan_name = resp
                     .get("plan_id")

@@ -312,16 +312,17 @@ Or add `.mcp.json` to your project root manually:
 }
 ```
 
-This exposes 144 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
+This exposes 145 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
 
 ### Limiting MCP tools
 
-By default `clickup-cli mcp serve` exposes all 144 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
+By default `clickup-cli mcp serve` exposes all 145 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read` |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read`; also refuses writes at the HTTP client layer |
+| `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
 | `--tools t1,t2` | `CLICKUP_MCP_TOOLS` | Include only these tools by exact name |
@@ -423,7 +424,18 @@ clickup-cli completions powershell > clickup-cli.ps1
 | `--output json` | Full API response |
 | `--output json-compact` | Default fields as JSON |
 | `--output csv` | CSV format |
+| `--output tsv` | Tab-separated table columns, untruncated, with `\t` `\n` `\r` `\\` escaped |
 | `-q` / `--quiet` | IDs only, one per line |
+
+Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clickup.toml` / the global config (`--output` wins over the env var, which wins over config).
+
+## Safety Flags for Agents
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run |
+| `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads still run |
+| `api METHOD PATH [--body JSON] [--query K=V]` | Raw request through the same auth/retry/safety layer |
 
 ## Exit Codes
 
@@ -454,7 +466,7 @@ Other community tools in the ClickUp ecosystem — picking the right one depends
 
 **Where this project fits**
 
-Rust binary, zero runtime dependency, ~130 REST endpoints + 144 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
+Rust binary, zero runtime dependency, ~130 REST endpoints + 145 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
 
 ## Star History
 

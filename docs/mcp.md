@@ -1,7 +1,7 @@
 ---
 layout: default
 title: MCP Server
-description: Built-in Model Context Protocol (MCP) server with 144 tools covering 100% of the ClickUp API. Connect Claude Desktop, Cursor, and any MCP-compatible client.
+description: Built-in Model Context Protocol (MCP) server with 145 tools covering 100% of the ClickUp API. Connect Claude Desktop, Cursor, and any MCP-compatible client.
 permalink: /mcp/
 ---
 
@@ -9,7 +9,7 @@ permalink: /mcp/
 
 The `clickup-cli` CLI (or `clkup` for short) includes a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server, allowing LLMs to interact with ClickUp through structured tool calls instead of shell commands.
 
-**144 tools** covering 100% of the ClickUp API — every endpoint available via CLI is also available as an MCP tool.
+**145 tools** covering 100% of the ClickUp API — every endpoint available via CLI is also available as an MCP tool.
 
 ### Comments / @mentions
 
@@ -118,12 +118,13 @@ This creates both `.clickup.toml` (auth config) and `.mcp.json` (MCP server conf
 
 ### Limiting MCP tools
 
-By default `clickup-cli mcp serve` exposes all 144 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. The server also logs the active filter to stderr on startup (e.g. `MCP: profile=read, exposing 52/144 tools`), so you can verify the configuration at a glance. Flags and matching env vars:
+By default `clickup-cli mcp serve` exposes all 145 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. The server also logs the active filter to stderr on startup (e.g. `MCP: profile=read, read-only, exposing 52/145 tools`), so you can verify the configuration at a glance. Flags and matching env vars:
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read` |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses every write at the HTTP client layer |
+| `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` (or `CLICKUP_DRY_RUN=1`) | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
 | `--tools t1,t2` | `CLICKUP_MCP_TOOLS` | Include only these tools by exact name |
@@ -155,7 +156,15 @@ Task-focused agent (task + comment + time groups only):
 }
 ```
 
-Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter.
+Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Under `--read-only` the HTTP client additionally refuses any non-GET request (only the read-only audit-log query POST is allowed), so a write can never be sent even if a tool were misclassified.
+
+### Dry-run
+
+`clickup-cli mcp serve --dry-run` (or `CLICKUP_MCP_DRY_RUN=1`) keeps every tool listed, but any write a tool would send is recorded instead. The tool result is then the plan: `{"dry_run": true, "note": "No writes were sent; reads still ran.", "requests": [{"method", "url", "body"}, ...]}` (plus `error_after_plan` if a later step failed). Reads still run, so read tools return their normal results and lookups inside write tools resolve. Headers, and so the token, are never part of a plan.
+
+### Raw requests: `clickup_api`
+
+`clickup_api` takes `method` (GET/POST/PUT/PATCH/DELETE), `path` (relative, starting with `/v2/` or `/api/v3/`), an optional `query` object and an optional JSON `body`, and returns the raw JSON response. It is a Write-class tool in group `api`: hidden by `--read-only`/`--profile read`, and DELETE is refused under `--profile safe`.
 
 ## vs. ClickUp's official MCP server
 
@@ -166,7 +175,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 | Auth | Personal API token | OAuth only |
 | Hosting | Local (stdio) | ClickUp-hosted (HTTPS) |
 | Data residency | Stays on your machine | Routed through ClickUp |
-| Tool count | 144 (100% API coverage) | Curated subset |
+| Tool count | 145 (100% API coverage) | Curated subset |
 | Output | Token-optimized (~98% smaller than raw JSON) | Not specified |
 | Filtering | `--profile read/safe/all` + group/tool allowlist/denylist | — |
 | Offline / air-gapped | ✅ | ❌ |
@@ -176,7 +185,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 
 **Pick ClickUp's official** when you want OAuth (multi-user), zero install, or a curated tool set that ClickUp maintains.
 
-## Available Tools (144)
+## Available Tools (145)
 
 | Category | Tools | Count |
 |----------|-------|-------|
@@ -207,6 +216,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 | **Shared** | shared_list | 1 |
 | **Audit Logs** | audit_log_query | 1 |
 | **ACLs** | acl_update | 1 |
+| **Raw API** | api | 1 |
 
 All tool names are prefixed with `clickup_` (e.g., `clickup_task_list`).
 
@@ -300,11 +310,11 @@ LLM ↔ JSON-RPC (stdio) ↔ clickup-cli mcp serve ↔ ClickUp API
 
 | | CLI Mode (recommended) | MCP Mode |
 |---|---|---|
-| **Setup cost** | ~1,000 tokens (once) | 144 tool schemas loaded into context |
+| **Setup cost** | ~1,000 tokens (once) | 145 tool schemas loaded into context |
 | **Setup** | `clickup-cli agent-config inject` | Add to MCP server config |
 | **Output** | Token-efficient tables (default) | Token-efficient compact JSON |
 | **Integration** | Shell commands via agent | Native tool calls |
-| **Coverage** | All ~130 endpoints | All ~130 endpoints (144 tools) |
+| **Coverage** | All ~130 endpoints | All ~130 endpoints (145 tools) |
 | **Best for** | Claude Code, shell-based agents | Claude Desktop, Cursor, VS Code |
 
 **The CLI approach is preferred for token efficiency** — it costs ~1,000 tokens once for the full command reference, while MCP tool schemas consume significantly more context per session. Both have 100% API coverage with token-efficient output.

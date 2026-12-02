@@ -1,6 +1,6 @@
 use crate::error::CliError;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, Duration};
 
 // Encode a single query value without allowing delimiters to change the URL.
@@ -43,15 +43,115 @@ fn request_path(path: &str) -> String {
     path.split('?').next().unwrap_or(path).to_string()
 }
 
+/// What the client does with a write (any request that is not a read) when
+/// dry-run is on. Reads always run so lookups still resolve.
+#[derive(Clone, Default)]
+pub enum DryRun {
+    /// Writes are sent normally.
+    #[default]
+    Off,
+    /// CLI: print each planned write as one JSON line on stdout and suppress
+    /// the command's normal result rendering.
+    Print,
+    /// MCP: collect planned writes so the server can return them as the
+    /// tool result (stdout is the JSON-RPC channel there).
+    Collect(Arc<Mutex<Vec<serde_json::Value>>>),
+}
+
+/// Placeholder URL returned for an upload skipped by dry-run, so multi-step
+/// commands (`doc embed-image`) can still plan their follow-up request.
+pub const DRY_RUN_UPLOAD_URL_PREFIX: &str = "dry-run://attachment/";
+
 pub struct ClickUpClient {
     http: reqwest::Client,
     base_url: String,
     token: String,
     rate_limit_remaining: Arc<AtomicU64>,
     rate_limit_reset: Arc<AtomicU64>,
+    read_only: bool,
+    dry_run: DryRun,
 }
 
 impl ClickUpClient {
+    /// Build a client honouring the global `--timeout`, `--read-only` and
+    /// `--dry-run` flags (env vars already folded in by `Cli::resolve_globals`).
+    pub fn from_cli(token: &str, cli: &crate::Cli) -> Result<Self, CliError> {
+        let client = Self::new(token, cli.timeout)?.with_read_only(cli.read_only);
+        Ok(if cli.dry_run {
+            client.with_dry_run(DryRun::Print)
+        } else {
+            client
+        })
+    }
+
+    /// Refuse every write before it is sent (reads still run).
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Plan writes instead of sending them (reads still run).
+    pub fn with_dry_run(mut self, dry_run: DryRun) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn is_dry_run(&self) -> bool {
+        !matches!(self.dry_run, DryRun::Off)
+    }
+
+    /// Drain the writes collected in `DryRun::Collect` mode.
+    pub fn take_dry_run_plan(&self) -> Vec<serde_json::Value> {
+        match &self.dry_run {
+            DryRun::Collect(plan) => std::mem::take(&mut *plan.lock().unwrap()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Gate a write before it is sent. Returns `Ok(None)` to proceed,
+    /// `Ok(Some(response))` when dry-run intercepted it (the synthetic
+    /// response is returned to the caller instead), or an error in read-only
+    /// mode. Headers (and so the token) are never part of a plan entry.
+    fn gate_write(
+        &self,
+        method: &reqwest::Method,
+        path: &str,
+        body: serde_json::Value,
+        synthetic: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, CliError> {
+        if self.read_only {
+            return Err(CliError::ClientError {
+                message: format!(
+                    "Refusing {} {}: read-only mode is on (--read-only / CLICKUP_READ_ONLY); no write was sent",
+                    method,
+                    request_path(path)
+                ),
+                status: 0,
+            });
+        }
+        let entry = serde_json::json!({
+            "method": method.as_str(),
+            "url": format!("{}{}", self.base_url, path),
+            "body": body,
+        });
+        match &self.dry_run {
+            DryRun::Off => Ok(None),
+            DryRun::Print => {
+                println!("{}", entry);
+                crate::output::record_dry_run_write();
+                Ok(Some(synthetic))
+            }
+            DryRun::Collect(plan) => {
+                plan.lock().unwrap().push(entry);
+                Ok(Some(synthetic))
+            }
+        }
+    }
+
     pub fn new(token: &str, timeout_secs: u64) -> Result<Self, CliError> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -68,6 +168,8 @@ impl ClickUpClient {
             token: token.to_string(),
             rate_limit_remaining: Arc::new(AtomicU64::new(100)),
             rate_limit_reset: Arc::new(AtomicU64::new(0)),
+            read_only: false,
+            dry_run: DryRun::Off,
         })
     }
 
@@ -129,6 +231,17 @@ impl ClickUpClient {
         body: Option<&serde_json::Value>,
         replayable: bool,
     ) -> Result<serde_json::Value, CliError> {
+        // `replayable` doubles as "this is a read": GETs and read-only
+        // queries such as the audit-log POST run under --read-only and
+        // --dry-run; everything else is gated.
+        if !replayable {
+            let plan_body = body.cloned().unwrap_or(serde_json::Value::Null);
+            if let Some(synthetic) =
+                self.gate_write(&method, path, plan_body, serde_json::json!({}))?
+            {
+                return Ok(synthetic);
+            }
+        }
         let url = format!("{}{}", self.base_url, path);
         let max_retries = 3;
 
@@ -232,6 +345,17 @@ impl ClickUpClient {
         })
     }
 
+    /// Send any method through the shared transport (auth, timeout, retry
+    /// policy, read-only, dry-run). Used by the raw `api` escape hatch.
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, CliError> {
+        self.request(method, path, body).await
+    }
+
     pub async fn get(&self, path: &str) -> Result<serde_json::Value, CliError> {
         self.request(reqwest::Method::GET, path, None).await
     }
@@ -299,6 +423,22 @@ impl ClickUpClient {
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(CliError::IoError)?;
+        // Plans describe the file, never its bytes.
+        let plan_body = serde_json::json!({
+            "multipart": {
+                "field": "attachment",
+                "file_name": file_name,
+                "size_bytes": file_bytes.len(),
+            }
+        });
+        let synthetic = serde_json::json!({
+            "url": format!("{}{}", DRY_RUN_UPLOAD_URL_PREFIX, encode_path_segment(&file_name)),
+        });
+        if let Some(synthetic) =
+            self.gate_write(&reqwest::Method::POST, path, plan_body, synthetic)?
+        {
+            return Ok(synthetic);
+        }
         let part = reqwest::multipart::Part::bytes(file_bytes).file_name(file_name);
         let form = reqwest::multipart::Form::new().part("attachment", part);
 

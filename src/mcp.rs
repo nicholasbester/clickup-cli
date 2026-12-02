@@ -193,6 +193,24 @@ pub fn handle_tools_call_early(
         ));
     }
 
+    // `clickup_api` is a Write-class tool, so the `safe` profile keeps it;
+    // a raw DELETE would bypass that profile's "no destructive tools" rule.
+    if tool_name == "clickup_api" && filter.profile == filter::Profile::Safe {
+        let method = params
+            .get("arguments")
+            .and_then(|a| a.get("method"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("");
+        if method.trim().eq_ignore_ascii_case("DELETE") {
+            return Some(ok_response(
+                id,
+                tool_error(
+                    "Error: clickup_api DELETE is not allowed under --profile safe (destructive requests are excluded)".to_string(),
+                ),
+            ));
+        }
+    }
+
     None
 }
 
@@ -2294,6 +2312,20 @@ pub fn tool_list() -> Value {
                 },
                 "required": ["object_type", "object_id"]
             }
+        },
+        {
+            "name": "clickup_api",
+            "description": "Raw ClickUp API request — escape hatch for endpoints or request shapes no other tool covers. Uses the server's token, timeout and retry policy (only GETs are retried after a 5xx). Returns the raw JSON response (not compacted). Under a read-only server only GET is permitted; under --profile safe DELETE is refused; under a dry-run server non-GET requests are returned as a plan and not sent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP method."},
+                    "path": {"type": "string", "description": "Path relative to the API base, starting with /v2/ or /api/v3/ (e.g. '/v2/team', '/api/v3/workspaces/123/docs'). Absolute URLs, query strings and '..' segments are rejected; pass query parameters in `query`."},
+                    "query": {"type": "object", "description": "Query parameters as {key: value}. Values are percent-encoded; an array value repeats the key (use keys like 'statuses[]' where ClickUp expects them).", "additionalProperties": true},
+                    "body": {"description": "JSON request body (object or array). Not allowed with GET."}
+                },
+                "required": ["method", "path"]
+            }
         }
     ])
 }
@@ -2356,6 +2388,21 @@ async fn call_tool(
     workspace_id: &Option<String>,
 ) -> Value {
     let result = dispatch_tool(name, args, client, workspace_id).await;
+    // Dry-run server: any write the tool attempted was recorded instead of
+    // sent, so its normal result is built from synthetic responses. Return
+    // the request plan instead.
+    let plan = client.take_dry_run_plan();
+    if !plan.is_empty() {
+        let mut out = json!({
+            "dry_run": true,
+            "note": "No writes were sent; reads still ran.",
+            "requests": plan,
+        });
+        if let Err(e) = &result {
+            out["error_after_plan"] = json!(e);
+        }
+        return tool_result(out.to_string());
+    }
     match result {
         Ok(v) => tool_result(v.to_string()),
         Err(e) => tool_error(format!("Error: {}", e)),
@@ -5859,6 +5906,55 @@ async fn dispatch_tool(
             .await
         }
 
+        "clickup_api" => {
+            let method = args
+                .get("method")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: method")?;
+            let method = crate::commands::api::parse_method(method).map_err(|e| e.to_string())?;
+            let raw_path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: path")?;
+            let path = crate::commands::api::normalize_path(raw_path).map_err(|e| e.to_string())?;
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            match args.get("query") {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(map)) => {
+                    for (key, value) in map {
+                        let values: Vec<&Value> = match value {
+                            Value::Array(items) => items.iter().collect(),
+                            other => vec![other],
+                        };
+                        for v in values {
+                            let text = match v {
+                                Value::Null => continue,
+                                Value::String(s) => s.clone(),
+                                Value::Number(_) | Value::Bool(_) => v.to_string(),
+                                _ => {
+                                    return Err(format!(
+                                        "query.{} must be a string, number, boolean or an array of them",
+                                        key
+                                    ))
+                                }
+                            };
+                            pairs.push((key.clone(), text));
+                        }
+                    }
+                }
+                Some(_) => return Err("query must be an object of key/value pairs".to_string()),
+            }
+            let query = crate::commands::api::build_query(&pairs).map_err(|e| e.to_string())?;
+            let body = args.get("body").filter(|b| !b.is_null());
+            if body.is_some() && method == reqwest::Method::GET {
+                return Err("body is not allowed with GET".to_string());
+            }
+            client
+                .send(method, &format!("{}{}", path, query), body)
+                .await
+                .map_err(|e| e.to_string())
+        }
+
         "clickup_acl_update" => {
             let team_id = resolve_workspace(args)?;
             let object_type = args
@@ -5946,14 +6042,58 @@ pub async fn serve_with_credentials(
     token: String,
     timeout: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_options(
+        filter,
+        token,
+        ServeOptions {
+            timeout,
+            ..ServeOptions::default()
+        },
+    )
+    .await
+}
+
+/// Server-wide transport options for `mcp serve`.
+#[derive(Debug, Clone, Copy)]
+pub struct ServeOptions {
+    /// HTTP timeout in seconds.
+    pub timeout: u64,
+    /// Refuse every write at the client layer (defense in depth on top of
+    /// the read profile's tool filtering).
+    pub read_only: bool,
+    /// Write tools return the request plan instead of sending it.
+    pub dry_run: bool,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            timeout: 30,
+            read_only: false,
+            dry_run: false,
+        }
+    }
+}
+
+/// Run the MCP server with an already-resolved token and the given options.
+pub async fn serve_with_options(
+    filter: filter::Filter,
+    token: String,
+    options: ServeOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let timeout = options.timeout;
     // Resolve workspace: CLICKUP_WORKSPACE env > config file
     let workspace_id = std::env::var("CLICKUP_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
         .or_else(|| Config::load().ok().and_then(|c| c.defaults.workspace_id));
 
-    let client = ClickUpClient::new(&token, timeout)
-        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+    let mut client = ClickUpClient::new(&token, timeout)
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?
+        .with_read_only(options.read_only);
+    if options.dry_run {
+        client = client.with_dry_run(crate::client::DryRun::Collect(Default::default()));
+    }
 
     let stdin = tokio::io::stdin();
     let reader = BufReader::new(stdin);
@@ -5969,11 +6109,18 @@ pub async fn serve_with_credentials(
         .as_ref()
         .map(|g| format!(", exclude-groups=[{}]", g.join(",")))
         .unwrap_or_default();
+    let mode_str = match (options.read_only, options.dry_run) {
+        (true, true) => ", read-only, dry-run",
+        (true, false) => ", read-only",
+        (false, true) => ", dry-run",
+        (false, false) => "",
+    };
     eprintln!(
-        "MCP: profile={}{}{}, exposing {}/{} tools",
+        "MCP: profile={}{}{}{}, exposing {}/{} tools",
         filter.profile.as_str(),
         groups_str,
         excluded_groups_str,
+        mode_str,
         filter.allowed_count(),
         tool_list().as_array().map(Vec::len).unwrap_or(0),
     );

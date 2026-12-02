@@ -19,7 +19,7 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
     };
 
     // Validate token by hitting /v2/user
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let user_resp = client.get("/v2/user").await?;
     let username = user_resp
         .get("user")

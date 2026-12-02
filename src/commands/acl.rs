@@ -78,7 +78,7 @@ fn revoke_entry(id: &str, kind: &'static str) -> serde_json::Value {
 
 pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {
@@ -139,7 +139,7 @@ pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
                 .await?;
 
             if cli.output == "json" {
-                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                crate::output::print_json(&resp);
             } else {
                 output.print_message(&format!("ACL updated for {} {}", object_type, object_id));
             }

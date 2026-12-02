@@ -88,6 +88,7 @@ const OVERRIDES: &[(&str, Class, &str)] = &[
     ("clickup_chat_tagged_users", Class::Read, "chat"),
     ("clickup_view_tasks", Class::Read, "view"),
     ("clickup_guest_share_list", Class::Write, "guest"),
+    ("clickup_api", Class::Write, "api"),
 ];
 
 pub fn classify(tool_name: &str) -> Option<ToolMeta> {
@@ -175,6 +176,7 @@ pub const ALL_GROUPS: &[&str] = &[
     "shared",
     "audit-log",
     "acl",
+    "api",
 ];
 
 #[cfg(test)]

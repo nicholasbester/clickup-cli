@@ -15,7 +15,7 @@ pub enum AuthCommands {
 
 pub async fn execute(command: AuthCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
 
     match command {
         AuthCommands::Whoami => {

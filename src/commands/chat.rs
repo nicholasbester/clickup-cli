@@ -180,7 +180,7 @@ const MESSAGE_FIELDS: &[&str] = &["id", "content", "type", "date"];
 
 pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let ws_id = resolve_workspace(cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
     let base = format!("/v3/workspaces/{}/chat", ws_id);
@@ -361,7 +361,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .post(&format!("{}/messages/{}/reactions", base, msg_id), &body)
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            crate::output::print_json(&resp);
             Ok(())
         }
         ChatCommands::ReactionRemove { msg_id, emoji } => {

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `--dry-run` global flag (or `CLICKUP_DRY_RUN=1`) for every command (#161): each write (POST/PUT/PATCH/DELETE, uploads) is printed as one JSON line `{method, url, body}` and not sent; the command's normal output is suppressed and a stderr note counts the planned writes. Reads still run, so lookups (tag, @mention member resolution, task types) resolve and multi-step commands print every step. Uploads describe the file name and size, never the bytes; headers (and the token) are never printed.
+- `--read-only` global flag (or `CLICKUP_READ_ONLY=1`) (#161): every write is refused before it is sent, exit 1. Reads and the read-only `audit-log query` POST still run.
+- `--output tsv` (#161): the table's columns tab-separated, untruncated, header unless `--no-header`, with `\t`, `\n`, `\r` and `\\` escaped inside values. The default output can now be set with `CLICKUP_OUTPUT` or `[defaults] output` in `.clickup.toml` / the global config (`--output` > env > project config > global config > `table`); unknown values are an error.
+- `api METHOD PATH [--body JSON|@file|@-] [--query K=V]...` raw-request command (#161), through the same auth, timeout, GET-only retry, `--read-only` and `--dry-run`. `PATH` must start with `/v2/` or `/api/v3/`; absolute URLs are rejected.
+- MCP (#161): `clickup_api` raw-request tool (145 tools; Write class, group `api`, DELETE refused under `--profile safe`); `mcp serve --dry-run` / `CLICKUP_MCP_DRY_RUN` makes write tools return the request plan instead of sending; `mcp serve --read-only` now also refuses writes at the HTTP client layer.
+
 ### Fixed
 - Writes are no longer retried after a 5xx (#161). ClickUp can apply a POST/PUT/PATCH/DELETE and still answer 5xx, so the old 4-attempt backoff could create duplicate tasks, comments or time entries. Only reads are retried now (GET/HEAD, plus the read-only `audit-log query` POST); a failed write (5xx, timeout, or a connection dropped after the request was sent, including `attachment upload`/`doc embed-image`) exits with a "not retried … check its current state before repeating it" message. 429 is still retried once for every method.
 - `--output csv` quotes fields per RFC 4180 (commas, double quotes, CR/LF), so multi-value cells such as several assignees no longer shift the following columns (#161).

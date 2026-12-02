@@ -24,9 +24,25 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub workspace: Option<String>,
 
-    /// Output format: table, json, json-compact, csv
-    #[arg(long, global = true, default_value = "table")]
+    /// Output format: table, json, json-compact, csv, tsv.
+    /// Default: CLICKUP_OUTPUT env, then `[defaults] output` in config, then table
+    #[arg(long = "output", global = true, value_name = "MODE")]
+    pub output_flag: Option<String>,
+
+    /// The resolved output mode (`--output` > CLICKUP_OUTPUT > project
+    /// config > global config > `table`), filled in by `resolve_globals`.
+    #[arg(skip = String::from("table"))]
     pub output: String,
+
+    /// Print each write request (method, URL, body) as a JSON line instead of
+    /// sending it; reads still run so lookups resolve. Also CLICKUP_DRY_RUN=1
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+
+    /// Refuse every write request before it is sent (exit 1); reads still run.
+    /// Also CLICKUP_READ_ONLY=1. For `mcp serve`, also limits tools to the read profile
+    #[arg(long, global = true)]
+    pub read_only: bool,
 
     /// Comma-separated list of fields to display
     #[arg(long, global = true)]
@@ -63,6 +79,77 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Commands,
+}
+
+/// Whether a boolean env var is set to a truthy value (1/true/yes/on).
+pub fn env_flag(var: &str) -> bool {
+    matches!(
+        std::env::var(var)
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+impl Cli {
+    /// Fold env vars and config defaults into the global flags. Call once
+    /// after parsing, before dispatch.
+    pub fn resolve_globals(&mut self) -> Result<(), error::CliError> {
+        self.dry_run |= env_flag("CLICKUP_DRY_RUN");
+        self.read_only |= env_flag("CLICKUP_READ_ONLY");
+        self.output = resolve_output(self.output_flag.as_deref())?;
+        Ok(())
+    }
+}
+
+/// Resolve the output mode: `--output` > CLICKUP_OUTPUT > project
+/// `.clickup.toml` > global config > `table`. Unknown values are an error
+/// naming where the value came from.
+pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
+    let (value, source) = if let Some(v) = flag {
+        (v.to_string(), "--output".to_string())
+    } else if let Some(v) = std::env::var("CLICKUP_OUTPUT")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        (v, "CLICKUP_OUTPUT".to_string())
+    } else if let Some((v, path)) = config_output() {
+        (v, format!("[defaults] output in {}", path.display()))
+    } else {
+        return Ok("table".to_string());
+    };
+    let value = value.trim().to_string();
+    if output::OUTPUT_MODES.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(error::CliError::ClientError {
+            message: format!(
+                "Unknown output mode '{}' (from {}). Valid: {}",
+                value,
+                source,
+                output::OUTPUT_MODES.join(", ")
+            ),
+            status: 0,
+        })
+    }
+}
+
+/// `[defaults] output` from the nearest project `.clickup.toml`, else the
+/// global config. Unreadable configs are skipped here; commands that need
+/// the config report those errors themselves.
+fn config_output() -> Option<(String, std::path::PathBuf)> {
+    let project = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| config::Config::find_project_config(&cwd));
+    let global = config::Config::config_path().ok();
+    project.into_iter().chain(global).find_map(|path| {
+        let cfg = config::Config::load_from(&path).ok()?;
+        cfg.defaults
+            .output
+            .filter(|o| !o.trim().is_empty())
+            .map(|o| (o, path))
+    })
 }
 
 #[derive(Subcommand)]
@@ -206,6 +293,9 @@ pub enum Commands {
         #[command(subcommand)]
         command: commands::acl::AclCommands,
     },
+    /// Raw API request through the same transport (auth, timeout, retry,
+    /// --read-only, --dry-run). PATH is relative to the API base: /v2/... or /api/v3/...
+    Api(commands::api::ApiArgs),
     /// Generate CLI reference for AI agent configs
     #[command(name = "agent-config")]
     AgentConfig {

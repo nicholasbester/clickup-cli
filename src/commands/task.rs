@@ -323,7 +323,7 @@ const TASK_FIELDS: &[&str] = &["id", "name", "status", "priority", "assignees", 
 
 pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {
@@ -900,7 +900,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
                 if cli.output == "json" {
-                    println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    crate::output::print_json(&resp);
                 } else {
                     // Print status durations
                     if let Some(statuses) = resp.get("current_status").and_then(|v| v.as_object()) {
@@ -962,7 +962,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
                 if cli.output == "json" {
-                    println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    crate::output::print_json(&resp);
                 } else {
                     // Print per-task summary
                     if let Some(obj) = resp.as_object() {

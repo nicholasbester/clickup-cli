@@ -55,7 +55,7 @@ const TEMPLATE_FIELDS: &[&str] = &["id", "name"];
 
 pub async fn execute(command: TemplateCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {
@@ -81,7 +81,7 @@ pub async fn execute(command: TemplateCommands, cli: &Cli) -> Result<(), CliErro
                     &body,
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            crate::output::print_json(&resp);
             Ok(())
         }
         TemplateCommands::ApplyList {
@@ -102,7 +102,7 @@ pub async fn execute(command: TemplateCommands, cli: &Cli) -> Result<(), CliErro
                 });
             };
             let resp = client.post(&path, &body).await?;
-            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            crate::output::print_json(&resp);
             Ok(())
         }
         TemplateCommands::ApplyFolder {
@@ -117,7 +117,7 @@ pub async fn execute(command: TemplateCommands, cli: &Cli) -> Result<(), CliErro
                     &body,
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            crate::output::print_json(&resp);
             Ok(())
         }
     }
