@@ -452,12 +452,12 @@ async fn tag_update_unknown_tag_fails_instead_of_recolouring_mcp() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
     mount_tag_list(&server).await;
-    // Case-insensitive match keeps the tag's real colours.
+    // Case-insensitive match keeps the tag's real colours and stored name.
     expect(
         &server,
         "PUT",
         "/v2/space/s1/tag/OLD",
-        json!({"tag": {"name": "OLD", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
+        json!({"tag": {"name": "old", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
         json!({}),
     )
     .await;
@@ -645,6 +645,64 @@ async fn task_link_and_unlink_parse_ids() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn task_link_encodes_path_ids() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    answer_all(&server, json!({})).await;
+    clickup(dir.path(), &server)
+        .args(["task", "link", "a#b", "c/d"])
+        .assert()
+        .success();
+    assert_eq!(
+        raw_requests(&server).await,
+        vec![("POST".into(), "/v2/task/a%23b/link/c%2Fd".into(), None)]
+    );
+}
+
+#[tokio::test]
+async fn mcp_task_link_and_unlink_parse_links_to_like_the_cli() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    answer_all(&server, json!({})).await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_task_link",
+        json!({"task_id": "CU-abc", "links_to": "CU-def"}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_task_unlink",
+        json!({"task_id": "PROJ-1", "links_to": "PROJ-2"}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    assert_eq!(
+        raw_requests(&server).await,
+        vec![
+            ("POST".into(), "/v2/task/abc/link/def".into(), None),
+            (
+                "DELETE".into(),
+                "/v2/task/PROJ-1/link/PROJ-2".into(),
+                Some("custom_task_ids=true&team_id=99".into())
+            ),
+        ]
+    );
+
+    // A custom/regular mix is a tool error and sends nothing.
+    let server2 = MockServer::start().await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server2,
+        "clickup_task_link",
+        json!({"task_id": "PROJ-1", "links_to": "abc"}),
+    );
+    assert!(is_tool_error(&rpc), "{rpc}");
+    no_requests(&server2).await;
 }
 
 #[tokio::test]

@@ -103,6 +103,12 @@ Lower-impact request differences from the spec (#161):
   - `webhook update` requires at least one `--event`.
   - `goal create --description` is optional and defaults to empty.
   - `tag create` without colours now sends white on `#7C68EE` instead of letting ClickUp choose.
+  - `tag update` without both colours looks the tag up (case-insensitively); an unknown tag now fails locally instead of being sent.
+  - `--resolved` on `comment update` / `checklist update-item` takes an explicit value only as `--resolved=false`; `--resolved false` (with a space) is now a usage error.
+  - `time list --start-date`/`--end-date` reject values outside the `--due-date` forms (e.g. a 10-digit seconds timestamp), which were previously passed through.
+  - `doc create` rejects `--parent-type` or `--parent-id` on its own.
+  - MCP `clickup_goal_create` requires `due_date`, MCP `clickup_goal_update_kr` requires `steps_current`, and MCP key-result step values reject fractions.
+  - MCP `clickup_task_link`/`unlink` parse `links_to` like `task_id` (CU- stripped, custom ids supported, a custom/regular mix rejected).
 
 ## [0.19.0] - 2026-11-19
 

@@ -39,6 +39,16 @@ fn tool_error(msg: String) -> Value {
 /// Read an optional integer argument. Whole-number JSON values (`5` or
 /// `5.0`) are accepted; fractional numbers and non-numbers are rejected so a
 /// float is never sent where ClickUp's spec wants an integer.
+/// String error wrapper so shared CLI helpers (which return `CliError`) can be
+/// used from MCP handlers.
+struct LinkErr(String);
+
+impl From<crate::error::CliError> for LinkErr {
+    fn from(e: crate::error::CliError) -> Self {
+        LinkErr(e.to_string())
+    }
+}
+
 fn integer_arg(args: &Value, key: &str) -> Result<Option<i64>, String> {
     let Some(v) = args.get(key).filter(|v| !v.is_null()) else {
         return Ok(None);
@@ -1023,7 +1033,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_goal_update_kr",
-            "description": "Update a key result (sub-target) on a ClickUp goal — typically to record current progress, rename, or adjust the unit label. The goal's completion percentage is auto-recalculated from all its key results. Returns the updated key result object.",
+            "description": "Update a key result (sub-target) on a ClickUp goal — typically to record current progress (steps_current is required), optionally with a note, new name or unit label. The goal's completion percentage is auto-recalculated from all its key results. Returns the updated key result object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3613,15 +3623,20 @@ async fn dispatch_tool(
         }
 
         "clickup_task_link" => {
-            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let raw_task = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: task_id")?;
             let links_to = args
                 .get("links_to")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: links_to")?;
-            let path = match custom_q {
-                Some(q) => format!("/v2/task/{}/link/{}?{}", task_id, links_to, q),
-                None => format!("/v2/task/{}/link/{}", task_id, links_to),
-            };
+            // Same parsing, mixed-id check and encoding as the CLI.
+            let path = crate::commands::task::link_path_with(raw_task, links_to, || {
+                resolve_workspace(args).map_err(LinkErr)
+            })
+            .map_err(|e| e.0)?;
+            let task_id = crate::git::parse_task_id(raw_task).id;
             let resp = client
                 .post(&path, &json!({}))
                 .await
@@ -3630,15 +3645,20 @@ async fn dispatch_tool(
         }
 
         "clickup_task_unlink" => {
-            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let raw_task = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: task_id")?;
             let links_to = args
                 .get("links_to")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: links_to")?;
-            let path = match custom_q {
-                Some(q) => format!("/v2/task/{}/link/{}?{}", task_id, links_to, q),
-                None => format!("/v2/task/{}/link/{}", task_id, links_to),
-            };
+            // Same parsing, mixed-id check and encoding as the CLI.
+            let path = crate::commands::task::link_path_with(raw_task, links_to, || {
+                resolve_workspace(args).map_err(LinkErr)
+            })
+            .map_err(|e| e.0)?;
+            let task_id = crate::git::parse_task_id(raw_task).id;
             client.delete(&path).await.map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Task {} unlinked from {}", task_id, links_to)}))
         }

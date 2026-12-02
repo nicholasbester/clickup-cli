@@ -93,6 +93,9 @@ pub(crate) async fn tag_update_body(
     fg_color: Option<&str>,
     bg_color: Option<&str>,
 ) -> Result<serde_json::Value, CliError> {
+    // With a lookup, an omitted name keeps the stored spelling, so a
+    // case-insensitive match never renames the tag.
+    let mut stored_name: Option<String> = None;
     let (fg, bg) = match (fg_color, bg_color) {
         (Some(fg), Some(bg)) => (fg.to_string(), bg.to_string()),
         _ => {
@@ -110,11 +113,15 @@ pub(crate) async fn tag_update_body(
                 .ok_or_else(|| CliError::ClientError {
                     message: format!(
                         "Tag '{}' not found in space {}; pass both --fg-color and --bg-color \
-                         (MCP: fg_color and bg_color) to update it without a lookup",
+                         (MCP: tag_fg and tag_bg) to update it without a lookup",
                         tag, space
                     ),
                     status: 0,
                 })?;
+            stored_name = current
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::to_string);
             let current_colour = |key: &str, default: &str| {
                 current
                     .get(key)
@@ -135,7 +142,7 @@ pub(crate) async fn tag_update_body(
     // NOTE: Update uses fg_color/bg_color (not tag_fg/tag_bg like Create)
     Ok(serde_json::json!({
         "tag": {
-            "name": name.unwrap_or(tag),
+            "name": name.map(str::to_string).or(stored_name).unwrap_or_else(|| tag.to_string()),
             "fg_color": fg,
             "bg_color": bg,
         }

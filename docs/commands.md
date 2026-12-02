@@ -280,7 +280,7 @@ clickup-cli tag update --space <ID> --tag NAME [--name NEW_NAME] [--fg-color HEX
 clickup-cli tag delete --space <ID> --tag NAME
 ```
 
-Tag names are percent-encoded in the request path, so names with spaces, `#`, `/` or `?` work. `tag create` defaults the colours to `#FFFFFF` on `#7C68EE`. `tag update` always sends name and both colours (ClickUp requires them): an omitted `--name` keeps the current name, and omitted colours are read from the tag's current values.
+Tag names are percent-encoded in the request path, so names with spaces, `#`, `/` or `?` work. `tag create` defaults the colours to `#FFFFFF` on `#7C68EE`. `tag update` always sends name and both colours (ClickUp requires them): an omitted `--name` keeps the current name, and omitted colours are read from the tag's current values. That lookup matches the tag name case-insensitively; if the tag isn't found, the command fails (exit 1) without sending anything, so pass both `--fg-color` and `--bg-color` to skip the lookup.
 
 ```
 +---------------+----------+----------+

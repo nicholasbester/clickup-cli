@@ -22,10 +22,10 @@ pub enum ChatCommands {
         #[arg(long)]
         name: String,
         /// Channel topic
-        #[arg(long)]
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
         topic: Option<String>,
         /// Channel description
-        #[arg(long)]
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
         description: Option<String>,
         /// Visibility: PUBLIC or PRIVATE (case-insensitive)
         #[arg(long, value_parser = normalize_channel_visibility)]
@@ -46,10 +46,10 @@ pub enum ChatCommands {
         #[arg(long)]
         name: Option<String>,
         /// New topic
-        #[arg(long)]
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
         topic: Option<String>,
         /// New description
-        #[arg(long)]
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
         description: Option<String>,
         /// New visibility: PUBLIC or PRIVATE (case-insensitive)
         #[arg(long, value_parser = normalize_channel_visibility)]

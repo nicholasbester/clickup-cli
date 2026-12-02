@@ -455,7 +455,7 @@ async fn mcp_comment_reply_sends_notify_all() {
     assert!(!is_tool_error(&rpc), "{rpc}");
 }
 
-// ── 6. comment update: --resolved [true|false] ───────────────────────────
+// ── 6. comment update: --resolved[=true|false] ───────────────────────────
 
 #[tokio::test]
 async fn comment_update_resolved_accepts_optional_value() {
@@ -634,6 +634,26 @@ async fn chat_channel_create_sends_topic_and_uppercase_visibility() {
             "builds",
         ])
         .args(["--visibility", "private", "--description", "CI chatter"])
+        .assert()
+        .success();
+}
+
+#[tokio::test]
+async fn chat_channel_description_reads_from_file() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("desc.md"), "from a file").unwrap();
+    let server = MockServer::start().await;
+    expect(
+        &server,
+        "POST",
+        "/v3/workspaces/99/chat/channels",
+        json!({"name": "eng", "description": "from a file"}),
+        json!({"data": {"id": "ch1"}}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["chat", "channel-create", "--name", "eng"])
+        .args(["--description", "@desc.md"])
         .assert()
         .success();
 }

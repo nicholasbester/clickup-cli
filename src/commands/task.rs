@@ -1004,6 +1004,16 @@ fn assignee_ids(raw: &[String], flag: &str) -> Result<serde_json::Value, CliErro
 /// custom_task_ids=true&team_id=<ws>, matching the MCP tools. ClickUp applies
 /// custom_task_ids to both path ids, so a custom/regular mix is rejected.
 fn link_path(cli: &Cli, id: &str, target_id: &str) -> Result<String, CliError> {
+    link_path_with(id, target_id, || resolve_workspace(cli))
+}
+
+/// Shared by the CLI and the MCP `clickup_task_link` / `clickup_task_unlink`
+/// tools. `workspace` is only called for custom ids.
+pub(crate) fn link_path_with<E: From<CliError>>(
+    id: &str,
+    target_id: &str,
+    workspace: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
     let task = git::parse_task_id(id);
     let target = git::parse_task_id(target_id);
     if task.is_custom != target.is_custom {
@@ -1014,10 +1024,11 @@ fn link_path(cli: &Cli, id: &str, target_id: &str) -> Result<String, CliError> {
                 task.raw, target.raw
             ),
             status: 0,
-        });
+        }
+        .into());
     }
     let q = if task.is_custom {
-        let ws_id = resolve_workspace(cli)?;
+        let ws_id = workspace()?;
         format!(
             "?custom_task_ids=true&team_id={}",
             crate::client::encode_query_value(&ws_id)
