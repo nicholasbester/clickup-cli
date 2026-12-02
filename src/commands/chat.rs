@@ -191,11 +191,13 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
                 body["visibility"] = serde_json::Value::String(v);
             }
             let resp = client.post(&format!("{}/channels", base), &body).await?;
+            let resp = crate::output::unwrap_key(resp, "data");
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
         }
         ChatCommands::ChannelGet { id } => {
             let resp = client.get(&format!("{}/channels/{}", base, id)).await?;
+            let resp = crate::output::unwrap_key(resp, "data");
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
         }
@@ -213,6 +215,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
                     &serde_json::Value::Object(body),
                 )
                 .await?;
+            let resp = crate::output::unwrap_key(resp, "data");
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
         }
@@ -250,6 +253,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .post(&format!("{}/channels/direct_message", base), &body)
                 .await?;
+            let resp = crate::output::unwrap_key(resp, "data");
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
         }

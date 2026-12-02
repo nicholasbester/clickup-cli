@@ -63,11 +63,14 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
         WebhookCommands::List => {
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/webhook", ws_id)).await?;
-            let mut webhooks = resp
+            let mut webhooks: Vec<serde_json::Value> = resp
                 .get("webhooks")
                 .and_then(|v| v.as_array())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .map(crate::output::normalize_webhook)
+                .collect();
             if let Some(limit) = cli.limit {
                 webhooks.truncate(limit);
             }
@@ -102,6 +105,7 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
             let resp = client
                 .post(&format!("/v2/team/{}/webhook", ws_id), &body)
                 .await?;
+            let resp = crate::output::normalize_webhook(crate::output::unwrap_key(resp, "webhook"));
             output.print_single(&resp, WEBHOOK_FIELDS, "id");
             Ok(())
         }
@@ -117,6 +121,7 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
                 "status": status,
             });
             let resp = client.put(&format!("/v2/webhook/{}", id), &body).await?;
+            let resp = crate::output::normalize_webhook(crate::output::unwrap_key(resp, "webhook"));
             output.print_single(&resp, WEBHOOK_FIELDS, "id");
             Ok(())
         }

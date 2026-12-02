@@ -83,15 +83,31 @@ impl CliError {
             CliError::Forbidden { .. } => Some(
                 "This feature may require a higher ClickUp plan (Business+, Enterprise)".into(),
             ),
-            CliError::NotFound { resource_id, .. } => Some(format!(
-                "Check the ID '{}', or use --custom-task-id if using a custom task ID",
-                resource_id
-            )),
+            CliError::NotFound { resource_id, .. } => Some(if resource_id.is_empty() {
+                "Check the ID, or use --custom-task-id if using a custom task ID".to_string()
+            } else if resource_id.starts_with('/') {
+                // The client records the request path, which carries every
+                // ID the request referenced. The custom-task-id advice only
+                // applies to task endpoints.
+                if resource_id.contains("/task/") || resource_id.contains("/tasks/") {
+                    format!(
+                        "Check the IDs in '{}', or use --custom-task-id if using a custom task ID",
+                        resource_id
+                    )
+                } else {
+                    format!("Check the IDs in '{}'", resource_id)
+                }
+            } else {
+                format!(
+                    "Check the ID '{}', or use --custom-task-id if using a custom task ID",
+                    resource_id
+                )
+            }),
             CliError::RateLimited { retry_after, .. } => {
                 retry_after.map(|s| format!("Rate limited. Retry after {} seconds", s))
             }
             CliError::ServerError { .. } => {
-                Some("ClickUp server error. Try again in a few seconds.".into())
+                Some("ClickUp server error. Try again in a few seconds; after a failed write, first check whether the change was applied.".into())
             }
             CliError::ConfigError(_) => {
                 Some("Run 'clickup-cli setup' to configure your API token".into())

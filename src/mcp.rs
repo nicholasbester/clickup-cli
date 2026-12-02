@@ -3096,11 +3096,14 @@ async fn dispatch_tool(
             let team_id = resolve_workspace(args)?;
             let path = format!("/v2/team/{}/webhook", team_id);
             let resp = client.get(&path).await.map_err(|e| e.to_string())?;
-            let webhooks = resp
+            let webhooks: Vec<Value> = resp
                 .get("webhooks")
                 .and_then(|w| w.as_array())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .map(crate::output::normalize_webhook)
+                .collect();
             Ok(compact_items(
                 &webhooks,
                 &["id", "endpoint", "events", "status"],
@@ -4000,7 +4003,10 @@ async fn dispatch_tool(
                 .post(&format!("/v3/workspaces/{}/chat/channels", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(compact_items(&[resp], &["id", "name", "visibility"]))
+            Ok(compact_items(
+                &[crate::output::unwrap_key(resp, "data")],
+                &["id", "name", "visibility"],
+            ))
         }
 
         "clickup_chat_channel_get" => {
@@ -4016,7 +4022,10 @@ async fn dispatch_tool(
                 ))
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(compact_items(&[resp], &["id", "name", "visibility"]))
+            Ok(compact_items(
+                &[crate::output::unwrap_key(resp, "data")],
+                &["id", "name", "visibility"],
+            ))
         }
 
         "clickup_chat_channel_update" => {
@@ -4039,7 +4048,10 @@ async fn dispatch_tool(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(compact_items(&[resp], &["id", "name"]))
+            Ok(compact_items(
+                &[crate::output::unwrap_key(resp, "data")],
+                &["id", "name"],
+            ))
         }
 
         "clickup_chat_channel_delete" => {
@@ -4176,7 +4188,8 @@ async fn dispatch_tool(
                 .post(&format!("/v2/team/{}/webhook", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let webhook = resp.get("webhook").cloned().unwrap_or(resp);
+            let webhook =
+                crate::output::normalize_webhook(crate::output::unwrap_key(resp, "webhook"));
             Ok(compact_items(
                 &[webhook],
                 &["id", "endpoint", "events", "status"],
@@ -4202,7 +4215,8 @@ async fn dispatch_tool(
                 .put(&format!("/v2/webhook/{}", webhook_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let webhook = resp.get("webhook").cloned().unwrap_or(resp);
+            let webhook =
+                crate::output::normalize_webhook(crate::output::unwrap_key(resp, "webhook"));
             Ok(compact_items(
                 &[webhook],
                 &["id", "endpoint", "events", "status"],
