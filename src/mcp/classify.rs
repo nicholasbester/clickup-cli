@@ -89,6 +89,10 @@ const OVERRIDES: &[(&str, Class, &str)] = &[
     ("clickup_view_tasks", Class::Read, "view"),
     ("clickup_guest_share_list", Class::Write, "guest"),
     ("clickup_api", Class::Write, "api"),
+    ("clickup_auth_oauth_token", Class::Write, "auth"),
+    // Merging removes the source tasks, so it is excluded from the safe profile.
+    ("clickup_task_merge", Class::Destructive, "task"),
+    ("clickup_comment_subtypes", Class::Read, "comment"),
 ];
 
 pub fn classify(tool_name: &str) -> Option<ToolMeta> {

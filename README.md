@@ -238,27 +238,27 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | Group | Commands |
 |-------|----------|
 | `setup` | Configure token and workspace |
-| `auth` | whoami, check |
+| `auth` | whoami, check, oauth-token |
 | `workspace` | list, seats, plan |
 | `space` | list, get, create, update, delete |
-| `folder` | list, get, create, update, delete |
+| `folder` | list, get, create, update, delete, move |
 | `list` | list, get, create, update, delete, add-task, remove-task |
-| `task` | list, search, get, create, update, delete, time-in-status, add-tag, remove-tag, add-dep, remove-dep, link, unlink, move, set-estimate, replace-estimates |
+| `task` | list, search, get, create, update, delete, time-in-status, add-tag, remove-tag, add-dep, remove-dep, link, unlink, move, set-estimate, replace-estimates, merge, time-list, time-add, time-update, time-delete |
 | `checklist` | create, update, delete, add-item, update-item, delete-item |
-| `comment` | list, create, update, delete, replies, reply |
+| `comment` | list, create, update, delete, replies, reply, subtypes |
 | `tag` | list, create, update, delete |
 | `field` | list, set, unset |
 | `task-type` | list |
-| `attachment` | list, upload |
+| `attachment` | list, upload, entity-list, entity-upload |
 | `time` | list, get, current, create, update, delete, start, stop, tags, add-tags, remove-tags, rename-tag, history |
 | `goal` | list, get, create, update, delete, add-kr, update-kr, delete-kr |
 | `view` | list, get, create, update, delete, tasks |
 | `member` | list |
 | `user` | invite, get, update, remove |
-| `chat` | channel-list, channel-create, channel-get, channel-update, channel-delete, dm, message-list, message-send, message-update, message-delete, reaction-list, reaction-add, reaction-remove, reply-list, reply-send, and more |
+| `chat` | channel-list, channel-create, channel-create-location, channel-get, channel-update, channel-delete, dm, message-list, message-send, message-update, message-delete, reaction-list, reaction-add, reaction-remove, reply-list, reply-send, and more |
 | `doc` | list, create, get, pages, add-page, page, edit-page |
 | `webhook` | list, create, update, delete |
-| `template` | list, apply-task, apply-list, apply-folder |
+| `template` | list (task, list or folder templates), apply-task, apply-list, apply-folder |
 | `guest` | invite, get, update, remove, share-task, unshare-task, share-list, unshare-list, share-folder, unshare-folder |
 | `group` | list, create, update, delete |
 | `role` | list |
@@ -312,11 +312,11 @@ Or add `.mcp.json` to your project root manually:
 }
 ```
 
-This exposes 145 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
+This exposes 156 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
 
 ### Limiting MCP tools
 
-By default `clickup-cli mcp serve` exposes all 145 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
+By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
@@ -466,7 +466,7 @@ Other community tools in the ClickUp ecosystem — picking the right one depends
 
 **Where this project fits**
 
-Rust binary, zero runtime dependency, ~130 REST endpoints + 145 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
+Rust binary, zero runtime dependency, ~130 REST endpoints + 156 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
 
 ## Star History
 

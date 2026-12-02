@@ -755,11 +755,12 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_template_list",
-            "description": "List the task templates available in a workspace. Task templates are saved task shapes (name, description, checklists, subtasks, custom fields, etc.) that can be applied via clickup_template_apply_task to create new tasks quickly. Returns a compact array of template objects (id, name). Pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array.",
+            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it; `page` is rejected).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
+                    "type": {"type": "string", "enum": ["task", "list", "folder"], "description": "Template kind. Defaults to task."},
                     "page": {"type": "integer", "minimum": 0, "description": "Zero-based ClickUp page index. Omit for page 0. When all=true, this is the starting page."},
                     "limit": {"type": "integer", "minimum": 1, "description": "Cap total items returned. With all=true this caps across pages; otherwise it caps the single page."},
                     "all": {"type": "boolean", "description": "true = auto-fetch pages until ClickUp reports last_page=true or limit is reached (hard cap 100 pages); false or omitted = fetch one page only."}
@@ -2326,6 +2327,162 @@ pub fn tool_list() -> Value {
                 },
                 "required": ["method", "path"]
             }
+        },
+        {
+            "name": "clickup_auth_oauth_token",
+            "description": "Exchange an OAuth authorization code (from the OAuth redirect URL) for a ClickUp access token via POST /v2/oauth/token. The request is authenticated by the app's client id/secret, not by the configured API token (none is sent). Returns {access_token}. Apps using a personal API token never need this.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "client_id": {"type": "string", "description": "OAuth app client ID."},
+                    "client_secret": {"type": "string", "description": "OAuth app client secret. Never echoed back."},
+                    "code": {"type": "string", "description": "Authorization code given in the OAuth redirect URL."}
+                },
+                "required": ["client_id", "client_secret", "code"]
+            }
+        },
+        {
+            "name": "clickup_folder_move",
+            "description": "Move a ClickUp folder: nest it inside another folder (parent_folder_id, needs workspace subfolder support) or make it a top-level folder of another space (space_id). Lists and tasks move with it. Pass exactly one of parent_folder_id/space_id (or only position to reorder). Returns ClickUp's response.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder_id": {"type": "string", "description": "ID of the folder to move. Obtain from clickup_folder_list (field: id)."},
+                    "parent_folder_id": {"type": "string", "description": "Destination folder to nest this folder inside. Mutually exclusive with space_id."},
+                    "space_id": {"type": "string", "description": "Destination space; the folder becomes top-level there. Mutually exclusive with parent_folder_id."},
+                    "position": {"type": "integer", "minimum": 0, "description": "Position among siblings in the destination. Defaults to the top when omitted."},
+                    "custom_type_map": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Map of task type IDs used in the folder to the task type IDs to use after the move, e.g. {\"1001\": 1002}. Required when a task type in the folder is unavailable at the destination."}
+                },
+                "required": ["folder_id"]
+            }
+        },
+        {
+            "name": "clickup_task_merge",
+            "description": "Merge one or more source tasks into a target task (POST /v2/task/{task_id}/merge). The source tasks are merged into the target and removed. Custom task IDs are not supported by this endpoint; pass regular ids. Returns a confirmation message.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "Target task that the sources are merged into. Regular task id (not a custom id)."},
+                    "source_task_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Task ids to merge into the target. Regular task ids (not custom ids)."}
+                },
+                "required": ["task_id", "source_task_ids"]
+            }
+        },
+        {
+            "name": "clickup_task_time_list",
+            "description": "List the time tracked on a task via ClickUp's legacy task time endpoint (GET /v2/task/{task_id}/time). Returns one compact row per tracked interval (id, user, user_id, start, end, time, source, date_added). For workspace-wide time entries prefer clickup_time_list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."}
+                },
+                "required": ["task_id"]
+            }
+        },
+        {
+            "name": "clickup_task_time_add",
+            "description": "Track time on a task via ClickUp's legacy endpoint (POST /v2/task/{task_id}/time). start/end are Unix ms; time is the total in ms and defaults to end - start. Returns the new interval id. For new integrations prefer clickup_time_create.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
+                    "start": {"type": "integer", "description": "Interval start, Unix ms."},
+                    "end": {"type": "integer", "description": "Interval end, Unix ms."},
+                    "time": {"type": "integer", "minimum": 0, "description": "Total time in ms. Defaults to end - start."}
+                },
+                "required": ["task_id", "start", "end"]
+            }
+        },
+        {
+            "name": "clickup_task_time_update",
+            "description": "Edit a legacy tracked-time interval on a task (PUT /v2/task/{task_id}/time/{interval_id}). start/end are Unix ms; time is the total in ms and defaults to end - start. Returns a confirmation message.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
+                    "interval_id": {"type": "string", "description": "Interval ID. Obtain from clickup_task_time_list (field: id)."},
+                    "start": {"type": "integer", "description": "Interval start, Unix ms."},
+                    "end": {"type": "integer", "description": "Interval end, Unix ms."},
+                    "time": {"type": "integer", "minimum": 0, "description": "Total time in ms. Defaults to end - start."}
+                },
+                "required": ["task_id", "interval_id", "start", "end"]
+            }
+        },
+        {
+            "name": "clickup_task_time_delete",
+            "description": "Delete a legacy tracked-time interval from a task (DELETE /v2/task/{task_id}/time/{interval_id}). Returns a confirmation message.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
+                    "interval_id": {"type": "string", "description": "Interval ID. Obtain from clickup_task_time_list (field: id)."}
+                },
+                "required": ["task_id", "interval_id"]
+            }
+        },
+        {
+            "name": "clickup_chat_channel_create_location",
+            "description": "Create a ClickUp Chat channel attached to a space, folder or list (POST /v3/workspaces/{id}/chat/channels/location). If that location already has a channel, ClickUp returns the existing one. Returns the channel object.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
+                    "location_type": {"type": "string", "enum": ["space", "folder", "list"], "description": "Kind of hierarchy entity the channel belongs to."},
+                    "location_id": {"type": "string", "description": "ID of the space, folder or list."},
+                    "topic": {"type": "string", "description": "Optional channel topic."},
+                    "description": {"type": "string", "description": "Optional channel description."},
+                    "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Channel visibility. ClickUp defaults to PUBLIC."},
+                    "user_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 100, "uniqueItems": true, "description": "Optional user IDs to add (up to 100)."}
+                },
+                "required": ["location_type", "location_id"]
+            }
+        },
+        {
+            "name": "clickup_attachment_entity_list",
+            "description": "List attachments of a task or a File-type custom field via ClickUp's v3 attachments endpoint (cursor-paginated). Pass exactly one of task_id or custom_field_id. Tasks are addressed with entity type `tasks` (the spec's `attachments` value 404s on the live API). Returns a compact array (id, title, extension, size, url); pass cursor/limit/all to paginate, which wraps the response as {items, pagination}.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task whose attachments to list (regular task id; custom ids are not supported by v3). Mutually exclusive with custom_field_id."},
+                    "custom_field_id": {"type": "string", "description": "File-type custom field whose attachments to list. Mutually exclusive with task_id."},
+                    "cursor": {"type": "string", "description": "Opaque cursor from a previous response's pagination.next_cursor. Omit for the first page."},
+                    "limit": {"type": "integer", "minimum": 1, "description": "Cap total items returned. With all=true this caps across pages; otherwise it caps the single page."},
+                    "all": {"type": "boolean", "description": "true = follow next_cursor until exhausted or limit is reached (hard cap 100 pages); false or omitted = one page."}
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "clickup_attachment_entity_upload",
+            "description": "Upload a local file to a task or a File-type custom field via ClickUp's v3 attachments endpoint (multipart). Pass exactly one of task_id or custom_field_id. After uploading to a custom field, set it on a task with clickup_field_set. Returns the created attachment (id, title, extension, size, url).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task to attach the file to (regular task id; custom ids are not supported by v3). Mutually exclusive with custom_field_id."},
+                    "custom_field_id": {"type": "string", "description": "File-type custom field to upload to. Mutually exclusive with task_id."},
+                    "file_path": {"type": "string", "description": "Absolute path to a readable file on the machine running this MCP server."},
+                    "filename": {"type": "string", "description": "Optional override for the stored file name."}
+                },
+                "required": ["file_path"]
+            }
+        },
+        {
+            "name": "clickup_comment_subtypes",
+            "description": "Get the workspace's subtype IDs for a comment type, e.g. the post subtypes (Announcement, Discussion, Idea, Update) used when sending a chat message with type post. Subtype IDs are unique per workspace. Returns a compact array (id, name).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
+                    "comment_type": {"type": "string", "enum": ["post", "ai", "syncup", "ai_via_brain"], "description": "Comment type whose subtypes to fetch. Defaults to post."}
+                },
+                "required": []
+            }
         }
     ])
 }
@@ -3294,6 +3451,34 @@ async fn dispatch_tool(
 
         "clickup_template_list" => {
             let team_id = resolve_workspace(args)?;
+            let kind = args.get("type").and_then(|v| v.as_str()).unwrap_or("task");
+            if !matches!(kind, "task" | "list" | "folder") {
+                return Err(format!(
+                    "type must be task, list or folder (got '{}')",
+                    kind
+                ));
+            }
+            if let Some(endpoint) = crate::commands::template::template_list_endpoint(kind) {
+                if args.get("page").is_some_and(|v| !v.is_null()) {
+                    return Err(format!(
+                        "page does not apply to {} templates: ClickUp returns them in one unpaginated response",
+                        kind
+                    ));
+                }
+                let resp = client
+                    .get(&format!("/v2/team/{}/{}", team_id, endpoint))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let mut items = resp
+                    .get("templates")
+                    .and_then(|t| t.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(limit) = args.get("limit").and_then(|v| v.as_u64()) {
+                    items.truncate(limit as usize);
+                }
+                return Ok(compact_items(&items, &["id", "name"]));
+            }
             let pargs = pagination::PageArgs::from_args(args);
             pagination::page_dispatch(&pargs, client, "templates", &["id", "name"], |page| {
                 format!("/v2/team/{}/taskTemplate?page={}", team_id, page)
@@ -6026,6 +6211,317 @@ async fn dispatch_tool(
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("ACL updated for {} {}", object_type, object_id)}))
+        }
+
+        "clickup_auth_oauth_token" => {
+            let field = |key: &str| -> Result<String, String> {
+                args.get(key)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .ok_or_else(|| format!("Missing required parameter: {}", key))
+            };
+            let body = crate::commands::auth::oauth_token_body(
+                &field("client_id")?,
+                &field("client_secret")?,
+                &field("code")?,
+            );
+            // Authenticated by the client id/secret: send no API token.
+            let resp = client
+                .without_token()
+                .post("/v2/oauth/token", &body)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"access_token": resp.get("access_token")}))
+        }
+
+        "clickup_folder_move" => {
+            let folder_id = args
+                .get("folder_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: folder_id")?;
+            let mut type_map = Vec::new();
+            if let Some(map) = args.get("custom_type_map") {
+                let obj = map
+                    .as_object()
+                    .ok_or("custom_type_map must be an object of task type id -> integer")?;
+                for (key, value) in obj {
+                    let id = value.as_i64().ok_or_else(|| {
+                        format!(
+                            "custom_type_map[{}] must be an integer (got {})",
+                            key, value
+                        )
+                    })?;
+                    type_map.push((key.clone(), id));
+                }
+            }
+            let body = crate::commands::folder::move_folder_body(
+                args.get("parent_folder_id").and_then(|v| v.as_str()),
+                args.get("space_id").and_then(|v| v.as_str()),
+                integer_arg(args, "position")?,
+                type_map,
+            )?;
+            let resp = client
+                .put(
+                    &format!("/v2/folder/{}/position", encode_path_segment(folder_id)),
+                    &body,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.get("id").is_some() {
+                Ok(compact_items(&[resp], &["id", "name"]))
+            } else {
+                Ok(json!({"message": format!("Folder {} moved", folder_id)}))
+            }
+        }
+
+        "clickup_task_merge" => {
+            let raw = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: task_id")?;
+            let sources: Vec<String> = args
+                .get("source_task_ids")
+                .and_then(|v| v.as_array())
+                .ok_or("Missing required parameter: source_task_ids")?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .ok_or_else(|| "source_task_ids must be an array of strings".to_string())
+                })
+                .collect::<Result<_, _>>()?;
+            let target = git::parse_task_id(raw);
+            let body = crate::commands::task::merge_body(
+                &target,
+                &sources,
+                "clickup_task_merge",
+                "clickup_task_get",
+            )?;
+            client
+                .post(
+                    &format!("/v2/task/{}/merge", encode_path_segment(&target.id)),
+                    &body,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"message": format!("Merged {} task(s) into {}", sources.len(), target.id)}))
+        }
+
+        "clickup_task_time_list" => {
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
+            let resp = client
+                .get(&format!(
+                    "/v2/task/{}/time{}",
+                    encode_path_segment(&task_id),
+                    q
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(compact_items(
+                &crate::commands::task::flatten_tracked_time(&resp),
+                &[
+                    "id",
+                    "user",
+                    "user_id",
+                    "start",
+                    "end",
+                    "time",
+                    "source",
+                    "date_added",
+                ],
+            ))
+        }
+
+        "clickup_task_time_add" | "clickup_task_time_update" => {
+            let start = integer_arg(args, "start")?.ok_or("Missing required parameter: start")?;
+            let end = integer_arg(args, "end")?.ok_or("Missing required parameter: end")?;
+            let body =
+                crate::commands::task::legacy_time_body(start, end, integer_arg(args, "time")?)?;
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
+            if name == "clickup_task_time_add" {
+                let resp = client
+                    .post(
+                        &format!("/v2/task/{}/time{}", encode_path_segment(&task_id), q),
+                        &body,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"id": resp.get("id")}))
+            } else {
+                let interval_id = args
+                    .get("interval_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing required parameter: interval_id")?;
+                client
+                    .put(
+                        &format!(
+                            "/v2/task/{}/time/{}{}",
+                            encode_path_segment(&task_id),
+                            encode_path_segment(interval_id),
+                            q
+                        ),
+                        &body,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(
+                    json!({"message": format!("Interval {} on task {} updated", interval_id, task_id)}),
+                )
+            }
+        }
+
+        "clickup_task_time_delete" => {
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let interval_id = args
+                .get("interval_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: interval_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
+            client
+                .delete(&format!(
+                    "/v2/task/{}/time/{}{}",
+                    encode_path_segment(&task_id),
+                    encode_path_segment(interval_id),
+                    q
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"message": format!("Interval {} on task {} deleted", interval_id, task_id)}))
+        }
+
+        "clickup_chat_channel_create_location" => {
+            let team_id = resolve_workspace(args)?;
+            let location_type = args
+                .get("location_type")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: location_type")?;
+            let location_id = args
+                .get("location_id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: location_id")?;
+            let text = |key: &str| args.get(key).and_then(|v| v.as_str()).map(String::from);
+            let users: Vec<String> = match args.get("user_ids") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => v
+                    .as_array()
+                    .ok_or("user_ids must be an array of strings")?
+                    .iter()
+                    .map(|u| {
+                        u.as_str()
+                            .map(String::from)
+                            .ok_or_else(|| "user_ids must be an array of strings".to_string())
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            let body = crate::commands::chat::location_channel_body(
+                location_type,
+                location_id,
+                text("topic"),
+                text("description"),
+                text("visibility"),
+                users,
+            )?;
+            let resp = client
+                .post(
+                    &format!("/v3/workspaces/{}/chat/channels/location", team_id),
+                    &body,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(compact_items(
+                &[crate::output::unwrap_key(resp, "data")],
+                &["id", "name", "visibility"],
+            ))
+        }
+
+        "clickup_attachment_entity_list" | "clickup_attachment_entity_upload" => {
+            let team_id = resolve_workspace(args)?;
+            let task = args.get("task_id").and_then(|v| v.as_str());
+            let field = args.get("custom_field_id").and_then(|v| v.as_str());
+            let (entity_type, entity_id) = match (task, field) {
+                (Some(_), Some(_)) => {
+                    return Err("Pass only one of task_id or custom_field_id".to_string())
+                }
+                (None, None) => {
+                    return Err("Missing required parameter: task_id or custom_field_id".to_string())
+                }
+                (Some(raw), None) => {
+                    let t = git::parse_task_id(raw);
+                    if t.is_custom {
+                        return Err(git::custom_id_unsupported(&t.raw, name, "clickup_task_get"));
+                    }
+                    (crate::commands::attachment::V3_TASK_ENTITY, t.id)
+                }
+                (None, Some(id)) => (
+                    crate::commands::attachment::V3_CUSTOM_FIELD_ENTITY,
+                    id.to_string(),
+                ),
+            };
+            let base =
+                crate::commands::attachment::v3_attachments_path(&team_id, entity_type, &entity_id);
+            let fields = &["id", "title", "extension", "size", "url"];
+            if name == "clickup_attachment_entity_list" {
+                let cargs = pagination::CursorArgs::from_args(args);
+                pagination::cursor_dispatch(
+                    &cargs,
+                    client,
+                    &["data"],
+                    fields,
+                    |cursor| match cursor {
+                        Some(c) => format!("{}?cursor={}", base, c),
+                        None => base.clone(),
+                    },
+                )
+                .await
+            } else {
+                let file_path = args
+                    .get("file_path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing required parameter: file_path")?;
+                let extra: Vec<(&str, String)> = args
+                    .get("filename")
+                    .and_then(|v| v.as_str())
+                    .map(|f| vec![("filename", f.to_string())])
+                    .unwrap_or_default();
+                let resp = client
+                    .upload_file_with_fields(&base, std::path::Path::new(file_path), &extra)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(compact_items(
+                    &[crate::output::unwrap_key(resp, "data")],
+                    fields,
+                ))
+            }
+        }
+
+        "clickup_comment_subtypes" => {
+            let team_id = resolve_workspace(args)?;
+            let comment_type = args
+                .get("comment_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("post");
+            if !crate::commands::comment::COMMENT_SUBTYPE_TYPES.contains(&comment_type) {
+                return Err(format!(
+                    "comment_type must be one of {} (got '{}')",
+                    crate::commands::comment::COMMENT_SUBTYPE_TYPES.join(", "),
+                    comment_type
+                ));
+            }
+            let resp = client
+                .get(&format!(
+                    "/v3/workspaces/{}/comments/types/{}/subtypes",
+                    team_id,
+                    encode_path_segment(comment_type)
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(compact_items(
+                &crate::commands::comment::subtype_items(resp),
+                &["id", "name"],
+            ))
         }
 
         unknown => Err(format!("Unknown tool: {}", unknown)),

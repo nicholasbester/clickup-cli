@@ -1,4 +1,4 @@
-use crate::client::ClickUpClient;
+use crate::client::{encode_path_segment, ClickUpClient};
 use crate::commands::auth::resolve_token;
 use crate::error::CliError;
 use crate::output::OutputConfig;
@@ -49,6 +49,95 @@ pub enum FolderCommands {
         /// Folder ID
         id: String,
     },
+    /// Move a folder: nest it in another folder (--parent) or make it a
+    /// top-level folder of a space (--space)
+    Move {
+        /// Folder ID
+        id: String,
+        /// Destination parent folder (requires workspace subfolder support)
+        #[arg(long, conflicts_with = "space")]
+        parent: Option<String>,
+        /// Destination space (the folder becomes top-level there)
+        #[arg(long)]
+        space: Option<String>,
+        /// Position among siblings in the destination (default: top)
+        #[arg(long)]
+        position: Option<i32>,
+        /// Task type remap SOURCE_TYPE_ID:DESTINATION_TYPE_ID (repeatable);
+        /// needed when a task type used in the folder is unavailable at the
+        /// destination
+        #[arg(long = "type-map")]
+        type_map: Vec<String>,
+    },
+}
+
+/// Parse `--type-map SOURCE:DESTINATION` pairs; destination task type IDs
+/// are integers per spec.
+pub(crate) fn parse_type_map(raw: &[String]) -> Result<Vec<(String, i64)>, String> {
+    raw.iter()
+        .map(|r| {
+            let (src, dst) = r
+                .split_once(':')
+                .filter(|(s, d)| !s.trim().is_empty() && !d.trim().is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "--type-map must be SOURCE_TYPE_ID:DESTINATION_TYPE_ID (got '{}')",
+                        r
+                    )
+                })?;
+            let dst: i64 = dst.trim().parse().map_err(|_| {
+                format!(
+                    "destination task type id must be an integer (got '{}')",
+                    dst.trim()
+                )
+            })?;
+            Ok((src.trim().to_string(), dst))
+        })
+        .collect()
+}
+
+/// Body for PUT /v2/folder/{id}/position. Only the given fields are sent;
+/// a destination (parent folder or space) or a position is required so the
+/// request is never an empty no-op, and parent/space are mutually exclusive
+/// (ClickUp would silently ignore space_id). Shared with the MCP tool.
+pub(crate) fn move_folder_body(
+    parent: Option<&str>,
+    space: Option<&str>,
+    position: Option<i64>,
+    type_map: Vec<(String, i64)>,
+) -> Result<serde_json::Value, String> {
+    if parent.is_some() && space.is_some() {
+        return Err("Pass only one destination: a parent folder or a space".into());
+    }
+    if parent.is_none() && space.is_none() && position.is_none() {
+        return Err("Specify a destination parent folder or space (or a position)".into());
+    }
+    if let Some(p) = position {
+        if !(0..=i32::MAX as i64).contains(&p) {
+            return Err(format!(
+                "position must be a non-negative integer (got {})",
+                p
+            ));
+        }
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(p) = parent {
+        body.insert("parent_folder_id".into(), serde_json::json!(p));
+    }
+    if let Some(s) = space {
+        body.insert("space_id".into(), serde_json::json!(s));
+    }
+    if let Some(p) = position {
+        body.insert("position".into(), serde_json::json!(p));
+    }
+    if !type_map.is_empty() {
+        let map: serde_json::Map<String, serde_json::Value> = type_map
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::json!(v)))
+            .collect();
+        body.insert("custom_type_map".into(), serde_json::Value::Object(map));
+    }
+    Ok(serde_json::Value::Object(body))
 }
 
 pub async fn execute(command: FolderCommands, cli: &Cli) -> Result<(), CliError> {
@@ -140,6 +229,36 @@ pub async fn execute(command: FolderCommands, cli: &Cli) -> Result<(), CliError>
         FolderCommands::Delete { id } => {
             client.delete(&format!("/v2/folder/{}", id)).await?;
             output.print_message(&format!("Folder {} deleted", id));
+            Ok(())
+        }
+        FolderCommands::Move {
+            id,
+            parent,
+            space,
+            position,
+            type_map,
+        } => {
+            let body = parse_type_map(&type_map)
+                .and_then(|map| {
+                    move_folder_body(
+                        parent.as_deref(),
+                        space.as_deref(),
+                        position.map(i64::from),
+                        map,
+                    )
+                })
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            let resp = client
+                .put(
+                    &format!("/v2/folder/{}/position", encode_path_segment(&id)),
+                    &body,
+                )
+                .await?;
+            if resp.get("id").is_some() {
+                output.print_single(&resp, &["id", "name"], "id");
+            } else {
+                output.print_message(&format!("Folder {} moved", id));
+            }
             Ok(())
         }
     }
