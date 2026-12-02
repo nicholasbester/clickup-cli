@@ -85,6 +85,10 @@ pub(crate) fn tag_create_body(
 /// colours are read from the tag's current values (one GET, only when a colour
 /// is missing). If the tag isn't listed the update fails locally rather than
 /// overwriting its colours with defaults.
+///
+/// Returns the body and the tag name for the PUT path: the stored spelling
+/// when a lookup matched, otherwise the caller's. An exact match is preferred
+/// over a case-insensitive one.
 pub(crate) async fn tag_update_body(
     client: &ClickUpClient,
     space: &str,
@@ -92,7 +96,7 @@ pub(crate) async fn tag_update_body(
     name: Option<&str>,
     fg_color: Option<&str>,
     bg_color: Option<&str>,
-) -> Result<serde_json::Value, CliError> {
+) -> Result<(serde_json::Value, String), CliError> {
     // With a lookup, an omitted name keeps the stored spelling, so a
     // case-insensitive match never renames the tag.
     let mut stored_name: Option<String> = None;
@@ -104,11 +108,15 @@ pub(crate) async fn tag_update_body(
                 .get("tags")
                 .and_then(|t| t.as_array())
                 .and_then(|tags| {
-                    tags.iter().find(|t| {
-                        t.get("name")
-                            .and_then(|n| n.as_str())
-                            .is_some_and(|n| n.eq_ignore_ascii_case(tag))
-                    })
+                    let name_of = |t: &&serde_json::Value| {
+                        t.get("name").and_then(|n| n.as_str()).map(str::to_string)
+                    };
+                    tags.iter()
+                        .find(|t| name_of(t).as_deref() == Some(tag))
+                        .or_else(|| {
+                            tags.iter()
+                                .find(|t| name_of(t).is_some_and(|n| n.eq_ignore_ascii_case(tag)))
+                        })
                 })
                 .ok_or_else(|| CliError::ClientError {
                     message: format!(
@@ -139,14 +147,16 @@ pub(crate) async fn tag_update_body(
             )
         }
     };
+    let path_name = stored_name.clone().unwrap_or_else(|| tag.to_string());
     // NOTE: Update uses fg_color/bg_color (not tag_fg/tag_bg like Create)
-    Ok(serde_json::json!({
+    let body = serde_json::json!({
         "tag": {
             "name": name.map(str::to_string).or(stored_name).unwrap_or_else(|| tag.to_string()),
             "fg_color": fg,
             "bg_color": bg,
         }
-    }))
+    });
+    Ok((body, path_name))
 }
 
 pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
@@ -185,7 +195,7 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
             fg_color,
             bg_color,
         } => {
-            let body = tag_update_body(
+            let (body, path_name) = tag_update_body(
                 &client,
                 &space,
                 &tag,
@@ -196,7 +206,11 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
             .await?;
             let resp = client
                 .put(
-                    &format!("/v2/space/{}/tag/{}", space, encode_path_segment(&tag)),
+                    &format!(
+                        "/v2/space/{}/tag/{}",
+                        space,
+                        encode_path_segment(&path_name)
+                    ),
                     &body,
                 )
                 .await?;

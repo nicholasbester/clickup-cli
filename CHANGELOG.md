@@ -107,6 +107,7 @@ Lower-impact request differences from the spec (#161):
   - `--resolved` on `comment update` / `checklist update-item` takes an explicit value only as `--resolved=false`; `--resolved false` (with a space) is now a usage error.
   - `time list --start-date`/`--end-date` reject values outside the `--due-date` forms (e.g. a 10-digit seconds timestamp), which were previously passed through.
   - `doc create` rejects `--parent-type` or `--parent-id` on its own.
+  - `chat channel-update --topic` (and the new chat `--topic`/`--description` flags) accept `@path`/`@-`/`@@`, so a topic that starts with a literal `@` must be written as `@@`.
   - MCP `clickup_goal_create` requires `due_date`, MCP `clickup_goal_update_kr` requires `steps_current`, and MCP key-result step values reject fractions.
   - MCP `clickup_task_link`/`unlink` parse `links_to` like `task_id` (CU- stripped, custom ids supported, a custom/regular mix rejected).
 

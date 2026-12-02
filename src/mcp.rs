@@ -36,9 +36,6 @@ fn tool_error(msg: String) -> Value {
     json!({"content":[{"type":"text","text":msg}],"isError":true})
 }
 
-/// Read an optional integer argument. Whole-number JSON values (`5` or
-/// `5.0`) are accepted; fractional numbers and non-numbers are rejected so a
-/// float is never sent where ClickUp's spec wants an integer.
 /// String error wrapper so shared CLI helpers (which return `CliError`) can be
 /// used from MCP handlers.
 struct LinkErr(String);
@@ -49,6 +46,9 @@ impl From<crate::error::CliError> for LinkErr {
     }
 }
 
+/// Read an optional integer argument. Whole-number JSON values (`5` or
+/// `5.0`) are accepted; fractional numbers and non-numbers are rejected so a
+/// float is never sent where ClickUp's spec wants an integer.
 fn integer_arg(args: &Value, key: &str) -> Result<Option<i64>, String> {
     let Some(v) = args.get(key).filter(|v| !v.is_null()) else {
         return Ok(None);
@@ -4558,7 +4558,7 @@ async fn dispatch_tool(
             // against the OpenAPI spec.) Keep the input arg names matching
             // CREATE for caller ergonomics; translate on the wire. The spec
             // requires all three, so missing ones keep the current values.
-            let body = crate::commands::tag::tag_update_body(
+            let (body, path_name) = crate::commands::tag::tag_update_body(
                 client,
                 space_id,
                 tag_name,
@@ -4573,7 +4573,7 @@ async fn dispatch_tool(
                     &format!(
                         "/v2/space/{}/tag/{}",
                         space_id,
-                        encode_path_segment(tag_name)
+                        encode_path_segment(&path_name)
                     ),
                     &body,
                 )

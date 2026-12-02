@@ -452,11 +452,12 @@ async fn tag_update_unknown_tag_fails_instead_of_recolouring_mcp() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
     mount_tag_list(&server).await;
-    // Case-insensitive match keeps the tag's real colours and stored name.
+    // Case-insensitive match keeps the tag's real colours and stored name,
+    // and the PUT path uses the stored spelling.
     expect(
         &server,
         "PUT",
-        "/v2/space/s1/tag/OLD",
+        "/v2/space/s1/tag/old",
         json!({"tag": {"name": "old", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
         json!({}),
     )
@@ -484,6 +485,35 @@ async fn tag_update_unknown_tag_fails_instead_of_recolouring_mcp() {
         .filter(|r| r.method.as_str() == "PUT")
         .count();
     assert_eq!(puts, 1);
+}
+
+#[tokio::test]
+async fn tag_update_prefers_exact_name_match() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/space/s1/tag"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "tags": [
+                {"name": "Bug", "tag_fg": "#111111", "tag_bg": "#222222"},
+                {"name": "bug", "tag_fg": "#333333", "tag_bg": "#444444"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/space/s1/tag/bug",
+        json!({"tag": {"name": "bug", "fg_color": "#ffffff", "bg_color": "#444444"}}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["tag", "update", "--space", "s1", "--tag", "bug"])
+        .args(["--fg-color", "#ffffff"])
+        .assert()
+        .success();
 }
 
 #[tokio::test]
