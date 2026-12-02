@@ -1264,12 +1264,19 @@ async fn view_list_and_create_accept_global_workspace_flag() {
         .success();
     clickup(dir.path(), &server)
         .args(["--workspace", "2", "view", "create", "--name", "V"])
+        .args(["--type", "list", "--list", "3"])
+        .assert()
+        .success();
+    // The old `--view-type` spelling keeps working as an alias.
+    clickup(dir.path(), &server)
+        .args(["view", "create", "--name", "V"])
         .args(["--view-type", "list", "--list", "3"])
         .assert()
         .success();
     let reqs = requested(&server).await;
     assert_eq!(reqs[0].0, "/v2/space/1/view");
     assert_eq!(reqs[1].0, "/v2/list/3/view");
+    assert_eq!(reqs[2].0, "/v2/list/3/view");
 }
 
 #[tokio::test]

@@ -23,12 +23,85 @@ Request bodies that did not match ClickUp's OpenAPI spec (#161):
 - `comment create --list` sends `--assignee` and `notify_all`, and `--view` sends `notify_all`, instead of silently dropping them. `--assignee` with `--view` is now a usage error (view comments have no assignee). MCP `clickup_comment_create` always sends `notify_all` (default `false`).
 - `view update` and MCP `clickup_view_update` fetch the view and send its full configuration with the changes applied, since `PUT /v2/view/{id}` replaces the whole view; previously only `{name}` (or `{name, type}`) was sent.
 
+Lower-impact request differences from the spec (#161):
+- User input in URLs is percent-encoded:
+  - tag names in `tag update`/`delete` and `task add-tag`/`remove-tag` paths;
+  - status, assignee, tag and id filters in `task list`/`task search` (and MCP `clickup_task_list`);
+  - `group_ids` in MCP `clickup_group_list`;
+  - `start_id` on comment pagination;
+  - every v3 cursor (user-supplied and server `next_cursor`, for `doc list` and all `chat *` lists, in the CLI and MCP).
+
+  A `&`, `#`, `+` or `/` no longer cuts off or reshapes the request.
+- Numbers are sent as JSON numbers instead of strings:
+  - `time create --start`/`--duration`;
+  - `goal create`/`update --due-date` (now the same date forms as `task create --due-date`) and owner ids;
+  - `goal add-kr --owner`;
+  - `webhook create --space`/`--folder`/`--list`;
+  - `user invite`/`update --custom-role-id`;
+  - MCP key-result `steps_start`/`steps_end`/`steps_current` (integers, no longer `10.0`).
+- Spec-required fields are always sent:
+  - `space create` sends the full `features` object and `multiple_assignees` (CLI and MCP);
+  - `tag create` defaults `tag_fg`/`tag_bg`;
+  - `tag update` always sends `name`, `fg_color` and `bg_color`, reading missing colours from the existing tag;
+  - `task update` sends both `assignees.add` and `assignees.rem`;
+  - `goal create` sends `description`, `owners` and `color`;
+  - `goal add-kr` sends `owners`, `task_ids`, `list_ids` and `unit`;
+  - key-result update sends `note`;
+  - `comment reply` sends `notify_all`;
+  - MCP `clickup_group_create` sends `members`;
+  - MCP `clickup_user_invite` sends `admin`.
+- `time list --start-date`/`--end-date` are converted to Unix ms (a bare date means the start/end of that local day) instead of being passed through raw.
+- Custom task ids (`CU-…`, `PROJ-42`) work in:
+  - `time create`/`start`/`list --task`, and their MCP tools;
+  - `task link`/`unlink`;
+  - `task time-in-status`.
+
+  `task link`/`unlink` and bulk `time-in-status` reject a mix of custom and regular ids.
+- Values are validated locally (exit 1 or tool error) instead of being sent:
+  - `task create`/`update` assignee ids (previously sent as `0`);
+  - `chat message-send --type`;
+  - chat channel visibility (normalised to `PUBLIC`/`PRIVATE`);
+  - `doc create --visibility` and the `--parent-type`/`--parent-id` pair (now required together);
+  - `doc edit-page --mode`;
+  - MCP `clickup_view_create` scope;
+  - MCP `clickup_doc_create` `parent`;
+  - MCP `clickup_chat_dm` `user_ids` (now strings, as the spec says).
+- `doc pages` no longer sends the non-spec `content`/`include_content` params. Without `--content` (or MCP `content: false`) it calls `/page_listing`, so MCP no longer returns full page bodies when content was not asked for.
+- `view list`/`view create` no longer reject the global `--workspace` flag: their scope flags conflicted with `workspace` instead of `workspace_level`.
+- `view create --type` and `goal add-kr --type` work as documented; the flags were really named `--view-type`/`--kr-type`, which remain as aliases.
+- MCP `clickup_role_list` reads `custom_roles`, so it no longer always returns an empty list.
+
 ### Added
+- `--resolved [true|false]` on `comment update` and `checklist update-item`, so a comment or item can be un-resolved; a bare `--resolved` still means true.
+- New CLI flags:
+  - `comment reply --notify-all`;
+  - `time add-tags --tag-fg/--tag-bg`;
+  - `chat channel-create --topic`;
+  - `chat channel-create`/`channel-update --visibility`;
+  - `goal add-kr --task-id/--list-id` (repeatable).
+- New MCP arguments:
+  - `tags` on `clickup_task_list`;
+  - `multiple_assignees` on `clickup_space_create`;
+  - `color` on `clickup_space_update`, `clickup_goal_create` and `clickup_goal_update`;
+  - `add_owners`/`rem_owners` on `clickup_goal_update`;
+  - `note` on `clickup_goal_update_kr`;
+  - `parent` on `clickup_checklist_update_item`;
+  - `custom_role_id` on `clickup_user_invite`/`clickup_user_update`/`clickup_guest_invite`/`clickup_guest_update`;
+  - `notify_all` on `clickup_comment_reply`;
+  - `tag_fg`/`tag_bg` on `clickup_time_add_tags`;
+  - `topic` on `clickup_chat_channel_create`/`clickup_chat_channel_update`;
+  - `visibility` on `clickup_chat_channel_update`.
 - `task move` accepts `--status-map SOURCE_STATUS_ID:DESTINATION_STATUS_ID` (repeatable), `--move-custom-fields` and `--custom-field ID` (repeatable), sent as `status_mappings`, `move_custom_fields` and `custom_fields_to_move`. ClickUp requires a status mapping when the task's status does not exist in the destination list. MCP `clickup_task_move` gains the matching `status_mappings`, `move_custom_fields` and `custom_fields_to_move` arguments. A plain move still sends `{}`.
 
 ### Changed
 - `--output json` for the commands above now prints the unwrapped resource rather than ClickUp's envelope (#161): `chat channel-get`/`channel-create`/`channel-update`/`dm` and `task set-estimate --assignee`/`task replace-estimates` drop the `{data: …}` wrapper, `tag update` drops `{tag: …}` and adds `tag_fg`/`tag_bg`, and `webhook create`/`update` drop `{id, webhook: …}`; `webhook list`/`create`/`update` add a top-level `status` copied from `health.status`. Scripts that read the old wrapper keys need updating.
 - Request-body fixes from #161 that can break existing invocations: `time update --start`/`--end` take integer Unix ms and must be given together (one without the other is a usage error); `audit-log query --applicability` only accepts the spec values, so the previously documented `WORKSPACE`/`TEAMS`/`USERS` now fail locally; `comment create --view --assignee` is a usage error instead of silently dropping `--assignee`.
+- Lower-impact #161 fixes that can break existing invocations:
+  - `time create --start` now takes Unix ms only (non-numeric values fail locally).
+  - `goal create --owner`, `goal update --add-owner/--rem-owner`, `goal add-kr --owner`, `webhook create --space/--folder/--list` and `user invite/update --custom-role-id` accept numeric ids only. The owner flags are now repeatable.
+  - `webhook update` requires at least one `--event`.
+  - `goal create --description` is optional and defaults to empty.
+  - `tag create` without colours now sends white on `#7C68EE` instead of letting ClickUp choose.
 
 ## [0.19.0] - 2026-11-19
 

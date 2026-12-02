@@ -34,7 +34,7 @@ pub enum ViewCommands {
         #[arg(long)]
         name: String,
         /// View type (list, board, calendar, gantt, activity, map, workload, table, doc, chat, embed)
-        #[arg(long, name = "type")]
+        #[arg(long = "type", value_name = "TYPE", alias = "view-type")]
         view_type: String,
         /// Create workspace-level view
         #[arg(long = "workspace-level", conflicts_with_all = &["space", "folder", "list"])]
