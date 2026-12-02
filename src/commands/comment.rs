@@ -65,9 +65,10 @@ pub enum CommentCommands {
         /// New comment text (use @path to read from a file, @- for stdin, @@ for a literal leading @). `@Display Name` / `<@user_id>` resolve to real ClickUp mentions (tag ops); the whole body is replaced, so restate every mention to keep. Markdown is literal unless --markdown is set.
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
-        /// Mark as resolved
-        #[arg(long)]
-        resolved: bool,
+        /// Mark as resolved (`--resolved` or `--resolved=true`) or reopen it
+        /// (`--resolved=false`). Omit to leave the resolved state unchanged.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        resolved: Option<bool>,
         /// Assignee user ID
         #[arg(long)]
         assignee: Option<i64>,
@@ -108,6 +109,9 @@ pub enum CommentCommands {
         /// Assignee user ID
         #[arg(long)]
         assignee: Option<i64>,
+        /// Also notify the reply's creator (watchers and assignees are always notified)
+        #[arg(long)]
+        notify_all: bool,
         /// Parse --text as markdown and submit ClickUp rich formatting
         /// (bold/italic/code/links, lists, code blocks; headings render
         /// bold, blockquotes indent, tables/strikethrough degrade to text)
@@ -278,8 +282,8 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             let ws = crate::commands::workspace::resolve_workspace(cli).ok();
             let mut body =
                 comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview).await;
-            if resolved {
-                body["resolved"] = serde_json::Value::Bool(true);
+            if let Some(r) = resolved {
+                body["resolved"] = serde_json::Value::Bool(r);
             }
             if let Some(a) = assignee {
                 body["assignee"] = serde_json::json!(a);
@@ -319,6 +323,7 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             id,
             text,
             assignee,
+            notify_all,
             markdown,
             link_preview,
         } => {
@@ -328,6 +333,8 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             if let Some(a) = assignee {
                 body["assignee"] = serde_json::json!(a);
             }
+            // notify_all is a required field of Create Threaded Comment (#161).
+            body["notify_all"] = serde_json::json!(notify_all);
             let resp = client
                 .post(&format!("/v2/comment/{}/reply", id), &body)
                 .await?;

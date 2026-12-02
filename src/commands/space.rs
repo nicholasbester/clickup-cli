@@ -49,6 +49,29 @@ pub enum SpaceCommands {
     },
 }
 
+/// Feature set sent on space create. ClickUp's CreateSpacerequest requires
+/// `features` with every one of these keys (#161); `priorities` isn't in the
+/// spec but is honoured and was sent before, so it is kept.
+pub(crate) fn default_space_features() -> serde_json::Value {
+    serde_json::json!({
+        "due_dates": {
+            "enabled": true,
+            "start_date": false,
+            "remap_due_dates": false,
+            "remap_closed_due_date": false,
+        },
+        "time_tracking": { "enabled": true },
+        "tags": { "enabled": true },
+        "time_estimates": { "enabled": true },
+        "checklists": { "enabled": true },
+        "custom_fields": { "enabled": true },
+        "remap_dependencies": { "enabled": true },
+        "dependency_warning": { "enabled": true },
+        "portfolios": { "enabled": true },
+        "priorities": { "enabled": true },
+    })
+}
+
 pub async fn execute(command: SpaceCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::new(&token, cli.timeout)?;
@@ -82,12 +105,7 @@ pub async fn execute(command: SpaceCommands, cli: &Cli) -> Result<(), CliError> 
             let body = serde_json::json!({
                 "name": name,
                 "multiple_assignees": multiple_assignees,
-                "features": {
-                    "due_dates": { "enabled": true },
-                    "priorities": { "enabled": true },
-                    "tags": { "enabled": true },
-                    "time_estimates": { "enabled": true },
-                },
+                "features": default_space_features(),
                 "private": private,
             });
             let resp = client

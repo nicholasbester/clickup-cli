@@ -14,13 +14,13 @@ pub enum ViewCommands {
         #[arg(long = "workspace-level", conflicts_with_all = &["space", "folder", "list"])]
         workspace_level: bool,
         /// Space ID
-        #[arg(long, conflicts_with_all = &["workspace", "folder", "list"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "folder", "list"])]
         space: Option<String>,
         /// Folder ID
-        #[arg(long, conflicts_with_all = &["workspace", "space", "list"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "space", "list"])]
         folder: Option<String>,
         /// List ID
-        #[arg(long, conflicts_with_all = &["workspace", "space", "folder"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "space", "folder"])]
         list: Option<String>,
     },
     /// Get a view by ID
@@ -34,19 +34,19 @@ pub enum ViewCommands {
         #[arg(long)]
         name: String,
         /// View type (list, board, calendar, gantt, activity, map, workload, table, doc, chat, embed)
-        #[arg(long, name = "type")]
+        #[arg(long = "type", value_name = "TYPE", alias = "view-type")]
         view_type: String,
         /// Create workspace-level view
         #[arg(long = "workspace-level", conflicts_with_all = &["space", "folder", "list"])]
         workspace_level: bool,
         /// Space ID
-        #[arg(long, conflicts_with_all = &["workspace", "folder", "list"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "folder", "list"])]
         space: Option<String>,
         /// Folder ID
-        #[arg(long, conflicts_with_all = &["workspace", "space", "list"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "space", "list"])]
         folder: Option<String>,
         /// List ID
-        #[arg(long, conflicts_with_all = &["workspace", "space", "folder"])]
+        #[arg(long, conflicts_with_all = &["workspace_level", "space", "folder"])]
         list: Option<String>,
     },
     /// Update a view
@@ -94,8 +94,9 @@ pub async fn execute(command: ViewCommands, cli: &Cli) -> Result<(), CliError> {
                 format!("/v2/list/{}/view", id)
             } else {
                 return Err(CliError::ClientError {
-                    message: "Specify a scope: --workspace, --space ID, --folder ID, or --list ID"
-                        .into(),
+                    message:
+                        "Specify a scope: --workspace-level, --space ID, --folder ID, or --list ID"
+                            .into(),
                     status: 0,
                 });
             };
@@ -133,8 +134,9 @@ pub async fn execute(command: ViewCommands, cli: &Cli) -> Result<(), CliError> {
                 format!("/v2/list/{}/view", id)
             } else {
                 return Err(CliError::ClientError {
-                    message: "Specify a scope: --workspace, --space ID, --folder ID, or --list ID"
-                        .into(),
+                    message:
+                        "Specify a scope: --workspace-level, --space ID, --folder ID, or --list ID"
+                            .into(),
                     status: 0,
                 });
             };

@@ -1,6 +1,7 @@
-use crate::client::ClickUpClient;
+use crate::client::{encode_query_value, ClickUpClient};
 use crate::commands::auth::resolve_token;
-use crate::commands::workspace::resolve_workspace;
+use crate::commands::workspace::{custom_task_query, resolve_workspace};
+use crate::dates::{self, RangeBound};
 use crate::error::CliError;
 use crate::git;
 use crate::output::OutputConfig;
@@ -11,10 +12,14 @@ use clap::Subcommand;
 pub enum TimeCommands {
     /// List time entries
     List {
-        /// Filter by start date (ISO 8601 or Unix ms)
+        /// Filter by start date: YYYY-MM-DD (start of that local day),
+        /// YYYY-MM-DDTHH:MM[:SS] (local time), with Z or ±HH:MM for an exact
+        /// instant, or Unix ms (12+ digits)
         #[arg(long)]
         start_date: Option<String>,
-        /// Filter by end date (ISO 8601 or Unix ms)
+        /// Filter by end date: YYYY-MM-DD (end of that local day),
+        /// YYYY-MM-DDTHH:MM[:SS] (local time), with Z or ±HH:MM for an exact
+        /// instant, or Unix ms (12+ digits)
         #[arg(long)]
         end_date: Option<String>,
         /// Filter by assignee user ID
@@ -35,10 +40,10 @@ pub enum TimeCommands {
     Create {
         /// Start time (Unix ms)
         #[arg(long)]
-        start: String,
+        start: i64,
         /// Duration in milliseconds
         #[arg(long)]
-        duration: String,
+        duration: i64,
         /// Task ID
         #[arg(long)]
         task: Option<String>,
@@ -95,6 +100,12 @@ pub enum TimeCommands {
         /// Tag name(s) to add
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Foreground colour (hex, e.g. #FFFFFF) applied to every tag
+        #[arg(long)]
+        tag_fg: Option<String>,
+        /// Background colour (hex, e.g. #000000) applied to every tag
+        #[arg(long)]
+        tag_bg: Option<String>,
     },
     /// Remove tags from a time entry
     RemoveTags {
@@ -159,16 +170,22 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
         } => {
             let mut params = Vec::new();
             if let Some(s) = start_date {
-                params.push(format!("start_date={}", s));
+                let ms = dates::parse_range_bound(&s, RangeBound::Start)?;
+                params.push(format!("start_date={}", ms));
             }
             if let Some(e) = end_date {
-                params.push(format!("end_date={}", e));
+                let ms = dates::parse_range_bound(&e, RangeBound::End)?;
+                params.push(format!("end_date={}", ms));
             }
             if let Some(a) = assignee {
                 params.push(format!("assignee={}", a));
             }
             if let Some(t) = git::resolve_task(cli, task.as_deref(), true)? {
-                params.push(format!("task_id={}", t.id));
+                params.push(format!("task_id={}", encode_query_value(&t.id)));
+                if t.is_custom {
+                    params.push("custom_task_ids=true".to_string());
+                    params.push(format!("team_id={}", ws_id));
+                }
             }
             let query = if params.is_empty() {
                 String::new()
@@ -225,14 +242,16 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
                 "duration": duration,
                 "billable": billable,
             });
+            let mut query = String::new();
             if let Some(t) = git::resolve_task(cli, task.as_deref(), true)? {
+                query = custom_task_query(cli, &t)?;
                 body["tid"] = serde_json::Value::String(t.id);
             }
             if let Some(d) = description {
                 body["description"] = serde_json::Value::String(d);
             }
             let resp = client
-                .post(&format!("/v2/team/{}/time_entries", ws_id), &body)
+                .post(&format!("/v2/team/{}/time_entries{}", ws_id, query), &body)
                 .await?;
             let entry = resp
                 .get("data")
@@ -294,14 +313,19 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             billable,
         } => {
             let mut body = serde_json::json!({ "billable": billable });
+            let mut query = String::new();
             if let Some(t) = git::resolve_task(cli, task.as_deref(), true)? {
+                query = custom_task_query(cli, &t)?;
                 body["tid"] = serde_json::Value::String(t.id);
             }
             if let Some(d) = description {
                 body["description"] = serde_json::Value::String(d);
             }
             let resp = client
-                .post(&format!("/v2/team/{}/time_entries/start", ws_id), &body)
+                .post(
+                    &format!("/v2/team/{}/time_entries/start{}", ws_id, query),
+                    &body,
+                )
                 .await?;
             let entry = resp
                 .get("data")
@@ -336,10 +360,24 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             output.print_items(&tags, &["name"], "name");
             Ok(())
         }
-        TimeCommands::AddTags { entry_id, tags } => {
+        TimeCommands::AddTags {
+            entry_id,
+            tags,
+            tag_fg,
+            tag_bg,
+        } => {
             let tag_objects: Vec<serde_json::Value> = tags
                 .iter()
-                .map(|n| serde_json::json!({ "name": n }))
+                .map(|n| {
+                    let mut tag = serde_json::json!({ "name": n });
+                    if let Some(fg) = &tag_fg {
+                        tag["tag_fg"] = serde_json::json!(fg);
+                    }
+                    if let Some(bg) = &tag_bg {
+                        tag["tag_bg"] = serde_json::json!(bg);
+                    }
+                    tag
+                })
                 .collect();
             let body = serde_json::json!({
                 "time_entry_ids": [entry_id],

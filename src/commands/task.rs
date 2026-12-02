@@ -1,4 +1,4 @@
-use crate::client::{encode_query_value, ClickUpClient};
+use crate::client::{encode_path_segment, encode_query_value, ClickUpClient};
 use crate::commands::auth::resolve_token;
 use crate::commands::workspace::resolve_workspace;
 use crate::error::CliError;
@@ -346,21 +346,21 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             }
             if let Some(statuses) = &status {
                 for s in statuses {
-                    params.push(format!("statuses[]={}", s));
+                    params.push(format!("statuses[]={}", encode_query_value(s)));
                 }
             }
             if let Some(assignees) = &assignee {
                 for a in assignees {
-                    params.push(format!("assignees[]={}", a));
+                    params.push(format!("assignees[]={}", encode_query_value(a)));
                 }
             }
             if let Some(tags) = &tag {
                 for t in tags {
-                    params.push(format!("tags[]={}", t));
+                    params.push(format!("tags[]={}", encode_query_value(t)));
                 }
             }
             if let Some(ob) = &order_by {
-                params.push(format!("order_by={}", ob));
+                params.push(format!("order_by={}", encode_query_value(ob)));
             }
             if reverse {
                 params.push("reverse=true".to_string());
@@ -399,27 +399,27 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 params.push("subtasks=true".to_string());
             }
             if let Some(s) = &space {
-                params.push(format!("space_ids[]={}", s));
+                params.push(format!("space_ids[]={}", encode_query_value(s)));
             }
             if let Some(f) = &folder {
-                params.push(format!("project_ids[]={}", f));
+                params.push(format!("project_ids[]={}", encode_query_value(f)));
             }
             if let Some(l) = &list {
-                params.push(format!("list_ids[]={}", l));
+                params.push(format!("list_ids[]={}", encode_query_value(l)));
             }
             if let Some(statuses) = &status {
                 for s in statuses {
-                    params.push(format!("statuses[]={}", s));
+                    params.push(format!("statuses[]={}", encode_query_value(s)));
                 }
             }
             if let Some(assignees) = &assignee {
                 for a in assignees {
-                    params.push(format!("assignees[]={}", a));
+                    params.push(format!("assignees[]={}", encode_query_value(a)));
                 }
             }
             if let Some(tags) = &tag {
                 for t in tags {
-                    params.push(format!("tags[]={}", t));
+                    params.push(format!("tags[]={}", encode_query_value(t)));
                 }
             }
             // Shared walker: honors --page/--all/--limit and the 100-page
@@ -507,11 +507,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 body["priority"] = serde_json::json!(p);
             }
             if let Some(assignees) = assignee {
-                let ids: Vec<serde_json::Value> = assignees
-                    .iter()
-                    .map(|a| serde_json::json!(a.parse::<i64>().unwrap_or(0)))
-                    .collect();
-                body["assignees"] = serde_json::Value::Array(ids);
+                body["assignees"] = assignee_ids(&assignees, "--assignee")?;
             }
             if let Some(tags) = tag {
                 body["tags"] = serde_json::json!(tags);
@@ -568,23 +564,14 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 body.insert("parent".into(), serde_json::Value::String(p));
             }
             // Assignee add/remove uses nested object
+            // The spec's assignees object requires both add and rem.
             if add_assignee.is_some() || rem_assignee.is_some() {
-                let mut assignees = serde_json::Map::new();
-                if let Some(add) = add_assignee {
-                    let ids: Vec<serde_json::Value> = add
-                        .iter()
-                        .map(|a| serde_json::json!(a.parse::<i64>().unwrap_or(0)))
-                        .collect();
-                    assignees.insert("add".into(), serde_json::Value::Array(ids));
-                }
-                if let Some(rem) = rem_assignee {
-                    let ids: Vec<serde_json::Value> = rem
-                        .iter()
-                        .map(|a| serde_json::json!(a.parse::<i64>().unwrap_or(0)))
-                        .collect();
-                    assignees.insert("rem".into(), serde_json::Value::Array(ids));
-                }
-                body.insert("assignees".into(), serde_json::Value::Object(assignees));
+                let add = assignee_ids(&add_assignee.unwrap_or_default(), "--add-assignee")?;
+                let rem = assignee_ids(&rem_assignee.unwrap_or_default(), "--rem-assignee")?;
+                body.insert(
+                    "assignees".into(),
+                    serde_json::json!({ "add": add, "rem": rem }),
+                );
             }
             let path = format!(
                 "/v2/task/{}{}",
@@ -614,7 +601,12 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             let q = crate::commands::workspace::custom_task_query(cli, &task)?;
             client
                 .post(
-                    &format!("/v2/task/{}/tag/{}{}", task.id, tag_name, q),
+                    &format!(
+                        "/v2/task/{}/tag/{}{}",
+                        task.id,
+                        encode_path_segment(&tag_name),
+                        q
+                    ),
                     &serde_json::json!({}),
                 )
                 .await?;
@@ -628,7 +620,12 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             let (task, tag_name) = resolve_task_tag(cli, task_or_tag, tag_name)?;
             let q = crate::commands::workspace::custom_task_query(cli, &task)?;
             client
-                .delete(&format!("/v2/task/{}/tag/{}{}", task.id, tag_name, q))
+                .delete(&format!(
+                    "/v2/task/{}/tag/{}{}",
+                    task.id,
+                    encode_path_segment(&tag_name),
+                    q
+                ))
                 .await?;
             output.print_message(&format!(
                 "Tag '{}' removed from task {}",
@@ -692,19 +689,14 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         TaskCommands::Link { id, target_id } => {
-            client
-                .post(
-                    &format!("/v2/task/{}/link/{}", id, target_id),
-                    &serde_json::json!({}),
-                )
-                .await?;
+            let path = link_path(cli, &id, &target_id)?;
+            client.post(&path, &serde_json::json!({})).await?;
             output.print_message(&format!("Task {} linked to {}", id, target_id));
             Ok(())
         }
         TaskCommands::Unlink { id, target_id } => {
-            client
-                .delete(&format!("/v2/task/{}/link/{}", id, target_id))
-                .await?;
+            let path = link_path(cli, &id, &target_id)?;
+            client.delete(&path).await?;
             output.print_message(&format!("Task {} unlinked from {}", id, target_id));
             Ok(())
         }
@@ -894,18 +886,18 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         TaskCommands::TimeInStatus { ids } => {
-            // Explicit IDs are passed through raw (bulk endpoint takes them
-            // verbatim); only the auto-detected single ID can be custom.
-            let (ids, detected_q) = if ids.is_empty() {
-                let task = git::require_task(cli, None, true)?;
-                let q = crate::commands::workspace::custom_task_query(cli, &task)?;
-                (vec![task.id], q)
+            // Every id (explicit or auto-detected) is normalised: CU- is
+            // stripped and custom ids get custom_task_ids/team_id.
+            let tasks: Vec<git::ResolvedTask> = if ids.is_empty() {
+                vec![git::require_task(cli, None, true)?]
             } else {
-                (ids, String::new())
+                ids.iter().map(|id| git::parse_task_id(id)).collect()
             };
-            if ids.len() == 1 {
+            if tasks.len() == 1 {
+                let task = &tasks[0];
+                let q = crate::commands::workspace::custom_task_query(cli, task)?;
                 let resp = client
-                    .get(&format!("/v2/task/{}/time_in_status{}", ids[0], detected_q))
+                    .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
                 if cli.output == "json" {
                     println!("{}", serde_json::to_string_pretty(&resp).unwrap());
@@ -946,11 +938,26 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 // Bulk mode. ClickUp's endpoint requires repeated `task_ids=`
                 // query params, not a comma-joined list; a comma-joined value
                 // is treated as a single unknown ID.
-                let query = ids
+                let custom = tasks.iter().filter(|t| t.is_custom).count();
+                if custom != 0 && custom != tasks.len() {
+                    return Err(CliError::ClientError {
+                        message: "time-in-status cannot mix custom task IDs (e.g. PROJ-42) with regular task IDs in one bulk request — query them separately"
+                            .into(),
+                        status: 0,
+                    });
+                }
+                let mut query = tasks
                     .iter()
-                    .map(|id| format!("task_ids={}", id))
+                    .map(|t| format!("task_ids={}", encode_query_value(&t.id)))
                     .collect::<Vec<_>>()
                     .join("&");
+                if custom != 0 {
+                    let ws_id = resolve_workspace(cli)?;
+                    query.push_str(&format!(
+                        "&custom_task_ids=true&team_id={}",
+                        encode_query_value(&ws_id)
+                    ));
+                }
                 let resp = client
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
@@ -973,6 +980,68 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
     }
+}
+
+/// Parse user-id flag values as integers, rejecting non-numeric input locally
+/// instead of sending a bogus 0 to ClickUp.
+fn assignee_ids(raw: &[String], flag: &str) -> Result<serde_json::Value, CliError> {
+    raw.iter()
+        .map(|a| {
+            a.trim()
+                .parse::<i64>()
+                .map(|n| serde_json::json!(n))
+                .map_err(|_| CliError::ClientError {
+                    message: format!("{} must be a numeric user id (got '{}')", flag, a),
+                    status: 0,
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(serde_json::Value::Array)
+}
+
+/// Path for POST/DELETE /v2/task/{id}/link/{target}. Explicit ids only (no
+/// branch detection): CU- is stripped and custom ids add
+/// custom_task_ids=true&team_id=<ws>, matching the MCP tools. ClickUp applies
+/// custom_task_ids to both path ids, so a custom/regular mix is rejected.
+fn link_path(cli: &Cli, id: &str, target_id: &str) -> Result<String, CliError> {
+    link_path_with(id, target_id, || resolve_workspace(cli))
+}
+
+/// Shared by the CLI and the MCP `clickup_task_link` / `clickup_task_unlink`
+/// tools. `workspace` is only called for custom ids.
+pub(crate) fn link_path_with<E: From<CliError>>(
+    id: &str,
+    target_id: &str,
+    workspace: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    let task = git::parse_task_id(id);
+    let target = git::parse_task_id(target_id);
+    if task.is_custom != target.is_custom {
+        return Err(CliError::ClientError {
+            message: format!(
+                "cannot mix a custom task ID with a regular one ('{}' and '{}'): \
+                 custom_task_ids applies to both — pass two regular ids or two custom ids",
+                task.raw, target.raw
+            ),
+            status: 0,
+        }
+        .into());
+    }
+    let q = if task.is_custom {
+        let ws_id = workspace()?;
+        format!(
+            "?custom_task_ids=true&team_id={}",
+            crate::client::encode_query_value(&ws_id)
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "/v2/task/{}/link/{}{}",
+        crate::client::encode_path_segment(&task.id),
+        crate::client::encode_path_segment(&target.id),
+        q
+    ))
 }
 
 /// Disambiguate `add-tag` / `remove-tag` positionals:

@@ -95,6 +95,8 @@ clickup-cli space update <ID> [--name NAME] [--color HEX]
 clickup-cli space delete <ID>
 ```
 
+`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`).
+
 ```
 +----------+-------------+---------+----------+
 | id       | name        | private | archived |
@@ -189,13 +191,13 @@ clickup-cli task delete <ID>
 # Relationships and tags
 clickup-cli task add-dep <ID> --depends-on <OTHER_ID>
 clickup-cli task remove-dep <ID> (--depends-on <OTHER_ID> | --dependency-of <OTHER_ID>)   # exactly one
-clickup-cli task link <ID> <TARGET_ID>
+clickup-cli task link <ID> <TARGET_ID>      # explicit ids only; CU- stripped, custom ids (both or neither) supported
 clickup-cli task unlink <ID> <TARGET_ID>
 clickup-cli task add-tag <ID> <TAG_NAME>
 clickup-cli task remove-tag <ID> <TAG_NAME>
 
 # Time and estimates
-clickup-cli task time-in-status <ID>...
+clickup-cli task time-in-status <ID>...    # custom ids OK; bulk mode cannot mix custom and regular ids
 clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STATUS_ID]... \
   [--move-custom-fields] [--custom-field FIELD_ID]...
 clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
@@ -214,7 +216,9 @@ clickup-cli task replace-estimates <ID> --assignee USER_ID --time MS
 
 Priority values: 1=Urgent, 2=High, 3=Normal, 4=Low.
 
-`--due-date DATE` (on `task create`, `task update`, `list create`) accepts:
+`--assignee` / `--add-assignee` / `--rem-assignee` take numeric user ids; anything else is rejected locally (exit 1).
+
+`--due-date DATE` (on `task create`, `task update`, `list create`, `goal create`, `goal update`) accepts:
 
 | Form | Meaning | `due_date_time` |
 |------|---------|-----------------|
@@ -240,7 +244,7 @@ clickup-cli checklist create --task <ID> --name NAME
 clickup-cli checklist update <ID> [--name NAME] [--position N]
 clickup-cli checklist delete <ID>
 clickup-cli checklist add-item <ID> --name NAME [--assignee USER_ID]
-clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved] [--assignee USER_ID]
+clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true|false]] [--assignee USER_ID] [--parent ITEM_ID]
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
@@ -253,10 +257,10 @@ clickup-cli comment list --task <ID> [--start MS --start-id ID]   # also --list,
 clickup-cli comment create --task <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
 clickup-cli comment create --list <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
 clickup-cli comment create --view <ID> --text TEXT [--notify-all] [--markdown] [--link-preview inline|card]
-clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text TEXT [--resolved] [--assignee ID]
+clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text TEXT [--resolved[=true|false]] [--assignee ID]
 clickup-cli comment delete <ID>
 clickup-cli comment replies <ID> [--start MS --start-id ID]        # list threaded replies
-clickup-cli comment reply <ID> --text TEXT [--assignee ID] [--markdown] [--link-preview inline|card]
+clickup-cli comment reply <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
 
 Mentions: ClickUp does not treat `@Name` in `comment_text` as a ping. Write `@Display Name` (the person's ClickUp username — spaces are fine), `<@user_id>`, or `@user_id`. The CLI looks up workspace members and submits `type: "tag"` ops. `--assignee` assigns the comment thread; it is not an @mention. Unresolved `@foo` stays literal. If a display name matches multiple distinct user IDs, it also stays literal; use `<@user_id>` (or a known `@user_id`) to disambiguate. Repeated appearances of the same user ID count as one identity. Do not put mentions inside backticks.
 ```
@@ -275,6 +279,8 @@ clickup-cli tag create --space <ID> --name NAME [--fg-color HEX] [--bg-color HEX
 clickup-cli tag update --space <ID> --tag NAME [--name NEW_NAME] [--fg-color HEX] [--bg-color HEX]
 clickup-cli tag delete --space <ID> --tag NAME
 ```
+
+Tag names are percent-encoded in the request path, so names with spaces, `#`, `/` or `?` work. `tag create` defaults the colours to `#FFFFFF` on `#7C68EE`. `tag update` always sends name and both colours (ClickUp requires them): an omitted `--name` keeps the current name, and omitted colours are read from the tag's current values. That lookup prefers an exact name match, otherwise the first case-insensitive match, and the matched tag's stored name is used in the request path and as the default name; if the tag isn't found, the command fails (exit 1) without sending anything, so pass both `--fg-color` and `--bg-color` to skip the lookup.
 
 ```
 +---------------+----------+----------+
@@ -342,19 +348,21 @@ clickup-cli time stop
 clickup-cli time list [--start-date DATE] [--end-date DATE] [--assignee ID] [--task ID]
 clickup-cli time get <ID>
 clickup-cli time current
-clickup-cli time create --start DATE --duration MS [--task ID] [--description TEXT] [--billable]
+clickup-cli time create --start MS --duration MS [--task ID] [--description TEXT] [--billable]
 clickup-cli time update <ID> [--start MS --end MS] [--description TEXT] [--billable BOOL]
 clickup-cli time delete <ID>
 
 # Tags
 clickup-cli time tags
-clickup-cli time add-tags --entry-id ID --tag NAME [--tag NAME...]
+clickup-cli time add-tags --entry-id ID --tag NAME [--tag NAME...] [--tag-fg HEX] [--tag-bg HEX]
 clickup-cli time remove-tags --entry-id ID --tag NAME
 clickup-cli time rename-tag --name OLD --new-name NEW
 
 # History
 clickup-cli time history <ID>
 ```
+
+`time list --start-date` / `--end-date` accept the same forms as `--due-date`: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` (local time), with `Z` or `±HH:MM` for an exact instant, or Unix ms (12+ digits). A bare `YYYY-MM-DD` covers the whole local day: `--start-date` is the start of that day and `--end-date` its last millisecond. Values are sent to ClickUp as Unix ms. A custom task ID (`PROJ-42`) passed to `--task` on `time list`, `time create`, or `time start` adds `custom_task_ids=true&team_id=<ws>` automatically.
 
 ---
 
@@ -363,17 +371,19 @@ clickup-cli time history <ID>
 ```bash
 clickup-cli goal list [--include-completed]
 clickup-cli goal get <ID>
-clickup-cli goal create --name NAME --due-date DATE --description TEXT [--color HEX] [--owner ID]
-clickup-cli goal update <ID> [--name NAME] [--due-date DATE] [--add-owner ID] [--rem-owner ID]
+clickup-cli goal create --name NAME --due-date DATE [--description TEXT] [--color HEX] [--owner ID]...
+clickup-cli goal update <ID> [--name NAME] [--due-date DATE] [--description TEXT] [--color HEX] [--add-owner ID]... [--rem-owner ID]...
 clickup-cli goal delete <ID>
 
 # Key Results
-clickup-cli goal add-kr <GOAL_ID> --name NAME --type TYPE --steps-start N --steps-end N [--unit UNIT] [--owner ID]
+clickup-cli goal add-kr <GOAL_ID> --name NAME --type TYPE --steps-start N --steps-end N [--unit UNIT] [--owner ID]... [--task-id ID]... [--list-id ID]...
 clickup-cli goal update-kr <KR_ID> --steps-current N [--note TEXT]
 clickup-cli goal delete-kr <KR_ID>
 ```
 
 Key result types: `number`, `currency`, `boolean`, `percentage`, `automatic`
+
+Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`.
 
 ---
 
@@ -417,9 +427,9 @@ clickup-cli user remove <ID>
 ```bash
 # Channels
 clickup-cli chat channel-list [--include-closed]
-clickup-cli chat channel-create --name NAME [--visibility PUBLIC|PRIVATE]
+clickup-cli chat channel-create --name NAME [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
 clickup-cli chat channel-get <ID>
-clickup-cli chat channel-update <ID> [--name NAME] [--topic TEXT]
+clickup-cli chat channel-update <ID> [--name NAME] [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
 clickup-cli chat channel-delete <ID>
 clickup-cli chat channel-followers <ID>
 clickup-cli chat channel-members <ID>
@@ -440,13 +450,15 @@ clickup-cli chat reply-send <MSG_ID> --text TEXT [--type message|post]
 clickup-cli chat tagged-users <MSG_ID>
 ```
 
+`--visibility` is case-insensitive and sent uppercase; anything other than `PUBLIC`/`PRIVATE` is rejected locally.
+
 ---
 
 ## doc (v3)
 
 ```bash
 clickup-cli doc list [--creator ID] [--archived]
-clickup-cli doc create --name NAME [--visibility PUBLIC|PRIVATE|PERSONAL] [--parent-type TYPE --parent-id ID]
+clickup-cli doc create --name NAME [--visibility PUBLIC|PRIVATE|PERSONAL|HIDDEN] [--parent-type SPACE|FOLDER|LIST|EVERYTHING|WORKSPACE --parent-id ID]
 clickup-cli doc get <ID>
 clickup-cli doc pages <ID> [--content] [--max-depth N]
 clickup-cli doc add-page <DOC_ID> --name NAME [--parent-page ID] [--content TEXT]
@@ -454,6 +466,8 @@ clickup-cli doc page <DOC_ID> <PAGE_ID>
 clickup-cli doc edit-page <DOC_ID> <PAGE_ID> --content TEXT [--mode replace|append|prepend]
 clickup-cli doc embed-image <DOC_ID> <PAGE_ID> <FILE> [--via-task TASK_ID] [--alt TEXT] [--mode append|prepend]
 ```
+
+`create`: `--parent-type` and `--parent-id` must be given together (the type is sent as its number: SPACE=4, FOLDER=5, LIST=6, EVERYTHING=7, WORKSPACE=12; the number itself is also accepted). `--visibility` is case-insensitive and sent uppercase. `pages` lists page metadata via `/page_listing`; `--content` switches to `/pages`, which returns page bodies. `--max-depth` applies to both.
 
 `embed-image` uploads a local image and embeds it inline in a doc page. The ClickUp API has no doc-level upload, so the image is stored as an attachment on a host task (`--via-task`, auto-detected from the current git branch like other task-scoped commands) and referenced from the page as `![alt](url)` markdown, which ClickUp converts into a native inline image block. `--alt` defaults to the file name. `--mode` is `append` (default) or `prepend`; `replace` is intentionally unsupported — use `edit-page` to rewrite a page. Output shows the CDN url, page_id, and mode; `-q` prints just the URL.
 
@@ -464,9 +478,11 @@ clickup-cli doc embed-image <DOC_ID> <PAGE_ID> <FILE> [--via-task TASK_ID] [--al
 ```bash
 clickup-cli webhook list
 clickup-cli webhook create --endpoint URL --event EVENT [--event EVENT...] [--space ID | --folder ID | --list ID | --task ID]
-clickup-cli webhook update <ID> --endpoint URL --event EVENT --status active
+clickup-cli webhook update <ID> --endpoint URL --event EVENT [--event EVENT...] [--status active]
 clickup-cli webhook delete <ID>
 ```
+
+`--space`, `--folder`, and `--list` take numeric IDs (sent as integers); `--task` takes a task ID string. `update` replaces the event list, so at least one `--event` is required.
 
 Events: `taskCreated`, `taskUpdated`, `taskDeleted`, `taskStatusUpdated`, `taskCommentPosted`, `taskCommentUpdated`, and more.
 

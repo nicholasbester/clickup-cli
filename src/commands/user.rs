@@ -18,7 +18,7 @@ pub enum UserCommands {
         admin: bool,
         /// Custom role ID
         #[arg(long)]
-        custom_role_id: Option<String>,
+        custom_role_id: Option<u64>,
     },
     /// Get a workspace member by user ID
     Get {
@@ -37,7 +37,7 @@ pub enum UserCommands {
         admin: Option<bool>,
         /// Custom role ID
         #[arg(long)]
-        custom_role_id: Option<String>,
+        custom_role_id: Option<u64>,
     },
     /// Remove a user from the workspace
     Remove {
@@ -65,7 +65,7 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
                 "admin": admin,
             });
             if let Some(r) = custom_role_id {
-                body["custom_role_id"] = serde_json::Value::String(r);
+                body["custom_role_id"] = serde_json::Value::Number(r.into());
             }
             let resp = client
                 .post(&format!("/v2/team/{}/user", ws_id), &body)
@@ -98,7 +98,7 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
                 body.insert("admin".into(), serde_json::Value::Bool(a));
             }
             if let Some(r) = custom_role_id {
-                body.insert("custom_role_id".into(), serde_json::Value::String(r));
+                body.insert("custom_role_id".into(), serde_json::Value::Number(r.into()));
             }
             let resp = client
                 .put(

@@ -21,8 +21,14 @@ pub enum ChatCommands {
         /// Channel name
         #[arg(long)]
         name: String,
-        /// Visibility: PUBLIC or PRIVATE
-        #[arg(long)]
+        /// Channel topic
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        topic: Option<String>,
+        /// Channel description
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        description: Option<String>,
+        /// Visibility: PUBLIC or PRIVATE (case-insensitive)
+        #[arg(long, value_parser = normalize_channel_visibility)]
         visibility: Option<String>,
     },
     /// Get a channel by ID
@@ -40,8 +46,14 @@ pub enum ChatCommands {
         #[arg(long)]
         name: Option<String>,
         /// New topic
-        #[arg(long)]
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
         topic: Option<String>,
+        /// New description
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        description: Option<String>,
+        /// New visibility: PUBLIC or PRIVATE (case-insensitive)
+        #[arg(long, value_parser = normalize_channel_visibility)]
+        visibility: Option<String>,
     },
     /// Delete a channel
     #[command(name = "channel-delete")]
@@ -83,7 +95,7 @@ pub enum ChatCommands {
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
         /// Message type: message or post
-        #[arg(long, default_value = "message")]
+        #[arg(long, default_value = "message", value_parser = ["message", "post"])]
         r#type: String,
     },
     /// Update a message
@@ -150,6 +162,19 @@ pub enum ChatCommands {
     },
 }
 
+/// Normalise a chat channel visibility to the spec's `PUBLIC` / `PRIVATE`
+/// enum, accepting any case. Shared with the MCP chat channel tools.
+pub(crate) fn normalize_channel_visibility(value: &str) -> Result<String, String> {
+    let upper = value.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "PUBLIC" | "PRIVATE" => Ok(upper),
+        _ => Err(format!(
+            "invalid visibility '{}': expected PUBLIC or PRIVATE",
+            value
+        )),
+    }
+}
+
 const CHANNEL_FIELDS: &[&str] = &["id", "name", "visibility", "type"];
 const MESSAGE_FIELDS: &[&str] = &["id", "content", "type", "date"];
 
@@ -185,8 +210,19 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             output.print_items(&channels, CHANNEL_FIELDS, "id");
             Ok(())
         }
-        ChatCommands::ChannelCreate { name, visibility } => {
+        ChatCommands::ChannelCreate {
+            name,
+            topic,
+            description,
+            visibility,
+        } => {
             let mut body = serde_json::json!({ "name": name });
+            if let Some(t) = topic {
+                body["topic"] = serde_json::Value::String(t);
+            }
+            if let Some(d) = description {
+                body["description"] = serde_json::Value::String(d);
+            }
             if let Some(v) = visibility {
                 body["visibility"] = serde_json::Value::String(v);
             }
@@ -201,13 +237,25 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
         }
-        ChatCommands::ChannelUpdate { id, name, topic } => {
+        ChatCommands::ChannelUpdate {
+            id,
+            name,
+            topic,
+            description,
+            visibility,
+        } => {
             let mut body = serde_json::Map::new();
             if let Some(n) = name {
                 body.insert("name".into(), serde_json::Value::String(n));
             }
             if let Some(t) = topic {
                 body.insert("topic".into(), serde_json::Value::String(t));
+            }
+            if let Some(d) = description {
+                body.insert("description".into(), serde_json::Value::String(d));
+            }
+            if let Some(v) = visibility {
+                body.insert("visibility".into(), serde_json::Value::String(v));
             }
             let resp = client
                 .patch(

@@ -23,14 +23,15 @@ pub enum DocCommands {
         /// Doc name
         #[arg(long)]
         name: String,
-        /// Visibility: PUBLIC, PRIVATE, or PERSONAL
-        #[arg(long)]
+        /// Visibility: PUBLIC, PRIVATE, PERSONAL, or HIDDEN (case-insensitive)
+        #[arg(long, value_parser = normalize_doc_visibility)]
         visibility: Option<String>,
-        /// Parent type: SPACE, FOLDER, LIST, EVERYTHING, or WORKSPACE
-        #[arg(long)]
-        parent_type: Option<String>,
-        /// Parent ID
-        #[arg(long)]
+        /// Parent type: SPACE (4), FOLDER (5), LIST (6), EVERYTHING (7), or
+        /// WORKSPACE (12); sent as its number. Requires --parent-id.
+        #[arg(long, requires = "parent_id", value_parser = parse_doc_parent_type)]
+        parent_type: Option<i64>,
+        /// Parent ID. Requires --parent-type.
+        #[arg(long, requires = "parent_type")]
         parent_id: Option<String>,
     },
     /// Get a doc by ID
@@ -42,10 +43,11 @@ pub enum DocCommands {
     Pages {
         /// Doc ID
         id: String,
-        /// Include page content
+        /// Include page content (uses the /pages endpoint; without it the
+        /// lighter /page_listing metadata endpoint is used)
         #[arg(long)]
         content: bool,
-        /// Maximum page depth
+        /// Maximum page depth (applies with or without --content)
         #[arg(long)]
         max_depth: Option<u32>,
     },
@@ -82,7 +84,7 @@ pub enum DocCommands {
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         content: String,
         /// Content edit mode: replace, append, or prepend
-        #[arg(long, default_value = "replace")]
+        #[arg(long, default_value = "replace", value_parser = ["replace", "append", "prepend"])]
         mode: String,
     },
     /// Upload an image and embed it inline in a doc page.
@@ -107,6 +109,55 @@ pub enum DocCommands {
         #[arg(long, default_value = "append", value_parser = ["append", "prepend"])]
         mode: String,
     },
+}
+
+/// Normalise a doc visibility to the spec's string enum
+/// (`PUBLIC` / `PRIVATE` / `PERSONAL` / `HIDDEN`), accepting any case. Shared
+/// with the MCP `clickup_doc_create` tool.
+pub(crate) fn normalize_doc_visibility(value: &str) -> Result<String, String> {
+    let upper = value.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "PUBLIC" | "PRIVATE" | "PERSONAL" | "HIDDEN" => Ok(upper),
+        _ => Err(format!(
+            "invalid visibility '{}': expected PUBLIC, PRIVATE, PERSONAL, or HIDDEN",
+            value
+        )),
+    }
+}
+
+/// Map a doc parent type name (or its number) to the numeric type the spec
+/// requires.
+fn parse_doc_parent_type(value: &str) -> Result<i64, String> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "SPACE" | "4" => Ok(4),
+        "FOLDER" | "5" => Ok(5),
+        "LIST" | "6" => Ok(6),
+        "EVERYTHING" | "7" => Ok(7),
+        "WORKSPACE" | "12" => Ok(12),
+        _ => Err(format!(
+            "invalid parent type '{}': expected SPACE, FOLDER, LIST, EVERYTHING, WORKSPACE \
+             (or 4, 5, 6, 7, 12)",
+            value
+        )),
+    }
+}
+
+/// Validate an MCP doc `parent` object: the spec requires a string `id` and
+/// a numeric `type`. A numeric id is accepted and stringified.
+pub(crate) fn validate_doc_parent(parent: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let obj = parent
+        .as_object()
+        .ok_or("parent must be an object: {\"id\": \"<id>\", \"type\": <int>}")?;
+    let id = match obj.get("id") {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => return Err("parent.id is required and must be a non-empty string".to_string()),
+    };
+    let ty = obj
+        .get("type")
+        .and_then(|v| v.as_i64())
+        .ok_or("parent.type is required and must be an integer (4=space, 5=folder, 6=list, 7=everything, 12=workspace)")?;
+    Ok(serde_json::json!({"id": id, "type": ty}))
 }
 
 const DOC_FIELDS: &[&str] = &["id", "name", "visibility", "date_created"];
@@ -157,31 +208,10 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             if let Some(v) = visibility {
                 body["visibility"] = serde_json::Value::String(v);
             }
-            if parent_type.is_some() || parent_id.is_some() {
-                let mut parent = serde_json::Map::new();
-                if let Some(pt) = parent_type {
-                    let type_id = match pt.to_uppercase().as_str() {
-                        "SPACE" | "4" => 4,
-                        "FOLDER" | "5" => 5,
-                        "LIST" | "6" => 6,
-                        "EVERYTHING" | "7" => 7,
-                        "WORKSPACE" | "12" => 12,
-                        other => {
-                            return Err(CliError::ClientError {
-                                message: format!(
-                                    "Invalid --parent-type '{}'. Valid values: SPACE, FOLDER, LIST, EVERYTHING, WORKSPACE",
-                                    other
-                                ),
-                                status: 0,
-                            });
-                        }
-                    };
-                    parent.insert("type".into(), serde_json::json!(type_id));
-                }
-                if let Some(pi) = parent_id {
-                    parent.insert("id".into(), serde_json::Value::String(pi));
-                }
-                body["parent"] = serde_json::Value::Object(parent);
+            // clap's `requires` guarantees both or neither: the spec needs
+            // parent.id (string) and parent.type (number) together (#161).
+            if let (Some(pt), Some(pi)) = (parent_type, parent_id) {
+                body["parent"] = serde_json::json!({ "id": pi, "type": pt });
             }
             let resp = client.post(&base, &body).await?;
             output.print_single(&resp, DOC_FIELDS, "id");
@@ -197,43 +227,27 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             content,
             max_depth,
         } => {
-            if content || max_depth.is_some() {
-                let mut params = Vec::new();
-                if content {
-                    params.push("content=true".to_string());
-                }
-                if let Some(depth) = max_depth {
-                    params.push(format!("max_page_depth={}", depth));
-                }
-                let query = if params.is_empty() {
-                    String::new()
-                } else {
-                    format!("?{}", params.join("&"))
-                };
-                let resp = client
-                    .get(&format!("{}/{}/pages{}", base, id, query))
-                    .await?;
-                let mut pages = resp
-                    .get("pages")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
-                if let Some(limit) = cli.limit {
-                    pages.truncate(limit);
-                }
-                output.print_items(&pages, PAGE_FIELDS, "id");
-            } else {
-                let resp = client.get(&format!("{}/{}/page_listing", base, id)).await?;
-                let mut pages = resp
-                    .get("pages")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
-                if let Some(limit) = cli.limit {
-                    pages.truncate(limit);
-                }
-                output.print_items(&pages, PAGE_FIELDS, "id");
+            // Spec: /pages (getDocPagesPublic) returns page content and takes
+            // only max_page_depth + content_format; /page_listing
+            // (getDocPageListingPublic) returns metadata and takes
+            // max_page_depth. Neither accepts `content=true` (#161).
+            let endpoint = if content { "pages" } else { "page_listing" };
+            let query = match max_depth {
+                Some(depth) => format!("?max_page_depth={}", depth),
+                None => String::new(),
+            };
+            let resp = client
+                .get(&format!("{}/{}/{}{}", base, id, endpoint, query))
+                .await?;
+            let mut pages = resp
+                .get("pages")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
+            if let Some(limit) = cli.limit {
+                pages.truncate(limit);
             }
+            output.print_items(&pages, PAGE_FIELDS, "id");
             Ok(())
         }
         DocCommands::AddPage {
