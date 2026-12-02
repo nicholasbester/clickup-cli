@@ -1,6 +1,6 @@
 use crate::error::CliError;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, Duration};
 
 // Encode a single query value without allowing delimiters to change the URL.
@@ -37,11 +37,124 @@ fn may_have_reached_server(e: &reqwest::Error) -> bool {
     !e.is_connect() && !e.is_builder()
 }
 
+/// Body and query keys whose values are secrets and must never appear in a
+/// dry-run plan, at any nesting depth (whole-key match, case-insensitive).
+const SECRET_KEYS: &[&str] = &[
+    "client_secret",
+    "password",
+    "access_token",
+    "refresh_token",
+    "token",
+    "api_key",
+    "secret",
+    "authorization",
+];
+
+const REDACTED: &str = "[REDACTED]";
+
+/// Whether `key` names a secret. `redact_code` adds the single-use OAuth
+/// authorization `code` (only a secret on `/v2/oauth/token`).
+fn is_secret_key(key: &str, redact_code: bool) -> bool {
+    SECRET_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || (redact_code && key.eq_ignore_ascii_case("code"))
+}
+
+/// Whether `path` is the OAuth code exchange, whose `code` is a secret.
+fn is_oauth_token_path(path: &str) -> bool {
+    let p = request_path(path);
+    let p = p.split(';').next().unwrap_or(&p);
+    // Decode so an encoded spelling (`/v2/oauth/%74oken`) still matches.
+    crate::commands::api::percent_decode(p)
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case("/v2/oauth/token")
+}
+
+/// A reqwest error for the user without its URL (which may carry secret
+/// query values), plus its cause chain (refused, timed out, DNS, ...).
+fn describe_transport_error(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut message = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}
+
+/// Replace secret values (e.g. the OAuth `client_secret`) anywhere in a
+/// planned body. For the OAuth code exchange (`/v2/oauth/token`) the
+/// single-use authorization `code` is redacted too.
+fn redact_secrets(mut body: serde_json::Value, path: &str) -> serde_json::Value {
+    redact_value(&mut body, is_oauth_token_path(path));
+    body
+}
+
+/// Redact the values of secret query parameters in `path` (same keys and
+/// rules as the body), so a planned URL never carries them.
+fn redact_query(path: &str) -> String {
+    let Some((base, query)) = path.split_once('?') else {
+        return path.to_string();
+    };
+    let redact_code = is_oauth_token_path(path);
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            // `token[]` / `token[0]` style keys name the same parameter.
+            Some((key, _)) if is_secret_key(key.split('[').next().unwrap_or(key), redact_code) => {
+                format!("{}={}", key, REDACTED)
+            }
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{}?{}", base, parts.join("&"))
+}
+
+fn redact_value(value: &mut serde_json::Value, redact_code: bool) {
+    match value {
+        serde_json::Value::Object(obj) => {
+            for (key, v) in obj.iter_mut() {
+                if is_secret_key(key, redact_code) {
+                    *v = serde_json::Value::String(REDACTED.into());
+                } else {
+                    redact_value(v, redact_code);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_value(item, redact_code);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The request path without its query string, used to tell the user which
 /// IDs a 404 refers to.
 fn request_path(path: &str) -> String {
     path.split('?').next().unwrap_or(path).to_string()
 }
+
+/// What the client does with a write (any request that is not a read) when
+/// dry-run is on. Reads always run so lookups still resolve.
+#[derive(Clone, Default)]
+pub enum DryRun {
+    /// Writes are sent normally.
+    #[default]
+    Off,
+    /// CLI: print each planned write as one JSON line on stdout and suppress
+    /// the command's normal result rendering.
+    Print,
+    /// MCP: collect planned writes so the server can return them as the
+    /// tool result (stdout is the JSON-RPC channel there).
+    Collect(Arc<Mutex<Vec<serde_json::Value>>>),
+}
+
+/// Placeholder URL returned for an upload skipped by dry-run, so multi-step
+/// commands (`doc embed-image`) can still plan their follow-up request.
+pub const DRY_RUN_UPLOAD_URL_PREFIX: &str = "dry-run://attachment/";
 
 pub struct ClickUpClient {
     http: reqwest::Client,
@@ -49,9 +162,101 @@ pub struct ClickUpClient {
     token: String,
     rate_limit_remaining: Arc<AtomicU64>,
     rate_limit_reset: Arc<AtomicU64>,
+    read_only: bool,
+    dry_run: DryRun,
 }
 
 impl ClickUpClient {
+    /// Build a client honouring the global `--timeout`, `--read-only` and
+    /// `--dry-run` flags (env vars already folded in by `Cli::resolve_globals`).
+    pub fn from_cli(token: &str, cli: &crate::Cli) -> Result<Self, CliError> {
+        let client = Self::new(token, cli.timeout)?.with_read_only(cli.read_only);
+        Ok(if cli.dry_run {
+            client.with_dry_run(DryRun::Print)
+        } else {
+            client
+        })
+    }
+
+    /// Refuse every write before it is sent (reads still run).
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Plan writes instead of sending them (reads still run).
+    pub fn with_dry_run(mut self, dry_run: DryRun) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn is_dry_run(&self) -> bool {
+        !matches!(self.dry_run, DryRun::Off)
+    }
+
+    /// Drain the writes collected in `DryRun::Collect` mode.
+    pub fn take_dry_run_plan(&self) -> Vec<serde_json::Value> {
+        match &self.dry_run {
+            DryRun::Collect(plan) => std::mem::take(&mut *plan.lock().unwrap()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Gate a write before it is sent. Returns `Ok(None)` to proceed,
+    /// `Ok(Some(response))` when dry-run intercepted it (the synthetic
+    /// response is returned to the caller instead), or an error in read-only
+    /// mode. Headers (and so the token) are never part of a plan entry.
+    /// `body` is only evaluated when a plan entry is actually built, so a
+    /// live write pays nothing for it.
+    /// Under --read-only, refuse a write before anything else happens.
+    fn refuse_if_read_only(&self, method: &reqwest::Method, path: &str) -> Result<(), CliError> {
+        if self.read_only {
+            return Err(CliError::ClientError {
+                message: format!(
+                    "Refusing {} {}: read-only mode is on (--read-only / CLICKUP_READ_ONLY); no write was sent",
+                    method,
+                    request_path(path)
+                ),
+                status: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn gate_write(
+        &self,
+        method: &reqwest::Method,
+        path: &str,
+        body: impl FnOnce() -> serde_json::Value,
+        synthetic: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, CliError> {
+        self.refuse_if_read_only(method, path)?;
+        let entry = || {
+            serde_json::json!({
+                "method": method.as_str(),
+                "url": format!("{}{}", self.base_url, redact_query(path)),
+                "body": redact_secrets(body(), path),
+            })
+        };
+        match &self.dry_run {
+            DryRun::Off => Ok(None),
+            DryRun::Print => {
+                println!("{}", entry());
+                crate::output::record_dry_run_write();
+                Ok(Some(synthetic))
+            }
+            DryRun::Collect(plan) => {
+                let entry = entry();
+                plan.lock().unwrap().push(entry);
+                Ok(Some(synthetic))
+            }
+        }
+    }
+
     pub fn new(token: &str, timeout_secs: u64) -> Result<Self, CliError> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -68,6 +273,8 @@ impl ClickUpClient {
             token: token.to_string(),
             rate_limit_remaining: Arc::new(AtomicU64::new(100)),
             rate_limit_reset: Arc::new(AtomicU64::new(0)),
+            read_only: false,
+            dry_run: DryRun::Off,
         })
     }
 
@@ -93,7 +300,10 @@ impl ClickUpClient {
         }
 
         let body_text = resp.text().await.map_err(|e| CliError::ClientError {
-            message: format!("Failed to read response body: {}", e),
+            message: format!(
+                "Failed to read response body: {}",
+                describe_transport_error(e)
+            ),
             status,
         })?;
 
@@ -129,6 +339,17 @@ impl ClickUpClient {
         body: Option<&serde_json::Value>,
         replayable: bool,
     ) -> Result<serde_json::Value, CliError> {
+        // `replayable` doubles as "this is a read": GETs and read-only
+        // queries such as the audit-log POST run under --read-only and
+        // --dry-run; everything else is gated.
+        if !replayable {
+            let plan_body = || body.cloned().unwrap_or(serde_json::Value::Null);
+            if let Some(synthetic) =
+                self.gate_write(&method, path, plan_body, serde_json::json!({}))?
+            {
+                return Ok(synthetic);
+            }
+        }
         let url = format!("{}{}", self.base_url, path);
         let max_retries = 3;
 
@@ -136,16 +357,26 @@ impl ClickUpClient {
             let mut req = self
                 .http
                 .request(method.clone(), &url)
-                .header("Authorization", &self.token)
                 .header("Content-Type", "application/json");
+            // An empty token means an unauthenticated call (`without_token`).
+            if !self.token.is_empty() {
+                req = req.header("Authorization", &self.token);
+            }
 
             if let Some(b) = body {
                 req = req.json(b);
             }
 
             let resp = req.send().await.map_err(|e| {
-                let mut message = format!("Request failed: {}", e);
-                if !replayable && may_have_reached_server(&e) {
+                let reached = may_have_reached_server(&e);
+                // reqwest's message embeds the full URL; show the path with
+                // secret query values redacted instead.
+                let mut message = format!(
+                    "Request failed for {}: {}",
+                    redact_query(path),
+                    describe_transport_error(e)
+                );
+                if !replayable && reached {
                     message.push_str(WRITE_STATE_UNKNOWN);
                 }
                 CliError::ClientError { message, status: 0 }
@@ -232,6 +463,17 @@ impl ClickUpClient {
         })
     }
 
+    /// Send any method through the shared transport (auth, timeout, retry
+    /// policy, read-only, dry-run). Used by the raw `api` escape hatch.
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, CliError> {
+        self.request(method, path, body).await
+    }
+
     pub async fn get(&self, path: &str) -> Result<serde_json::Value, CliError> {
         self.request(reqwest::Method::GET, path, None).await
     }
@@ -290,17 +532,59 @@ impl ClickUpClient {
         path: &str,
         file_path: &std::path::Path,
     ) -> Result<serde_json::Value, CliError> {
+        self.upload_file_with_fields(path, file_path, &[]).await
+    }
+
+    /// Like `upload_file`, plus extra text parts (e.g. the v3 attachment
+    /// endpoint's optional `filename` override).
+    pub async fn upload_file_with_fields(
+        &self,
+        path: &str,
+        file_path: &std::path::Path,
+        fields: &[(&str, String)],
+    ) -> Result<serde_json::Value, CliError> {
         let url = format!("{}{}", self.base_url, path);
         let file_name = file_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_string();
+        // Refuse under --read-only before touching the file, so the user
+        // sees the read-only error rather than an unrelated IO error.
+        self.refuse_if_read_only(&reqwest::Method::POST, path)?;
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(CliError::IoError)?;
+        // Plans describe the file, never its bytes, plus any extra text
+        // parts (secret-named ones are redacted like body keys).
+        let plan_body = || {
+            let mut multipart = serde_json::json!({
+                "field": "attachment",
+                "file_name": file_name,
+                "size_bytes": file_bytes.len(),
+            });
+            if !fields.is_empty() {
+                let extra: serde_json::Map<String, serde_json::Value> = fields
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), serde_json::json!(value)))
+                    .collect();
+                multipart["fields"] = serde_json::Value::Object(extra);
+            }
+            serde_json::json!({ "multipart": multipart })
+        };
+        let synthetic = serde_json::json!({
+            "url": format!("{}{}", DRY_RUN_UPLOAD_URL_PREFIX, encode_path_segment(&file_name)),
+        });
+        if let Some(synthetic) =
+            self.gate_write(&reqwest::Method::POST, path, plan_body, synthetic)?
+        {
+            return Ok(synthetic);
+        }
         let part = reqwest::multipart::Part::bytes(file_bytes).file_name(file_name);
-        let form = reqwest::multipart::Form::new().part("attachment", part);
+        let mut form = reqwest::multipart::Form::new().part("attachment", part);
+        for (name, value) in fields {
+            form = form.text(name.to_string(), value.clone());
+        }
 
         let resp = self
             .http
@@ -310,8 +594,13 @@ impl ClickUpClient {
             .send()
             .await
             .map_err(|e| {
-                let mut message = format!("Upload failed: {}", e);
-                if may_have_reached_server(&e) {
+                let reached = may_have_reached_server(&e);
+                let mut message = format!(
+                    "Upload failed for {}: {}",
+                    redact_query(path),
+                    describe_transport_error(e)
+                );
+                if reached {
                     message.push_str(WRITE_STATE_UNKNOWN);
                 }
                 CliError::ClientError { message, status: 0 }
@@ -345,6 +634,23 @@ impl ClickUpClient {
             },
             _ => CliError::ClientError { message, status },
         })
+    }
+
+    /// A copy of this client that sends no `Authorization` header, for the
+    /// OAuth code exchange (`POST /v2/oauth/token`), which is authenticated
+    /// by the client id/secret in its body rather than by a token.
+    pub fn without_token(&self) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            token: String::new(),
+            rate_limit_remaining: Arc::new(AtomicU64::new(100)),
+            rate_limit_reset: Arc::new(AtomicU64::new(0)),
+            // Keep the safety modes: --read-only must still refuse and
+            // --dry-run must still plan this write.
+            read_only: self.read_only,
+            dry_run: self.dry_run.clone(),
+        }
     }
 
     /// Override the base URL. Used in tests to point at a mock server.

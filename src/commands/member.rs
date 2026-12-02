@@ -23,7 +23,7 @@ const MEMBER_FIELDS: &[&str] = &["id", "username", "email", "role"];
 
 pub async fn execute(command: MemberCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {

@@ -161,7 +161,7 @@ pub(crate) async fn tag_update_body(
 
 pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {

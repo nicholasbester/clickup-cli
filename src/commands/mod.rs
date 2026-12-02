@@ -1,5 +1,6 @@
 pub mod acl;
 pub mod agent_config;
+pub mod api;
 pub mod attachment;
 pub mod audit_log;
 pub mod auth;

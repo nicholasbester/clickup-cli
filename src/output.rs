@@ -1,4 +1,37 @@
 use comfy_table::{ContentArrangement, Table};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Every `--output` mode the CLI accepts.
+pub const OUTPUT_MODES: &[&str] = &["table", "json", "json-compact", "csv", "tsv"];
+
+/// Number of writes the CLI's `--dry-run` printed as plan entries instead of
+/// sending. While non-zero, command result rendering is suppressed: the
+/// response is synthetic, so a table of `-` cells would only mislead.
+static DRY_RUN_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+/// Called by the client each time `--dry-run` prints a planned write.
+pub fn record_dry_run_write() {
+    DRY_RUN_WRITES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many writes `--dry-run` has planned (and not sent) in this process.
+pub fn dry_run_writes() -> usize {
+    DRY_RUN_WRITES.load(Ordering::Relaxed)
+}
+
+/// Whether command result rendering is suppressed (a dry-run write was
+/// planned, so any response is synthetic).
+pub fn results_suppressed() -> bool {
+    dry_run_writes() > 0
+}
+
+/// Print a raw JSON value (pretty), unless results are suppressed.
+pub fn print_json(value: &serde_json::Value) {
+    if results_suppressed() {
+        return;
+    }
+    println!("{}", serde_json::to_string_pretty(value).unwrap());
+}
 
 #[derive(Clone)]
 pub struct OutputConfig {
@@ -26,6 +59,9 @@ impl OutputConfig {
         default_fields: &[&str],
         id_field: &str,
     ) {
+        if results_suppressed() {
+            return;
+        }
         if self.quiet {
             for item in items {
                 if let Some(id) = item.get(id_field).and_then(|v| v.as_str()) {
@@ -68,6 +104,26 @@ impl OutputConfig {
                     println!("{}", row.join(","));
                 }
             }
+            "tsv" => {
+                // Same columns and flattening as the table, one row per line,
+                // never truncated; tabs/newlines/backslashes are escaped so a
+                // row always splits cleanly on `\t`.
+                let names: Vec<&str> = fields
+                    .iter()
+                    .map(|&f| f.strip_suffix('?').unwrap_or(f))
+                    .collect();
+                if !self.no_header {
+                    let header: Vec<String> = names.iter().map(|f| tsv_field(f)).collect();
+                    println!("{}", header.join("\t"));
+                }
+                for item in items {
+                    let row: Vec<String> = names
+                        .iter()
+                        .map(|&f| tsv_field(&flatten_value(item.get(f))))
+                        .collect();
+                    println!("{}", row.join("\t"));
+                }
+            }
             _ => {
                 // table (default). Same `?`-stripping as csv, for the same reason.
                 let names: Vec<&str> = fields
@@ -94,6 +150,9 @@ impl OutputConfig {
     }
 
     pub fn print_message(&self, message: &str) {
+        if results_suppressed() {
+            return;
+        }
         if self.mode == "json" {
             println!("{}", serde_json::json!({ "message": message }));
         } else {
@@ -137,6 +196,22 @@ pub fn csv_field(value: &str) -> String {
     } else {
         value.to_string()
     }
+}
+
+/// Escape a TSV cell: backslash, tab, LF and CR become `\\`, `\t`, `\n`
+/// and `\r`, so values never break the row/column structure.
+pub fn tsv_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Flatten a list of items to only include the specified fields with flattened values.

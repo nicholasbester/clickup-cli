@@ -1,7 +1,7 @@
 ---
 layout: default
 title: MCP Server
-description: Built-in Model Context Protocol (MCP) server with 144 tools covering 100% of the ClickUp API. Connect Claude Desktop, Cursor, and any MCP-compatible client.
+description: Built-in Model Context Protocol (MCP) server with 156 tools covering 100% of the ClickUp API. Connect Claude Desktop, Cursor, and any MCP-compatible client.
 permalink: /mcp/
 ---
 
@@ -9,7 +9,7 @@ permalink: /mcp/
 
 The `clickup-cli` CLI (or `clkup` for short) includes a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server, allowing LLMs to interact with ClickUp through structured tool calls instead of shell commands.
 
-**144 tools** covering 100% of the ClickUp API — every endpoint available via CLI is also available as an MCP tool.
+**156 tools** covering 100% of the ClickUp API — every endpoint available via CLI is also available as an MCP tool.
 
 ### Comments / @mentions
 
@@ -118,12 +118,13 @@ This creates both `.clickup.toml` (auth config) and `.mcp.json` (MCP server conf
 
 ### Limiting MCP tools
 
-By default `clickup-cli mcp serve` exposes all 144 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. The server also logs the active filter to stderr on startup (e.g. `MCP: profile=read, exposing 52/144 tools`), so you can verify the configuration at a glance. Flags and matching env vars:
+By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. The server also logs the active filter to stderr on startup (e.g. `MCP: profile=read, read-only, exposing 55/156 tools`), so you can verify the configuration at a glance. Flags and matching env vars:
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read` |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses every write at the HTTP client layer. `CLICKUP_READ_ONLY=1` (the CLI-wide switch) implies it, so combining that env var with `--profile all`/`safe` is a startup error |
+| `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` (or `CLICKUP_DRY_RUN=1`) | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
 | `--tools t1,t2` | `CLICKUP_MCP_TOOLS` | Include only these tools by exact name |
@@ -155,7 +156,15 @@ Task-focused agent (task + comment + time groups only):
 }
 ```
 
-Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter.
+Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Under `--read-only` the HTTP client additionally refuses any non-GET request (only the typed audit-log query POST is allowed; a raw `clickup_api`/`api` POST is refused even to the audit-log endpoint), so a write can never be sent even if a tool were misclassified.
+
+### Dry-run
+
+`clickup-cli mcp serve --dry-run` (or `CLICKUP_MCP_DRY_RUN=1`) keeps every tool listed, but any write a tool would send is recorded instead. The tool result is then the plan: `{"dry_run": true, "note": "No writes were sent; reads still ran.", "requests": [{"method", "url", "body"}, ...]}` (plus `error_after_plan` if a later step failed). Reads still run, so read tools return their normal results and lookups inside write tools resolve. Headers, and so the token, are never part of a plan.
+
+### Raw requests: `clickup_api`
+
+`clickup_api` takes `method` (GET/POST/PUT/PATCH/DELETE), `path` (relative, starting with `/v2/` or `/api/v3/`), an optional `query` object and an optional JSON `body`, and returns the raw JSON response. It is in group `api` and classed **destructive**, because it can send any method (a `DELETE`, or a `POST /v2/task/{id}/merge` that `clickup_task_merge` would be hidden for): the `read` and `safe` profiles (and `--read-only`) hide it entirely and reject calls to it. `--exclude-tools`/`--exclude-groups` lists do not constrain what it can reach unless they name `clickup_api` or the `api` group as well. Under `--dry-run` its non-GET requests are returned as a plan and not sent.
 
 ## vs. ClickUp's official MCP server
 
@@ -166,7 +175,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 | Auth | Personal API token | OAuth only |
 | Hosting | Local (stdio) | ClickUp-hosted (HTTPS) |
 | Data residency | Stays on your machine | Routed through ClickUp |
-| Tool count | 144 (100% API coverage) | Curated subset |
+| Tool count | 156 (100% API coverage) | Curated subset |
 | Output | Token-optimized (~98% smaller than raw JSON) | Not specified |
 | Filtering | `--profile read/safe/all` + group/tool allowlist/denylist | — |
 | Offline / air-gapped | ✅ | ❌ |
@@ -176,28 +185,28 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 
 **Pick ClickUp's official** when you want OAuth (multi-user), zero install, or a curated tool set that ClickUp maintains.
 
-## Available Tools (144)
+## Available Tools (156)
 
 | Category | Tools | Count |
 |----------|-------|-------|
-| **Auth** | whoami, auth_check | 2 |
+| **Auth** | whoami, auth_check, auth_oauth_token | 3 |
 | **Workspaces** | workspace_list, workspace_seats, workspace_plan | 3 |
 | **Spaces** | space_list, space_get, space_create, space_update, space_delete | 5 |
-| **Folders** | folder_list, folder_get, folder_create, folder_update, folder_delete | 5 |
+| **Folders** | folder_list, folder_get, folder_create, folder_update, folder_delete, folder_move | 6 |
 | **Lists** | list_list, list_get, list_create, list_update, list_delete, list_add_task, list_remove_task | 7 |
-| **Tasks** | task_list, task_get, task_create, task_update, task_delete, task_search, task_time_in_status, task_move, task_set_estimate, task_replace_estimates, task_add_dep, task_remove_dep, task_link, task_unlink, task_add_tag, task_remove_tag | 16 |
+| **Tasks** | task_list, task_get, task_create, task_update, task_delete, task_search, task_time_in_status, task_move, task_set_estimate, task_replace_estimates, task_add_dep, task_remove_dep, task_link, task_unlink, task_add_tag, task_remove_tag, task_merge, task_time_list, task_time_add, task_time_update, task_time_delete | 21 |
 | **Checklists** | checklist_create, checklist_update, checklist_delete, checklist_add_item, checklist_update_item, checklist_delete_item | 6 |
-| **Comments** | comment_list, comment_create, comment_update, comment_delete, comment_replies, comment_reply | 6 |
+| **Comments** | comment_list, comment_create, comment_update, comment_delete, comment_replies, comment_reply, comment_subtypes | 7 |
 | **Tags** | tag_list, tag_create, tag_update, tag_delete | 4 |
 | **Custom Fields** | field_list, field_set, field_unset | 3 |
 | **Task Types** | task_type_list | 1 |
-| **Attachments** | attachment_list, attachment_upload | 2 |
+| **Attachments** | attachment_list, attachment_upload, attachment_entity_list, attachment_entity_upload | 4 |
 | **Time Tracking** | time_list, time_get, time_create, time_update, time_delete, time_start, time_stop, time_current, time_tags, time_add_tags, time_remove_tags, time_rename_tag, time_history | 13 |
 | **Goals** | goal_list, goal_get, goal_create, goal_update, goal_delete, goal_add_kr, goal_update_kr, goal_delete_kr | 8 |
 | **Views** | view_list, view_get, view_create, view_update, view_delete, view_tasks | 6 |
 | **Members** | member_list | 1 |
 | **Users** | user_get, user_invite, user_update, user_remove | 4 |
-| **Chat (v3)** | chat_channel_list, chat_channel_create, chat_channel_get, chat_channel_update, chat_channel_delete, chat_channel_followers, chat_channel_members, chat_dm, chat_message_list, chat_message_send, chat_message_update, chat_message_delete, chat_reaction_list, chat_reaction_add, chat_reaction_remove, chat_reply_list, chat_reply_send, chat_tagged_users | 18 |
+| **Chat (v3)** | chat_channel_list, chat_channel_create, chat_channel_create_location, chat_channel_get, chat_channel_update, chat_channel_delete, chat_channel_followers, chat_channel_members, chat_dm, chat_message_list, chat_message_send, chat_message_update, chat_message_delete, chat_reaction_list, chat_reaction_add, chat_reaction_remove, chat_reply_list, chat_reply_send, chat_tagged_users | 19 |
 | **Docs (v3)** | doc_list, doc_get, doc_create, doc_pages, doc_get_page, doc_add_page, doc_edit_page, doc_embed_image | 8 |
 | **Webhooks** | webhook_list, webhook_create, webhook_update, webhook_delete | 4 |
 | **Templates** | template_list, template_apply_task, template_apply_list, template_apply_folder | 4 |
@@ -207,6 +216,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 | **Shared** | shared_list | 1 |
 | **Audit Logs** | audit_log_query | 1 |
 | **ACLs** | acl_update | 1 |
+| **Raw API** | api | 1 |
 
 All tool names are prefixed with `clickup_` (e.g., `clickup_task_list`).
 
@@ -226,17 +236,25 @@ Argument notes:
 - `task_link` / `task_unlink`: `links_to` is parsed like `task_id` (`CU-` stripped, custom IDs supported); a custom/regular mix is rejected.
 - `goal_create` requires `due_date`; `goal_update_kr` requires `steps_current`; key-result step values must be whole numbers.
 - `space_create`: always sends the full `features` object and `multiple_assignees` (default `false`).
+- `auth_oauth_token`: exchanges an OAuth code for an access token (`POST /v2/oauth/token`); the request carries no API token.
+- `folder_move`: pass one of `parent_folder_id` / `space_id` (or only `position`); `custom_type_map` values are integers.
+- `task_merge`: `task_id` is the target, `source_task_ids` the tasks merged into it; custom task IDs are rejected (no endpoint support).
+- `task_time_list` / `task_time_add` / `task_time_update` / `task_time_delete`: the legacy `/v2/task/{id}/time` endpoints; `task_id` accepts custom IDs; `time` defaults to `end - start`.
+- `template_list`: `type` is `task` (default, paginated), `list` or `folder` (one unpaginated response; `page` is rejected).
+- `chat_channel_create_location`: `location_type` is `space`, `folder` or `list`; returns the existing channel if the location already has one.
+- `attachment_entity_list` / `attachment_entity_upload`: pass one of `task_id` / `custom_field_id`. Tasks use entity type `tasks` (the spec's `attachments` value 404s on the live API); custom task IDs are rejected.
+- `comment_subtypes`: `comment_type` is `post` (default), `ai`, `syncup` or `ai_via_brain`.
 
 ## Pagination
 
-Tools backed by paginated ClickUp endpoints expose pagination controls. Fifteen tools currently support pagination, across four styles:
+Tools backed by paginated ClickUp endpoints expose pagination controls. Sixteen tools currently support pagination, across four styles:
 
 | Tool | Style | Pagination args |
 |---|---|---|
 | `clickup_task_list` | page-based (v2) | `page`, `limit`, `all` |
 | `clickup_task_search` | page-based (v2) | `page`, `limit`, `all` |
 | `clickup_view_tasks` | page-based (v2) | `page`, `limit`, `all` |
-| `clickup_template_list` | page-based (v2) | `page`, `limit`, `all` |
+| `clickup_template_list` | page-based (v2; task templates only) | `page`, `limit`, `all` |
 | `clickup_doc_list` | cursor-based (v3) | `cursor`, `limit`, `all` |
 | `clickup_chat_channel_list` | cursor-based (v3) | `cursor`, `limit`, `all` |
 | `clickup_chat_channel_followers` | cursor-based (v3) | `cursor`, `limit`, `all` |
@@ -245,6 +263,7 @@ Tools backed by paginated ClickUp endpoints expose pagination controls. Fifteen 
 | `clickup_chat_reaction_list` | cursor-based (v3) | `cursor`, `limit`, `all` |
 | `clickup_chat_reply_list` | cursor-based (v3) | `cursor`, `limit`, `all` |
 | `clickup_chat_tagged_users` | cursor-based (v3) | `cursor`, `limit`, `all` |
+| `clickup_attachment_entity_list` | cursor-based (v3) | `cursor`, `limit`, `all` |
 | `clickup_comment_list` | start-id-based (v2) | `start`, `start_id`, `limit`, `all` |
 | `clickup_comment_replies` | start-id-based (v2) | `start`, `start_id`, `limit`, `all` |
 | `clickup_audit_log_query` | body-based (v3) | `page_rows`, `page_timestamp`, `page_direction`, `limit`, `all` |
@@ -300,11 +319,11 @@ LLM ↔ JSON-RPC (stdio) ↔ clickup-cli mcp serve ↔ ClickUp API
 
 | | CLI Mode (recommended) | MCP Mode |
 |---|---|---|
-| **Setup cost** | ~1,000 tokens (once) | 144 tool schemas loaded into context |
+| **Setup cost** | ~1,000 tokens (once) | 156 tool schemas loaded into context |
 | **Setup** | `clickup-cli agent-config inject` | Add to MCP server config |
 | **Output** | Token-efficient tables (default) | Token-efficient compact JSON |
 | **Integration** | Shell commands via agent | Native tool calls |
-| **Coverage** | All ~130 endpoints | All ~130 endpoints (144 tools) |
+| **Coverage** | All ~130 endpoints | All ~130 endpoints (156 tools) |
 | **Best for** | Claude Code, shell-based agents | Claude Desktop, Cursor, VS Code |
 
 **The CLI approach is preferred for token efficiency** — it costs ~1,000 tokens once for the full command reference, while MCP tool schemas consume significantly more context per session. Both have 100% API coverage with token-efficient output.

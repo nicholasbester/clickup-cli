@@ -6,7 +6,7 @@
 
 <p align="center">
   A CLI for the <a href="https://clickup.com/api/">ClickUp API</a>, optimized for AI agents and human users.<br/>
-  Covers all ~130 endpoints across 28 resource groups and 4 utility commands.
+  Covers all ~130 endpoints across 28 resource groups and 5 utility commands.
 </p>
 
 <p align="center">
@@ -238,27 +238,27 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | Group | Commands |
 |-------|----------|
 | `setup` | Configure token and workspace |
-| `auth` | whoami, check |
+| `auth` | whoami, check, oauth-token |
 | `workspace` | list, seats, plan |
 | `space` | list, get, create, update, delete |
-| `folder` | list, get, create, update, delete |
+| `folder` | list, get, create, update, delete, move |
 | `list` | list, get, create, update, delete, add-task, remove-task |
-| `task` | list, search, get, create, update, delete, time-in-status, add-tag, remove-tag, add-dep, remove-dep, link, unlink, move, set-estimate, replace-estimates |
+| `task` | list, search, get, create, update, delete, time-in-status, add-tag, remove-tag, add-dep, remove-dep, link, unlink, move, set-estimate, replace-estimates, merge, time-list, time-add, time-update, time-delete |
 | `checklist` | create, update, delete, add-item, update-item, delete-item |
-| `comment` | list, create, update, delete, replies, reply |
+| `comment` | list, create, update, delete, replies, reply, subtypes |
 | `tag` | list, create, update, delete |
 | `field` | list, set, unset |
 | `task-type` | list |
-| `attachment` | list, upload |
+| `attachment` | list, upload, entity-list, entity-upload |
 | `time` | list, get, current, create, update, delete, start, stop, tags, add-tags, remove-tags, rename-tag, history |
 | `goal` | list, get, create, update, delete, add-kr, update-kr, delete-kr |
 | `view` | list, get, create, update, delete, tasks |
 | `member` | list |
 | `user` | invite, get, update, remove |
-| `chat` | channel-list, channel-create, channel-get, channel-update, channel-delete, dm, message-list, message-send, message-update, message-delete, reaction-list, reaction-add, reaction-remove, reply-list, reply-send, and more |
+| `chat` | channel-list, channel-create, channel-create-location, channel-get, channel-update, channel-delete, dm, message-list, message-send, message-update, message-delete, reaction-list, reaction-add, reaction-remove, reply-list, reply-send, and more |
 | `doc` | list, create, get, pages, add-page, page, edit-page |
 | `webhook` | list, create, update, delete |
-| `template` | list, apply-task, apply-list, apply-folder |
+| `template` | list (task, list or folder templates), apply-task, apply-list, apply-folder |
 | `guest` | invite, get, update, remove, share-task, unshare-task, share-list, unshare-list, share-folder, unshare-folder |
 | `group` | list, create, update, delete |
 | `role` | list |
@@ -312,16 +312,17 @@ Or add `.mcp.json` to your project root manually:
 }
 ```
 
-This exposes 144 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
+This exposes 156 tools covering 100% of the ClickUp API as native tool calls with token-efficient compact responses. See the [MCP documentation](https://clickup-cli.com/mcp) for full setup.
 
 ### Limiting MCP tools
 
-By default `clickup-cli mcp serve` exposes all 144 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
+By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. Flags and matching env vars:
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
 | `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
-| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` | Alias for `--profile read` |
+| `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses writes at the HTTP client layer. Because `CLICKUP_READ_ONLY=1` implies it, combining that env var with `--profile all`/`safe` is a startup error |
+| `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
 | `--exclude-groups x,y` | `CLICKUP_MCP_EXCLUDE_GROUPS` | Drop these groups |
 | `--tools t1,t2` | `CLICKUP_MCP_TOOLS` | Include only these tools by exact name |
@@ -354,6 +355,8 @@ Task-focused agent (task + comment + time groups only):
 ```
 
 Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter.
+
+The raw-request tool `clickup_api` can send any method (a `DELETE`, or a `POST .../merge`), so it is classed destructive: the `read` and `safe` profiles hide it entirely. A narrower `--exclude-tools`/`--exclude-groups` list does not constrain what it can reach; exclude `clickup_api` (or the `api` group) too.
 
 ## Configuration
 
@@ -423,7 +426,18 @@ clickup-cli completions powershell > clickup-cli.ps1
 | `--output json` | Full API response |
 | `--output json-compact` | Default fields as JSON |
 | `--output csv` | CSV format |
+| `--output tsv` | Tab-separated table columns, untruncated, with `\t` `\n` `\r` `\\` escaped |
 | `-q` / `--quiet` | IDs only, one per line |
+
+Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clickup.toml` / the global config (`--output` wins over the env var, which wins over config).
+
+## Safety Flags for Agents
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes (`setup`, `agent-config inject`) |
+| `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads and the typed `audit-log query` still run (a raw `api POST` is refused even to the audit-log endpoint) |
+| `api METHOD PATH [--body JSON] [--query K=V]` | Raw request through the same auth/retry/safety layer |
 
 ## Exit Codes
 
@@ -454,7 +468,7 @@ Other community tools in the ClickUp ecosystem — picking the right one depends
 
 **Where this project fits**
 
-Rust binary, zero runtime dependency, ~130 REST endpoints + 144 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
+Rust binary, zero runtime dependency, ~130 REST endpoints + 156 MCP tools (100% API coverage), statically linked musl build for Alpine / distroless containers, and token-efficient output tuned for LLM agents. Use this when you want one binary that covers both the CLI and MCP roles without a Node/Python toolchain.
 
 ## Star History
 

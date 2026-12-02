@@ -34,7 +34,7 @@ async fn async_main() {
     // maps bad input to 1 (issue #109). Map usage errors to 1 ourselves;
     // --help/--version (use_stderr() == false) keep printing to stdout with
     // exit 0, rendered by clap exactly as parse() would.
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
             let code = if e.use_stderr() { 1 } else { 0 };
@@ -42,6 +42,13 @@ async fn async_main() {
             std::process::exit(code);
         }
     };
+    if let Err(e) = cli.resolve_globals() {
+        // The output mode itself may be what failed to resolve; only an
+        // explicit, valid `--output json` asks for a JSON error.
+        let mode = cli.output_flag.as_deref().unwrap_or("table");
+        e.print(mode);
+        std::process::exit(e.exit_code());
+    }
     // Box the dispatch future (as large as the biggest command future) so it
     // lives on the heap rather than the block_on caller's stack.
     let exit_code = Box::pin(run(cli)).await;
@@ -86,11 +93,19 @@ async fn run(mut cli: Cli) -> i32 {
         Commands::Shared { command } => commands::shared::execute(command, &cli).await,
         Commands::AuditLog { command } => commands::audit_log::execute(command, &cli).await,
         Commands::Acl { command } => commands::acl::execute(command, &cli).await,
+        Commands::Api(args) => commands::api::execute(args, &cli).await,
         Commands::AgentConfig { command } => commands::agent_config::execute(command, &cli).await,
         Commands::Mcp { command } => commands::mcp_cmd::execute(command, &cli).await,
         Commands::Status => commands::status::execute(&cli).await,
         Commands::Completions { shell } => commands::completions::execute(shell),
     };
+    let planned = clickup_cli::output::dry_run_writes();
+    if planned > 0 {
+        eprintln!(
+            "Dry run: {} write request(s) printed above were not sent (reads still ran).",
+            planned
+        );
+    }
     match result {
         Ok(()) => 0,
         Err(e) => {

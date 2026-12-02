@@ -31,6 +31,31 @@ pub enum ChatCommands {
         #[arg(long, value_parser = normalize_channel_visibility)]
         visibility: Option<String>,
     },
+    /// Create (or return the existing) channel on a space, folder or list
+    #[command(name = "channel-create-location")]
+    ChannelCreateLocation {
+        /// Space ID to attach the channel to
+        #[arg(long, group = "location")]
+        space: Option<String>,
+        /// Folder ID to attach the channel to
+        #[arg(long, group = "location")]
+        folder: Option<String>,
+        /// List ID to attach the channel to
+        #[arg(long, group = "location")]
+        list: Option<String>,
+        /// Channel topic
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        topic: Option<String>,
+        /// Channel description
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        description: Option<String>,
+        /// Visibility: PUBLIC or PRIVATE (case-insensitive)
+        #[arg(long, value_parser = normalize_channel_visibility)]
+        visibility: Option<String>,
+        /// User ID to add (repeatable, up to 100)
+        #[arg(long = "user")]
+        users: Vec<String>,
+    },
     /// Get a channel by ID
     #[command(name = "channel-get")]
     ChannelGet {
@@ -175,12 +200,62 @@ pub(crate) fn normalize_channel_visibility(value: &str) -> Result<String, String
     }
 }
 
+/// Body for POST /v3/workspaces/{ws}/chat/channels/location. `location`
+/// ({id, type}) is the only required field; `user_ids` must be unique and at
+/// most 100 per spec. Shared with the MCP tool.
+pub(crate) fn location_channel_body(
+    location_type: &str,
+    location_id: &str,
+    topic: Option<String>,
+    description: Option<String>,
+    visibility: Option<String>,
+    users: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(location_type, "space" | "folder" | "list") {
+        return Err(format!(
+            "location type must be space, folder or list (got '{}')",
+            location_type
+        ));
+    }
+    if location_id.trim().is_empty() {
+        return Err("location id must not be empty".into());
+    }
+    let mut body = serde_json::json!({
+        "location": {"id": location_id, "type": location_type},
+    });
+    if let Some(t) = topic {
+        body["topic"] = serde_json::Value::String(t);
+    }
+    if let Some(d) = description {
+        body["description"] = serde_json::Value::String(d);
+    }
+    if let Some(v) = visibility {
+        body["visibility"] = serde_json::Value::String(normalize_channel_visibility(&v)?);
+    }
+    if !users.is_empty() {
+        let mut unique: Vec<String> = Vec::with_capacity(users.len());
+        for u in users {
+            if !unique.contains(&u) {
+                unique.push(u);
+            }
+        }
+        if unique.len() > 100 {
+            return Err(format!(
+                "at most 100 user IDs are allowed (got {})",
+                unique.len()
+            ));
+        }
+        body["user_ids"] = serde_json::json!(unique);
+    }
+    Ok(body)
+}
+
 const CHANNEL_FIELDS: &[&str] = &["id", "name", "visibility", "type"];
 const MESSAGE_FIELDS: &[&str] = &["id", "content", "type", "date"];
 
 pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let ws_id = resolve_workspace(cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
     let base = format!("/v3/workspaces/{}/chat", ws_id);
@@ -227,6 +302,35 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
                 body["visibility"] = serde_json::Value::String(v);
             }
             let resp = client.post(&format!("{}/channels", base), &body).await?;
+            let resp = crate::output::unwrap_key(resp, "data");
+            output.print_single(&resp, CHANNEL_FIELDS, "id");
+            Ok(())
+        }
+        ChatCommands::ChannelCreateLocation {
+            space,
+            folder,
+            list,
+            topic,
+            description,
+            visibility,
+            users,
+        } => {
+            let (kind, id) = match (space, folder, list) {
+                (Some(id), _, _) => ("space", id),
+                (_, Some(id), _) => ("folder", id),
+                (_, _, Some(id)) => ("list", id),
+                _ => {
+                    return Err(CliError::ClientError {
+                        message: "Specify --space, --folder or --list".into(),
+                        status: 0,
+                    })
+                }
+            };
+            let body = location_channel_body(kind, &id, topic, description, visibility, users)
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            let resp = client
+                .post(&format!("{}/channels/location", base), &body)
+                .await?;
             let resp = crate::output::unwrap_key(resp, "data");
             output.print_single(&resp, CHANNEL_FIELDS, "id");
             Ok(())
@@ -361,7 +465,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .post(&format!("{}/messages/{}/reactions", base, msg_id), &body)
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            crate::output::print_json(&resp);
             Ok(())
         }
         ChatCommands::ReactionRemove { msg_id, emoji } => {

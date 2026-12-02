@@ -88,6 +88,13 @@ const OVERRIDES: &[(&str, Class, &str)] = &[
     ("clickup_chat_tagged_users", Class::Read, "chat"),
     ("clickup_view_tasks", Class::Read, "view"),
     ("clickup_guest_share_list", Class::Write, "guest"),
+    // A raw request can be any method (DELETE, POST /merge, ...), so it is
+    // classed destructive: both the `read` and `safe` profiles hide it.
+    ("clickup_api", Class::Destructive, "api"),
+    ("clickup_auth_oauth_token", Class::Write, "auth"),
+    // Merging removes the source tasks, so it is excluded from the safe profile.
+    ("clickup_task_merge", Class::Destructive, "task"),
+    ("clickup_comment_subtypes", Class::Read, "comment"),
 ];
 
 pub fn classify(tool_name: &str) -> Option<ToolMeta> {
@@ -175,6 +182,7 @@ pub const ALL_GROUPS: &[&str] = &[
     "shared",
     "audit-log",
     "acl",
+    "api",
 ];
 
 #[cfg(test)]

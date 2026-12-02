@@ -10,10 +10,12 @@ pub enum McpCommands {
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
 
-        /// Shortcut for `--profile read`.
-        #[arg(long)]
-        read_only: bool,
-
+        // `--read-only` and `--dry-run` are the global flags (also
+        // CLICKUP_READ_ONLY / CLICKUP_DRY_RUN, plus the MCP-specific
+        // CLICKUP_MCP_READ_ONLY / CLICKUP_MCP_DRY_RUN). `--read-only` is a
+        // shortcut for `--profile read` and also refuses writes at the
+        // client layer; `--dry-run` makes write tools return the request
+        // plan instead of sending it.
         /// Include only tools in these resource groups (comma-separated).
         #[arg(long, value_name = "LIST", value_delimiter = ',')]
         groups: Option<Vec<String>>,
@@ -43,10 +45,7 @@ fn env_list(var: &str) -> Option<Vec<String>> {
 }
 
 fn env_bool(var: &str) -> bool {
-    matches!(
-        std::env::var(var).ok().as_deref(),
-        Some("1" | "true" | "yes" | "on")
-    )
+    crate::env_flag(var)
 }
 
 fn env_string(var: &str) -> Option<String> {
@@ -57,15 +56,16 @@ pub async fn execute(command: McpCommands, cli: &crate::Cli) -> Result<(), CliEr
     match command {
         McpCommands::Serve {
             profile,
-            read_only,
             groups,
             exclude_groups,
             tools,
             exclude_tools,
         } => {
+            let read_only = cli.read_only || env_bool("CLICKUP_MCP_READ_ONLY");
+            let dry_run = cli.dry_run || env_bool("CLICKUP_MCP_DRY_RUN");
             let raw = RawFilter {
                 profile: profile.or_else(|| env_string("CLICKUP_MCP_PROFILE")),
-                read_only: read_only || env_bool("CLICKUP_MCP_READ_ONLY"),
+                read_only,
                 groups: groups.or_else(|| env_list("CLICKUP_MCP_GROUPS")),
                 exclude_groups: exclude_groups.or_else(|| env_list("CLICKUP_MCP_EXCLUDE_GROUPS")),
                 tools: tools.or_else(|| env_list("CLICKUP_MCP_TOOLS")),
@@ -73,7 +73,12 @@ pub async fn execute(command: McpCommands, cli: &crate::Cli) -> Result<(), CliEr
             };
             let filter = Filter::resolve(raw).map_err(|e| CliError::ConfigError(e.to_string()))?;
             let token = crate::commands::auth::resolve_token(cli)?;
-            crate::mcp::serve_with_credentials(filter, token, cli.timeout)
+            let options = crate::mcp::ServeOptions {
+                timeout: cli.timeout,
+                read_only,
+                dry_run,
+            };
+            crate::mcp::serve_with_options(filter, token, options)
                 .await
                 .map_err(|e| CliError::ConfigError(e.to_string()))
         }

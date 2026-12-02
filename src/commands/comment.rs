@@ -122,6 +122,30 @@ pub enum CommentCommands {
         #[arg(long, value_enum)]
         link_preview: Option<LinkPreview>,
     },
+    /// List the workspace's subtype IDs for a comment type (e.g. the post
+    /// subtypes Announcement/Discussion/Idea/Update used by chat posts)
+    Subtypes {
+        /// Comment type
+        #[arg(long = "type", default_value = "post", value_parser = COMMENT_SUBTYPE_TYPES)]
+        comment_type: String,
+    },
+}
+
+/// `comment_type` path enum of GET .../comments/types/{comment_type}/subtypes.
+pub(crate) const COMMENT_SUBTYPE_TYPES: [&str; 4] = ["post", "ai", "syncup", "ai_via_brain"];
+
+/// The spec leaves the subtypes response schema open, so accept a bare
+/// array or an array under `data`/`subtypes`, else the whole object.
+pub(crate) fn subtype_items(resp: serde_json::Value) -> Vec<serde_json::Value> {
+    if let serde_json::Value::Array(items) = resp {
+        return items;
+    }
+    for key in ["data", "subtypes"] {
+        if let Some(items) = resp.get(key).and_then(|v| v.as_array()) {
+            return items.clone();
+        }
+    }
+    vec![resp]
 }
 
 const COMMENT_FIELDS: &[&str] = &["id", "user", "date", "comment_text"];
@@ -155,7 +179,7 @@ pub(crate) async fn comment_body_enriched(
 
 pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
-    let client = ClickUpClient::new(&token, cli.timeout)?;
+    let client = ClickUpClient::from_cli(&token, cli)?;
     let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
 
     match command {
@@ -290,6 +314,18 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             }
             let resp = client.put(&format!("/v2/comment/{}", id), &body).await?;
             output.print_single(&resp, COMMENT_FIELDS, "id");
+            Ok(())
+        }
+        CommentCommands::Subtypes { comment_type } => {
+            let ws = crate::commands::workspace::resolve_workspace(cli)?;
+            let resp = client
+                .get(&format!(
+                    "/v3/workspaces/{}/comments/types/{}/subtypes",
+                    ws,
+                    crate::client::encode_path_segment(&comment_type)
+                ))
+                .await?;
+            output.print_items(&subtype_items(resp), &["id", "name"], "id");
             Ok(())
         }
         CommentCommands::Delete { id } => {
