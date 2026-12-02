@@ -1,4 +1,4 @@
-use crate::client::{encode_query_value, ClickUpClient};
+use crate::client::{encode_path_segment, encode_query_value, ClickUpClient};
 use crate::config::Config;
 use crate::git;
 use crate::output::{compact_items, flatten_value};
@@ -34,6 +34,22 @@ fn tool_result(text: String) -> Value {
 
 fn tool_error(msg: String) -> Value {
     json!({"content":[{"type":"text","text":msg}],"isError":true})
+}
+
+/// Read an optional integer argument. Whole-number JSON values (`5` or
+/// `5.0`) are accepted; fractional numbers and non-numbers are rejected so a
+/// float is never sent where ClickUp's spec wants an integer.
+fn integer_arg(args: &Value, key: &str) -> Result<Option<i64>, String> {
+    let Some(v) = args.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    if let Some(n) = v.as_i64() {
+        return Ok(Some(n));
+    }
+    match v.as_f64() {
+        Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => Ok(Some(f as i64)),
+        _ => Err(format!("{} must be an integer (got {})", key, v)),
+    }
 }
 
 fn push_query_param(params: &mut Vec<String>, name: &str, value: impl ToString) {
@@ -247,6 +263,11 @@ pub fn tool_list() -> Value {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "User IDs (as strings) to filter assignees. Obtain from clickup_member_list or clickup_user_get. Omit to return tasks regardless of assignee."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Tag names to filter by (tasks with any of these tags). Obtain from clickup_tag_list (field: name). Omit to return tasks regardless of tags."
                     },
                     "include_closed": {"type": "boolean", "description": "true = include tasks whose status is in the 'closed' group; false or omitted = exclude closed tasks from the response."},
                     "page": {"type": "integer", "minimum": 0, "description": "Zero-based ClickUp page index. Omit for page 0. When all=true, this is the starting page."},
@@ -551,11 +572,12 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "name": {"type": "string", "description": "Goal title (e.g. 'Q1 revenue target'). Required and non-empty."},
                     "due_date": {"type": "integer", "description": "Target completion date as a Unix timestamp in milliseconds (e.g. 1735689600000 for 2025-01-01)."},
-                    "description": {"type": "string", "description": "Goal description / rationale. Markdown supported. Omit for no description."},
+                    "description": {"type": "string", "description": "Goal description / rationale. Markdown supported. Omit for no description (sent as an empty string)."},
+                    "color": {"type": "string", "description": "Goal colour as a hex string (e.g. #32a852). Omit for the default #32a852."},
                     "owner_ids": {
                         "type": "array",
                         "items": {"type": "integer"},
-                        "description": "User IDs to assign as goal owners (they receive notifications about progress). Obtain from clickup_member_list."
+                        "description": "User IDs to assign as goal owners (they receive notifications about progress). Obtain from clickup_member_list. Omit for no owners."
                     }
                 },
                 "required": ["name"]
@@ -570,7 +592,10 @@ pub fn tool_list() -> Value {
                     "goal_id": {"type": "string", "description": "ID of the goal to update. Obtain from clickup_goal_list (field: id)."},
                     "name": {"type": "string", "description": "New goal title. Omit to keep current name."},
                     "due_date": {"type": "integer", "description": "New due date as a Unix timestamp in milliseconds (e.g. 1735689600000 for 2025-01-01)."},
-                    "description": {"type": "string", "description": "New goal description. Markdown supported."}
+                    "description": {"type": "string", "description": "New goal description. Markdown supported."},
+                    "color": {"type": "string", "description": "New goal colour as a hex string (e.g. #32a852). Omit to keep current colour."},
+                    "add_owners": {"type": "array", "items": {"type": "integer"}, "description": "User IDs to add as goal owners. Obtain from clickup_member_list."},
+                    "rem_owners": {"type": "array", "items": {"type": "integer"}, "description": "User IDs to remove from the goal's owners."}
                 },
                 "required": ["goal_id"]
             }
@@ -727,13 +752,14 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_space_create",
-            "description": "Create a new top-level space in a ClickUp workspace. The new space uses the workspace's default feature set and statuses — customise later via the web UI or by creating folders/lists under it. Returns the created space object including its new id.",
+            "description": "Create a new top-level space in a ClickUp workspace. The new space enables the standard ClickUp features (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and uses the workspace's default statuses — customise later via the web UI or by creating folders/lists under it. Returns the created space object including its new id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "name": {"type": "string", "description": "Display name for the space (shown in the sidebar)."},
-                    "private": {"type": "boolean", "description": "true = private space (only explicit members see it); false or omitted = visible to the whole workspace."}
+                    "private": {"type": "boolean", "description": "true = private space (only explicit members see it); false or omitted = visible to the whole workspace."},
+                    "multiple_assignees": {"type": "boolean", "description": "true = tasks in this space may have more than one assignee. Default false."}
                 },
                 "required": ["name"]
             }
@@ -746,6 +772,7 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "space_id": {"type": "string", "description": "ID of the space to update. Obtain from clickup_space_list (field: id)."},
                     "name": {"type": "string", "description": "New space name. Omit to keep current name."},
+                    "color": {"type": "string", "description": "New space colour as a hex string (e.g. #7B68EE). Omit to keep current colour."},
                     "private": {"type": "boolean", "description": "true = space is private (visible only to explicit members); false = space is visible to the whole workspace."},
                     "archived": {"type": "boolean", "description": "true = archive (hide but preserve); false = restore from archive."}
                 },
@@ -984,8 +1011,8 @@ pub fn tool_list() -> Value {
                     "goal_id": {"type": "string", "description": "ID of the parent goal. Obtain from clickup_goal_list (field: id)."},
                     "name": {"type": "string", "description": "Display name of the key result (e.g. 'MRR reaches $50k')."},
                     "type": {"type": "string", "description": "Key result type: 'number' (numeric target), 'currency' (monetary target), 'boolean' (done/not-done), 'percentage' (0–100), or 'automatic' (derived from linked tasks/lists)."},
-                    "steps_start": {"type": "number", "description": "Starting value of the metric (e.g. 0 for a from-zero KR, current baseline otherwise). Ignored for 'boolean'."},
-                    "steps_end": {"type": "number", "description": "Target value the KR aims to reach. For 'percentage' KRs use 100; for 'boolean' use 1."},
+                    "steps_start": {"type": "integer", "description": "Starting value of the metric (e.g. 0 for a from-zero KR, current baseline otherwise). Ignored for 'boolean'."},
+                    "steps_end": {"type": "integer", "description": "Target value the KR aims to reach. For 'percentage' KRs use 100; for 'boolean' use 1."},
                     "unit": {"type": "string", "description": "Unit label shown next to numeric values (e.g. 'USD', 'users', 'signups'). Ignored for 'boolean' and 'automatic'."},
                     "owner_ids": {"type": "array", "items": {"type": "integer"}, "description": "User IDs responsible for this KR. Obtain from clickup_member_list."},
                     "task_ids": {"type": "array", "items": {"type": "string"}, "description": "Task IDs whose completion drives progress (only for type='automatic'). Obtain from clickup_task_list."},
@@ -1001,7 +1028,8 @@ pub fn tool_list() -> Value {
                 "type": "object",
                 "properties": {
                     "kr_id": {"type": "string", "description": "Key result ID. Obtain from clickup_goal_get (field: key_results[].id) or the response of clickup_goal_add_kr."},
-                    "steps_current": {"type": "number", "description": "Current progress toward steps_end. For boolean KRs use 0 (not done) or 1 (done). For percentage KRs use 0–100."},
+                    "steps_current": {"type": "integer", "description": "Current progress toward steps_end. For boolean KRs use 0 (not done) or 1 (done). For percentage KRs use 0–100."},
+                    "note": {"type": "string", "description": "Progress note recorded with this update (e.g. 'Signed two new customers'). Omit for no note."},
                     "name": {"type": "string", "description": "New display name for the key result. Omit to keep current name."},
                     "unit": {"type": "string", "description": "Unit label shown next to numeric values (e.g. 'MRR', 'users'). Ignored for boolean and automatic types."}
                 },
@@ -1369,7 +1397,8 @@ pub fn tool_list() -> Value {
                     "item_id": {"type": "string", "description": "ID of the item to update. Obtain from clickup_task_get (field: checklists[].items[].id)."},
                     "name": {"type": "string", "description": "New text for the item. Omit to keep current text."},
                     "resolved": {"type": "boolean", "description": "true = mark as done (strike-through); false = mark as open."},
-                    "assignee": {"type": "integer", "description": "Reassign the item to this user ID. Obtain user IDs from clickup_member_list or clickup_user_get. Pass no value to leave assignee unchanged."}
+                    "assignee": {"type": "integer", "description": "Reassign the item to this user ID. Obtain user IDs from clickup_member_list or clickup_user_get. Pass no value to leave assignee unchanged."},
+                    "parent": {"type": "string", "description": "ID of another checklist item to nest this item under. Obtain from clickup_task_get (field: checklists[].items[].id). Omit to leave nesting unchanged."}
                 },
                 "required": ["checklist_id", "item_id"]
             }
@@ -1957,7 +1986,8 @@ pub fn tool_list() -> Value {
                     "email": {"type": "string", "description": "Email address to send the invitation to. Must be a valid email that isn't already a member or guest of the workspace."},
                     "can_edit_tags": {"type": "boolean", "description": "true = allow the guest to create/rename/delete tags on items shared with them; false or omitted = tag management denied."},
                     "can_see_time_spent": {"type": "boolean", "description": "true = allow the guest to see time-tracking data on shared tasks; false or omitted = hidden."},
-                    "can_create_views": {"type": "boolean", "description": "true = allow the guest to create their own saved views on shared items; false or omitted = cannot create views."}
+                    "can_create_views": {"type": "boolean", "description": "true = allow the guest to create their own saved views on shared items; false or omitted = cannot create views."},
+                    "custom_role_id": {"type": "integer", "description": "ID of a custom role to assign. Obtain from clickup_role_list (field: id). Omit to keep the default role."}
                 },
                 "required": ["email"]
             }
@@ -1972,7 +2002,8 @@ pub fn tool_list() -> Value {
                     "guest_id": {"type": "integer", "description": "Numeric guest user ID. Obtain from clickup_guest_get or from clickup_guest_invite (response.id)."},
                     "can_edit_tags": {"type": "boolean", "description": "true = allow the guest to manage tags on shared items; false = deny. Omit to keep current value."},
                     "can_see_time_spent": {"type": "boolean", "description": "true = guest can see time-tracking on shared tasks; false = hidden. Omit to keep current value."},
-                    "can_create_views": {"type": "boolean", "description": "true = guest can create saved views; false = cannot. Omit to keep current value."}
+                    "can_create_views": {"type": "boolean", "description": "true = guest can create saved views; false = cannot. Omit to keep current value."},
+                    "custom_role_id": {"type": "integer", "description": "ID of a custom role to assign. Obtain from clickup_role_list (field: id). Omit to keep the current role."}
                 },
                 "required": ["guest_id"]
             }
@@ -2072,7 +2103,8 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "email": {"type": "string", "description": "Email address to send the invitation to. Must be a valid email not already a member or guest of the workspace."},
-                    "admin": {"type": "boolean", "description": "true = grant the Admin role (can manage settings, billing, users); false or omitted = standard Member role."}
+                    "admin": {"type": "boolean", "description": "true = grant the Admin role (can manage settings, billing, users); false or omitted = standard Member role."},
+                    "custom_role_id": {"type": "integer", "description": "ID of a custom role to assign. Obtain from clickup_role_list (field: id). Omit to keep the default role."}
                 },
                 "required": ["email"]
             }
@@ -2086,7 +2118,8 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "user_id": {"type": "integer", "description": "Numeric user ID to update. Obtain from clickup_member_list or clickup_user_get (field: id)."},
                     "username": {"type": "string", "description": "New display name. Omit to keep current username."},
-                    "admin": {"type": "boolean", "description": "true = grant Admin role, false = revoke Admin (revert to Member). Omit to keep current role."}
+                    "admin": {"type": "boolean", "description": "true = grant Admin role, false = revoke Admin (revert to Member). Omit to keep current role."},
+                    "custom_role_id": {"type": "integer", "description": "ID of a custom role to assign. Obtain from clickup_role_list (field: id). Omit to keep the current role."}
                 },
                 "required": ["user_id"]
             }
@@ -2484,6 +2517,15 @@ async fn dispatch_tool(
                         .collect()
                 })
                 .unwrap_or_default();
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| s.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
             let pargs = pagination::PageArgs::from_args(args);
             pagination::page_dispatch(
                 &pargs,
@@ -2507,10 +2549,13 @@ async fn dispatch_tool(
                         qs.push_str(&format!("&subtasks={}", st));
                     }
                     for s in &statuses {
-                        qs.push_str(&format!("&statuses[]={}", s));
+                        qs.push_str(&format!("&statuses[]={}", encode_query_value(s)));
                     }
                     for a in &assignees {
-                        qs.push_str(&format!("&assignees[]={}", a));
+                        qs.push_str(&format!("&assignees[]={}", encode_query_value(a)));
+                    }
+                    for t in &tags {
+                        qs.push_str(&format!("&tags[]={}", encode_query_value(t)));
                     }
                     format!("/v2/list/{}/task?{}", list_id, qs)
                 },
@@ -2909,23 +2954,22 @@ async fn dispatch_tool(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: name")?;
-            let mut body = json!({"name": name});
+            // CreateGoalrequest requires description, multiple_owners,
+            // owners and color too (#161); default the ones not given.
+            let owners = args.get("owner_ids").cloned().unwrap_or_else(|| json!([]));
+            let owner_count = owners.as_array().map(|a| a.len()).unwrap_or(0);
+            let mut body = json!({
+                "name": name,
+                "description": args.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                "multiple_owners": owner_count > 1,
+                "owners": owners,
+                "color": args
+                    .get("color")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(crate::commands::goal::DEFAULT_GOAL_COLOR),
+            });
             if let Some(due_date) = args.get("due_date").and_then(|v| v.as_i64()) {
                 body["due_date"] = json!(due_date);
-            }
-            if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
-                body["description"] = json!(desc);
-            }
-            // ClickUp's create-goal spec requires `multiple_owners` (bool).
-            // Derive it from the size of the owner_ids array.
-            let owner_count = args
-                .get("owner_ids")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            body["multiple_owners"] = json!(owner_count > 1);
-            if let Some(owner_ids) = args.get("owner_ids") {
-                body["owners"] = owner_ids.clone();
             }
             let path = format!("/v2/team/{}/goal", team_id);
             let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
@@ -2947,6 +2991,14 @@ async fn dispatch_tool(
             }
             if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
                 body["description"] = json!(desc);
+            }
+            if let Some(color) = args.get("color").and_then(|v| v.as_str()) {
+                body["color"] = json!(color);
+            }
+            for key in ["add_owners", "rem_owners"] {
+                if let Some(v) = args.get(key) {
+                    body[key] = v.clone();
+                }
             }
             let path = format!("/v2/goal/{}", goal_id);
             let resp = client.put(&path, &body).await.map_err(|e| e.to_string())?;
@@ -3068,8 +3120,13 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: tag_name")?;
             let path = match custom_q {
-                Some(q) => format!("/v2/task/{}/tag/{}?{}", task_id, tag_name, q),
-                None => format!("/v2/task/{}/tag/{}", task_id, tag_name),
+                Some(q) => format!(
+                    "/v2/task/{}/tag/{}?{}",
+                    task_id,
+                    encode_path_segment(tag_name),
+                    q
+                ),
+                None => format!("/v2/task/{}/tag/{}", task_id, encode_path_segment(tag_name)),
             };
             client
                 .post(&path, &json!({}))
@@ -3085,8 +3142,13 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: tag_name")?;
             let path = match custom_q {
-                Some(q) => format!("/v2/task/{}/tag/{}?{}", task_id, tag_name, q),
-                None => format!("/v2/task/{}/tag/{}", task_id, tag_name),
+                Some(q) => format!(
+                    "/v2/task/{}/tag/{}?{}",
+                    task_id,
+                    encode_path_segment(tag_name),
+                    q
+                ),
+                None => format!("/v2/task/{}/tag/{}", task_id, encode_path_segment(tag_name)),
             };
             client.delete(&path).await.map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Tag '{}' removed from task {}", tag_name, task_id)}))
@@ -3163,7 +3225,16 @@ async fn dispatch_tool(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: name")?;
-            let mut body = json!({"name": name});
+            // CreateSpacerequest requires name, multiple_assignees and the
+            // full features object (#161).
+            let mut body = json!({
+                "name": name,
+                "multiple_assignees": args
+                    .get("multiple_assignees")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                "features": crate::commands::space::default_space_features(),
+            });
             if let Some(private) = args.get("private").and_then(|v| v.as_bool()) {
                 body["private"] = json!(private);
             }
@@ -3182,6 +3253,9 @@ async fn dispatch_tool(
             let mut body = json!({});
             if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
                 body["name"] = json!(name);
+            }
+            if let Some(color) = args.get("color").and_then(|v| v.as_str()) {
+                body["color"] = json!(color);
             }
             if let Some(private) = args.get("private").and_then(|v| v.as_bool()) {
                 body["private"] = json!(private);
@@ -3554,27 +3628,22 @@ async fn dispatch_tool(
                 .get("type")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: type")?;
-            let steps_start = args
-                .get("steps_start")
-                .and_then(|v| v.as_f64())
+            let steps_start = integer_arg(args, "steps_start")?
                 .ok_or("Missing required parameter: steps_start")?;
-            let steps_end = args
-                .get("steps_end")
-                .and_then(|v| v.as_f64())
-                .ok_or("Missing required parameter: steps_end")?;
-            let mut body = json!({"name": name, "type": kr_type, "steps_start": steps_start, "steps_end": steps_end});
-            if let Some(unit) = args.get("unit").and_then(|v| v.as_str()) {
-                body["unit"] = json!(unit);
-            }
-            if let Some(owners) = args.get("owner_ids") {
-                body["owners"] = owners.clone();
-            }
-            if let Some(task_ids) = args.get("task_ids") {
-                body["task_ids"] = task_ids.clone();
-            }
-            if let Some(list_ids) = args.get("list_ids") {
-                body["list_ids"] = list_ids.clone();
-            }
+            let steps_end =
+                integer_arg(args, "steps_end")?.ok_or("Missing required parameter: steps_end")?;
+            // CreateKeyResultrequest requires owners, unit, task_ids and
+            // list_ids, and integer step values (#161).
+            let body = json!({
+                "name": name,
+                "owners": args.get("owner_ids").cloned().unwrap_or_else(|| json!([])),
+                "type": kr_type,
+                "steps_start": steps_start,
+                "steps_end": steps_end,
+                "unit": args.get("unit").and_then(|v| v.as_str()).unwrap_or(""),
+                "task_ids": args.get("task_ids").cloned().unwrap_or_else(|| json!([])),
+                "list_ids": args.get("list_ids").cloned().unwrap_or_else(|| json!([])),
+            });
             let resp = client
                 .post(&format!("/v2/goal/{}/key_result", goal_id), &body)
                 .await
@@ -3598,8 +3667,11 @@ async fn dispatch_tool(
                 .get("kr_id")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: kr_id")?;
-            let mut body = json!({});
-            if let Some(v) = args.get("steps_current").and_then(|v| v.as_f64()) {
+            // EditKeyResultrequest requires note; send "" when omitted.
+            let mut body = json!({
+                "note": args.get("note").and_then(|v| v.as_str()).unwrap_or(""),
+            });
+            if let Some(v) = integer_arg(args, "steps_current")? {
                 body["steps_current"] = json!(v);
             }
             if let Some(v) = args.get("name").and_then(|v| v.as_str()) {
@@ -4278,6 +4350,9 @@ async fn dispatch_tool(
             if let Some(assignee) = args.get("assignee").and_then(|v| v.as_i64()) {
                 body["assignee"] = json!(assignee);
             }
+            if let Some(parent) = args.get("parent").and_then(|v| v.as_str()) {
+                body["parent"] = json!(parent);
+            }
             client
                 .put(
                     &format!("/v2/checklist/{}/checklist_item/{}", checklist_id, item_id),
@@ -4348,14 +4423,11 @@ async fn dispatch_tool(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: name")?;
-            let mut tag = json!({"name": name});
-            if let Some(fg) = args.get("tag_fg").and_then(|v| v.as_str()) {
-                tag["tag_fg"] = json!(fg);
-            }
-            if let Some(bg) = args.get("tag_bg").and_then(|v| v.as_str()) {
-                tag["tag_bg"] = json!(bg);
-            }
-            let body = json!({"tag": tag});
+            let body = crate::commands::tag::tag_create_body(
+                name,
+                args.get("tag_fg").and_then(|v| v.as_str()),
+                args.get("tag_bg").and_then(|v| v.as_str()),
+            );
             client
                 .post(&format!("/v2/space/{}/tag", space_id), &body)
                 .await
@@ -4372,23 +4444,30 @@ async fn dispatch_tool(
                 .get("tag_name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: tag_name")?;
-            let mut tag = json!({});
-            if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
-                tag["name"] = json!(name);
-            }
             // ClickUp's tag UPDATE endpoint uses `fg_color` / `bg_color`,
             // unlike CREATE which uses `tag_fg` / `tag_bg`. (Quirk confirmed
             // against the OpenAPI spec.) Keep the input arg names matching
-            // CREATE for caller ergonomics; translate on the wire.
-            if let Some(fg) = args.get("tag_fg").and_then(|v| v.as_str()) {
-                tag["fg_color"] = json!(fg);
-            }
-            if let Some(bg) = args.get("tag_bg").and_then(|v| v.as_str()) {
-                tag["bg_color"] = json!(bg);
-            }
-            let body = json!({"tag": tag});
+            // CREATE for caller ergonomics; translate on the wire. The spec
+            // requires all three, so missing ones keep the current values.
+            let body = crate::commands::tag::tag_update_body(
+                client,
+                space_id,
+                tag_name,
+                args.get("name").and_then(|v| v.as_str()),
+                args.get("tag_fg").and_then(|v| v.as_str()),
+                args.get("tag_bg").and_then(|v| v.as_str()),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             client
-                .put(&format!("/v2/space/{}/tag/{}", space_id, tag_name), &body)
+                .put(
+                    &format!(
+                        "/v2/space/{}/tag/{}",
+                        space_id,
+                        encode_path_segment(tag_name)
+                    ),
+                    &body,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Tag '{}' updated", tag_name)}))
@@ -4404,7 +4483,11 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: tag_name")?;
             client
-                .delete(&format!("/v2/space/{}/tag/{}", space_id, tag_name))
+                .delete(&format!(
+                    "/v2/space/{}/tag/{}",
+                    space_id,
+                    encode_path_segment(tag_name)
+                ))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Tag '{}' deleted from space {}", tag_name, space_id)}))
@@ -4456,7 +4539,7 @@ async fn dispatch_tool(
             if let Some(group_ids) = args.get("group_ids").and_then(|v| v.as_array()) {
                 for id in group_ids {
                     if let Some(id) = id.as_str() {
-                        qs.push_str(&format!("&group_ids[]={}", id));
+                        qs.push_str(&format!("&group_ids[]={}", encode_query_value(id)));
                     }
                 }
             }
@@ -4478,10 +4561,9 @@ async fn dispatch_tool(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: name")?;
-            let mut body = json!({"name": name});
-            if let Some(members) = args.get("member_ids") {
-                body["members"] = members.clone();
-            }
+            // The spec requires `members`; send [] when none are given.
+            let members = args.get("member_ids").cloned().unwrap_or_else(|| json!([]));
+            let body = json!({"name": name, "members": members});
             let resp = client
                 .post(&format!("/v2/team/{}/group", team_id), &body)
                 .await
@@ -5200,6 +5282,9 @@ async fn dispatch_tool(
             if let Some(v) = args.get("can_create_views").and_then(|v| v.as_bool()) {
                 body["can_create_views"] = json!(v);
             }
+            if let Some(role_id) = integer_arg(args, "custom_role_id")? {
+                body["custom_role_id"] = json!(role_id);
+            }
             let resp = client
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await
@@ -5224,6 +5309,9 @@ async fn dispatch_tool(
             }
             if let Some(v) = args.get("can_create_views").and_then(|v| v.as_bool()) {
                 body["can_create_views"] = json!(v);
+            }
+            if let Some(role_id) = integer_arg(args, "custom_role_id")? {
+                body["custom_role_id"] = json!(role_id);
             }
             client
                 .put(&format!("/v2/team/{}/guest/{}", team_id, guest_id), &body)
@@ -5365,9 +5453,13 @@ async fn dispatch_tool(
                 .get("email")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: email")?;
-            let mut body = json!({"email": email});
-            if let Some(admin) = args.get("admin").and_then(|v| v.as_bool()) {
-                body["admin"] = json!(admin);
+            // InviteUserToWorkspacerequest requires admin; default to false.
+            let mut body = json!({
+                "email": email,
+                "admin": args.get("admin").and_then(|v| v.as_bool()).unwrap_or(false),
+            });
+            if let Some(role_id) = integer_arg(args, "custom_role_id")? {
+                body["custom_role_id"] = json!(role_id);
             }
             let resp = client
                 .post(&format!("/v2/team/{}/user", team_id), &body)
@@ -5390,6 +5482,9 @@ async fn dispatch_tool(
             }
             if let Some(admin) = args.get("admin").and_then(|v| v.as_bool()) {
                 body["admin"] = json!(admin);
+            }
+            if let Some(role_id) = integer_arg(args, "custom_role_id")? {
+                body["custom_role_id"] = json!(role_id);
             }
             client
                 .put(&format!("/v2/team/{}/user/{}", team_id, user_id), &body)

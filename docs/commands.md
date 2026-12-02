@@ -95,6 +95,8 @@ clickup-cli space update <ID> [--name NAME] [--color HEX]
 clickup-cli space delete <ID>
 ```
 
+`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`).
+
 ```
 +----------+-------------+---------+----------+
 | id       | name        | private | archived |
@@ -189,13 +191,13 @@ clickup-cli task delete <ID>
 # Relationships and tags
 clickup-cli task add-dep <ID> --depends-on <OTHER_ID>
 clickup-cli task remove-dep <ID> (--depends-on <OTHER_ID> | --dependency-of <OTHER_ID>)   # exactly one
-clickup-cli task link <ID> <TARGET_ID>
+clickup-cli task link <ID> <TARGET_ID>      # explicit ids only; CU- stripped, custom ids (both or neither) supported
 clickup-cli task unlink <ID> <TARGET_ID>
 clickup-cli task add-tag <ID> <TAG_NAME>
 clickup-cli task remove-tag <ID> <TAG_NAME>
 
 # Time and estimates
-clickup-cli task time-in-status <ID>...
+clickup-cli task time-in-status <ID>...    # custom ids OK; bulk mode cannot mix custom and regular ids
 clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STATUS_ID]... \
   [--move-custom-fields] [--custom-field FIELD_ID]...
 clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
@@ -214,7 +216,9 @@ clickup-cli task replace-estimates <ID> --assignee USER_ID --time MS
 
 Priority values: 1=Urgent, 2=High, 3=Normal, 4=Low.
 
-`--due-date DATE` (on `task create`, `task update`, `list create`) accepts:
+`--assignee` / `--add-assignee` / `--rem-assignee` take numeric user ids; anything else is rejected locally (exit 1).
+
+`--due-date DATE` (on `task create`, `task update`, `list create`, `goal create`, `goal update`) accepts:
 
 | Form | Meaning | `due_date_time` |
 |------|---------|-----------------|
@@ -240,7 +244,7 @@ clickup-cli checklist create --task <ID> --name NAME
 clickup-cli checklist update <ID> [--name NAME] [--position N]
 clickup-cli checklist delete <ID>
 clickup-cli checklist add-item <ID> --name NAME [--assignee USER_ID]
-clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved] [--assignee USER_ID]
+clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved [true|false]] [--assignee USER_ID] [--parent ITEM_ID]
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
@@ -275,6 +279,8 @@ clickup-cli tag create --space <ID> --name NAME [--fg-color HEX] [--bg-color HEX
 clickup-cli tag update --space <ID> --tag NAME [--name NEW_NAME] [--fg-color HEX] [--bg-color HEX]
 clickup-cli tag delete --space <ID> --tag NAME
 ```
+
+Tag names are percent-encoded in the request path, so names with spaces, `#`, `/` or `?` work. `tag create` defaults the colours to `#FFFFFF` on `#7C68EE`. `tag update` always sends name and both colours (ClickUp requires them): an omitted `--name` keeps the current name, and omitted colours are read from the tag's current values.
 
 ```
 +---------------+----------+----------+
@@ -363,17 +369,19 @@ clickup-cli time history <ID>
 ```bash
 clickup-cli goal list [--include-completed]
 clickup-cli goal get <ID>
-clickup-cli goal create --name NAME --due-date DATE --description TEXT [--color HEX] [--owner ID]
-clickup-cli goal update <ID> [--name NAME] [--due-date DATE] [--add-owner ID] [--rem-owner ID]
+clickup-cli goal create --name NAME --due-date DATE [--description TEXT] [--color HEX] [--owner ID]...
+clickup-cli goal update <ID> [--name NAME] [--due-date DATE] [--description TEXT] [--color HEX] [--add-owner ID]... [--rem-owner ID]...
 clickup-cli goal delete <ID>
 
 # Key Results
-clickup-cli goal add-kr <GOAL_ID> --name NAME --type TYPE --steps-start N --steps-end N [--unit UNIT] [--owner ID]
+clickup-cli goal add-kr <GOAL_ID> --name NAME --type TYPE --steps-start N --steps-end N [--unit UNIT] [--owner ID]... [--task-id ID]... [--list-id ID]...
 clickup-cli goal update-kr <KR_ID> --steps-current N [--note TEXT]
 clickup-cli goal delete-kr <KR_ID>
 ```
 
 Key result types: `number`, `currency`, `boolean`, `percentage`, `automatic`
+
+Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`.
 
 ---
 

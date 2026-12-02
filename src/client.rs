@@ -16,6 +16,12 @@ pub(crate) fn encode_query_value(value: &str) -> String {
         .collect()
 }
 
+/// Encode a single URL path segment (e.g. a tag name) so `/`, `#`, `?`,
+/// spaces and other reserved characters cannot change the request path.
+pub(crate) fn encode_path_segment(s: &str) -> String {
+    encode_query_value(s)
+}
+
 /// Appended to errors from writes whose outcome is unknown (5xx or timeout).
 const WRITE_STATE_UNKNOWN: &str = " (the request was not retried: ClickUp may already have applied this change, so check its current state before repeating it)";
 

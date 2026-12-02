@@ -24,18 +24,18 @@ pub enum GoalCommands {
         /// Goal name
         #[arg(long)]
         name: String,
-        /// Due date (Unix ms)
+        /// Due date: YYYY-MM-DD (local day), YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM], or Unix ms
         #[arg(long)]
         due_date: String,
-        /// Description
-        #[arg(long)]
-        description: String,
-        /// Color hex (e.g. #32a852)
+        /// Description (use @path to read from a file, @- for stdin, @@ for a literal leading @)
+        #[arg(long, value_parser = crate::input::resolve_value_arg)]
+        description: Option<String>,
+        /// Color hex (default #32a852)
         #[arg(long)]
         color: Option<String>,
-        /// Owner user ID
+        /// Owner user ID (repeatable)
         #[arg(long)]
-        owner: Option<String>,
+        owner: Vec<i64>,
     },
     /// Update a goal
     Update {
@@ -44,7 +44,7 @@ pub enum GoalCommands {
         /// New name
         #[arg(long)]
         name: Option<String>,
-        /// New due date (Unix ms)
+        /// New due date: YYYY-MM-DD (local day), YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM], or Unix ms
         #[arg(long)]
         due_date: Option<String>,
         /// New description (use @path to read from a file, @- for stdin, @@ for a literal leading @)
@@ -53,12 +53,12 @@ pub enum GoalCommands {
         /// New color hex
         #[arg(long)]
         color: Option<String>,
-        /// Add owner by user ID
+        /// Add owner by user ID (repeatable)
         #[arg(long)]
-        add_owner: Option<String>,
-        /// Remove owner by user ID
+        add_owner: Vec<i64>,
+        /// Remove owner by user ID (repeatable)
         #[arg(long)]
-        rem_owner: Option<String>,
+        rem_owner: Vec<i64>,
     },
     /// Delete a goal
     Delete {
@@ -73,7 +73,7 @@ pub enum GoalCommands {
         #[arg(long)]
         name: String,
         /// Type: number, currency, boolean, percentage, automatic
-        #[arg(long, name = "type")]
+        #[arg(long = "type", value_name = "TYPE", alias = "kr-type")]
         kr_type: String,
         /// Starting step value
         #[arg(long)]
@@ -84,9 +84,15 @@ pub enum GoalCommands {
         /// Unit label (e.g. "tasks")
         #[arg(long)]
         unit: Option<String>,
-        /// Owner user ID
+        /// Owner user ID (repeatable)
         #[arg(long)]
-        owner: Option<String>,
+        owner: Vec<i64>,
+        /// Task ID linked to this key result (repeatable; for type automatic)
+        #[arg(long = "task-id")]
+        task_id: Vec<String>,
+        /// List ID linked to this key result (repeatable; for type automatic)
+        #[arg(long = "list-id")]
+        list_id: Vec<String>,
     },
     /// Update a key result
     UpdateKr {
@@ -105,6 +111,9 @@ pub enum GoalCommands {
         kr_id: String,
     },
 }
+
+/// Colour sent on goal create when none is given (the spec requires one).
+pub(crate) const DEFAULT_GOAL_COLOR: &str = "#32a852";
 
 const GOAL_FIELDS: &[&str] = &["id", "name", "percent_completed", "due_date"];
 
@@ -144,21 +153,17 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
             owner,
         } => {
             let ws_id = resolve_workspace(cli)?;
-            // ClickUp's create-goal spec requires `multiple_owners` (bool).
-            // The CLI exposes only a single `--owner`, so we always send false;
-            // multi-owner goals can be created via the MCP tool or a raw API call.
-            let mut body = serde_json::json!({
+            // CreateGoalrequest requires every one of these fields (#161):
+            // due_date is Unix ms (integer) and owners are integer user ids.
+            let due = crate::dates::parse_due_date(&due_date)?;
+            let body = serde_json::json!({
                 "name": name,
-                "due_date": due_date,
-                "description": description,
-                "multiple_owners": false,
+                "due_date": due.ms,
+                "description": description.unwrap_or_default(),
+                "multiple_owners": owner.len() > 1,
+                "owners": owner,
+                "color": color.unwrap_or_else(|| DEFAULT_GOAL_COLOR.to_string()),
             });
-            if let Some(c) = color {
-                body["color"] = serde_json::Value::String(c);
-            }
-            if let Some(o) = owner {
-                body["owners"] = serde_json::json!([o]);
-            }
             let resp = client
                 .post(&format!("/v2/team/{}/goal", ws_id), &body)
                 .await?;
@@ -180,7 +185,8 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
                 body.insert("name".into(), serde_json::Value::String(n));
             }
             if let Some(d) = due_date {
-                body.insert("due_date".into(), serde_json::Value::String(d));
+                let due = crate::dates::parse_due_date(&d)?;
+                body.insert("due_date".into(), serde_json::json!(due.ms));
             }
             if let Some(d) = description {
                 body.insert("description".into(), serde_json::Value::String(d));
@@ -188,11 +194,11 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
             if let Some(c) = color {
                 body.insert("color".into(), serde_json::Value::String(c));
             }
-            if let Some(o) = add_owner {
-                body.insert("add_owners".into(), serde_json::json!([o]));
+            if !add_owner.is_empty() {
+                body.insert("add_owners".into(), serde_json::json!(add_owner));
             }
-            if let Some(o) = rem_owner {
-                body.insert("rem_owners".into(), serde_json::json!([o]));
+            if !rem_owner.is_empty() {
+                body.insert("rem_owners".into(), serde_json::json!(rem_owner));
             }
             let resp = client
                 .put(
@@ -217,19 +223,21 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
             steps_end,
             unit,
             owner,
+            task_id,
+            list_id,
         } => {
-            let mut body = serde_json::json!({
+            // CreateKeyResultrequest requires owners, unit, task_ids and
+            // list_ids alongside the step values (#161).
+            let body = serde_json::json!({
                 "name": name,
+                "owners": owner,
                 "type": kr_type,
                 "steps_start": steps_start,
                 "steps_end": steps_end,
+                "unit": unit.unwrap_or_default(),
+                "task_ids": task_id,
+                "list_ids": list_id,
             });
-            if let Some(u) = unit {
-                body["unit"] = serde_json::Value::String(u);
-            }
-            if let Some(o) = owner {
-                body["owners"] = serde_json::json!([o]);
-            }
             let resp = client
                 .post(&format!("/v2/goal/{}/key_result", goal_id), &body)
                 .await?;
@@ -246,10 +254,11 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
             steps_current,
             note,
         } => {
-            let mut body = serde_json::json!({ "steps_current": steps_current });
-            if let Some(n) = note {
-                body["note"] = serde_json::Value::String(n);
-            }
+            // EditKeyResultrequest requires both steps_current and note.
+            let body = serde_json::json!({
+                "steps_current": steps_current,
+                "note": note.unwrap_or_default(),
+            });
             let resp = client
                 .put(&format!("/v2/key_result/{}", kr_id), &body)
                 .await?;

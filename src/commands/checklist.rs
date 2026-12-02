@@ -53,9 +53,9 @@ pub enum ChecklistCommands {
         /// New name
         #[arg(long)]
         name: Option<String>,
-        /// Mark as resolved
-        #[arg(long)]
-        resolved: bool,
+        /// Mark as resolved (`--resolved` or `--resolved true`), or unresolved (`--resolved false`)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        resolved: Option<bool>,
         /// Assignee user ID
         #[arg(long)]
         assignee: Option<i64>,
@@ -136,8 +136,8 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
             if let Some(n) = name {
                 body.insert("name".into(), serde_json::Value::String(n));
             }
-            if resolved {
-                body.insert("resolved".into(), serde_json::Value::Bool(true));
+            if let Some(r) = resolved {
+                body.insert("resolved".into(), serde_json::Value::Bool(r));
             }
             if let Some(a) = assignee {
                 body.insert("assignee".into(), serde_json::json!(a));

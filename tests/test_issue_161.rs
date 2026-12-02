@@ -212,6 +212,8 @@ async fn tag_update_unwraps_tag_and_maps_colours() {
         .args([
             "tag", "update", "--space", "s1", "--tag", "old", "--name", "new", "--output", "csv",
         ])
+        // Both colours given, so no GET for the current ones is needed.
+        .args(["--fg-color", "#ffffff", "--bg-color", "#000000"])
         .assert()
         .success()
         .stdout("name,tag_fg,tag_bg\nnew,#ffffff,#000000\n");

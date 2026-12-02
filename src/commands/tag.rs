@@ -1,4 +1,4 @@
-use crate::client::ClickUpClient;
+use crate::client::{encode_path_segment, ClickUpClient};
 use crate::commands::auth::resolve_token;
 use crate::error::CliError;
 use crate::output::OutputConfig;
@@ -59,6 +59,77 @@ pub enum TagCommands {
 
 const TAG_FIELDS: &[&str] = &["name", "tag_fg", "tag_bg"];
 
+/// Default foreground colour for a tag when none is given. ClickUp's create
+/// and edit endpoints both require the colours (#161).
+pub(crate) const DEFAULT_TAG_FG: &str = "#FFFFFF";
+/// Default background colour for a tag when none is given.
+pub(crate) const DEFAULT_TAG_BG: &str = "#7C68EE";
+
+/// Body for POST /v2/space/{id}/tag: the spec requires tag_fg and tag_bg.
+pub(crate) fn tag_create_body(
+    name: &str,
+    fg_color: Option<&str>,
+    bg_color: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "tag": {
+            "name": name,
+            "tag_fg": fg_color.unwrap_or(DEFAULT_TAG_FG),
+            "tag_bg": bg_color.unwrap_or(DEFAULT_TAG_BG),
+        }
+    })
+}
+
+/// Build the body for PUT /v2/space/{id}/tag/{name}. The spec requires name,
+/// fg_color and bg_color, so a missing name keeps the current one and missing
+/// colours are read from the tag's current values (one GET, only when a colour
+/// is missing), falling back to the create defaults if the tag isn't listed.
+pub(crate) async fn tag_update_body(
+    client: &ClickUpClient,
+    space: &str,
+    tag: &str,
+    name: Option<&str>,
+    fg_color: Option<&str>,
+    bg_color: Option<&str>,
+) -> Result<serde_json::Value, CliError> {
+    let (fg, bg) = match (fg_color, bg_color) {
+        (Some(fg), Some(bg)) => (fg.to_string(), bg.to_string()),
+        _ => {
+            let resp = client.get(&format!("/v2/space/{}/tag", space)).await?;
+            let current = resp
+                .get("tags")
+                .and_then(|t| t.as_array())
+                .and_then(|tags| {
+                    tags.iter()
+                        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(tag))
+                });
+            let current_colour = |key: &str, default: &str| {
+                current
+                    .and_then(|t| t.get(key))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default)
+                    .to_string()
+            };
+            (
+                fg_color
+                    .map(str::to_string)
+                    .unwrap_or_else(|| current_colour("tag_fg", DEFAULT_TAG_FG)),
+                bg_color
+                    .map(str::to_string)
+                    .unwrap_or_else(|| current_colour("tag_bg", DEFAULT_TAG_BG)),
+            )
+        }
+    };
+    // NOTE: Update uses fg_color/bg_color (not tag_fg/tag_bg like Create)
+    Ok(serde_json::json!({
+        "tag": {
+            "name": name.unwrap_or(tag),
+            "fg_color": fg,
+            "bg_color": bg,
+        }
+    }))
+}
+
 pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::new(&token, cli.timeout)?;
@@ -81,14 +152,7 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
             fg_color,
             bg_color,
         } => {
-            let mut tag_obj = serde_json::json!({ "name": name });
-            if let Some(fg) = fg_color {
-                tag_obj["tag_fg"] = serde_json::Value::String(fg);
-            }
-            if let Some(bg) = bg_color {
-                tag_obj["tag_bg"] = serde_json::Value::String(bg);
-            }
-            let body = serde_json::json!({ "tag": tag_obj });
+            let body = tag_create_body(&name, fg_color.as_deref(), bg_color.as_deref());
             let resp = client
                 .post(&format!("/v2/space/{}/tag", space), &body)
                 .await?;
@@ -102,20 +166,20 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
             fg_color,
             bg_color,
         } => {
-            let mut tag_obj = serde_json::Map::new();
-            if let Some(n) = name {
-                tag_obj.insert("name".into(), serde_json::Value::String(n));
-            }
-            // NOTE: Update uses fg_color/bg_color (not tag_fg/tag_bg like Create)
-            if let Some(fg) = fg_color {
-                tag_obj.insert("fg_color".into(), serde_json::Value::String(fg));
-            }
-            if let Some(bg) = bg_color {
-                tag_obj.insert("bg_color".into(), serde_json::Value::String(bg));
-            }
-            let body = serde_json::json!({ "tag": serde_json::Value::Object(tag_obj) });
+            let body = tag_update_body(
+                &client,
+                &space,
+                &tag,
+                name.as_deref(),
+                fg_color.as_deref(),
+                bg_color.as_deref(),
+            )
+            .await?;
             let resp = client
-                .put(&format!("/v2/space/{}/tag/{}", space, tag), &body)
+                .put(
+                    &format!("/v2/space/{}/tag/{}", space, encode_path_segment(&tag)),
+                    &body,
+                )
                 .await?;
             // Update answers {tag: {name, fg_color, bg_color}}; map the colour
             // names back to the tag_fg/tag_bg columns that list/create use.
@@ -134,7 +198,11 @@ pub async fn execute(command: TagCommands, cli: &Cli) -> Result<(), CliError> {
         }
         TagCommands::Delete { space, tag } => {
             client
-                .delete(&format!("/v2/space/{}/tag/{}", space, tag))
+                .delete(&format!(
+                    "/v2/space/{}/tag/{}",
+                    space,
+                    encode_path_segment(&tag)
+                ))
                 .await?;
             output.print_message(&format!("Tag '{}' deleted from space {}", tag, space));
             Ok(())
