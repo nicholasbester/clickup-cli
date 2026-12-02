@@ -136,8 +136,11 @@ impl ClickUpClient {
             let mut req = self
                 .http
                 .request(method.clone(), &url)
-                .header("Authorization", &self.token)
                 .header("Content-Type", "application/json");
+            // An empty token means an unauthenticated call (`without_token`).
+            if !self.token.is_empty() {
+                req = req.header("Authorization", &self.token);
+            }
 
             if let Some(b) = body {
                 req = req.json(b);
@@ -290,6 +293,17 @@ impl ClickUpClient {
         path: &str,
         file_path: &std::path::Path,
     ) -> Result<serde_json::Value, CliError> {
+        self.upload_file_with_fields(path, file_path, &[]).await
+    }
+
+    /// Like `upload_file`, plus extra text parts (e.g. the v3 attachment
+    /// endpoint's optional `filename` override).
+    pub async fn upload_file_with_fields(
+        &self,
+        path: &str,
+        file_path: &std::path::Path,
+        fields: &[(&str, String)],
+    ) -> Result<serde_json::Value, CliError> {
         let url = format!("{}{}", self.base_url, path);
         let file_name = file_path
             .file_name()
@@ -300,7 +314,10 @@ impl ClickUpClient {
             .await
             .map_err(CliError::IoError)?;
         let part = reqwest::multipart::Part::bytes(file_bytes).file_name(file_name);
-        let form = reqwest::multipart::Form::new().part("attachment", part);
+        let mut form = reqwest::multipart::Form::new().part("attachment", part);
+        for (name, value) in fields {
+            form = form.text(name.to_string(), value.clone());
+        }
 
         let resp = self
             .http
@@ -345,6 +362,19 @@ impl ClickUpClient {
             },
             _ => CliError::ClientError { message, status },
         })
+    }
+
+    /// A copy of this client that sends no `Authorization` header, for the
+    /// OAuth code exchange (`POST /v2/oauth/token`), which is authenticated
+    /// by the client id/secret in its body rather than by a token.
+    pub fn without_token(&self) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            token: String::new(),
+            rate_limit_remaining: Arc::new(AtomicU64::new(100)),
+            rate_limit_reset: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Override the base URL. Used in tests to point at a mock server.

@@ -258,7 +258,160 @@ pub enum TaskCommands {
         #[arg(long)]
         id: Option<String>,
     },
+    /// Merge source tasks into a target task (explicit IDs required; custom
+    /// task IDs are not supported by this endpoint)
+    Merge {
+        /// Target task ID the sources are merged into
+        target: String,
+        /// Source task ID to merge into the target (repeatable)
+        #[arg(long = "source", required = true)]
+        sources: Vec<String>,
+    },
+    /// List legacy tracked time on a task (GET /v2/task/{id}/time)
+    #[command(name = "time-list")]
+    TimeList {
+        /// Task ID (auto-detected from git branch if omitted)
+        id: Option<String>,
+    },
+    /// Track time on a task (legacy endpoint)
+    #[command(name = "time-add")]
+    TimeAdd {
+        /// Task ID (auto-detected from git branch if omitted)
+        id: Option<String>,
+        /// Start, Unix ms
+        #[arg(long)]
+        start: i64,
+        /// End, Unix ms
+        #[arg(long)]
+        end: i64,
+        /// Total time in ms (default: end - start)
+        #[arg(long)]
+        time: Option<i64>,
+    },
+    /// Edit a legacy tracked-time interval (explicit task ID required)
+    #[command(name = "time-update")]
+    TimeUpdate {
+        /// Task ID
+        id: String,
+        /// Interval ID (from task time-list)
+        interval: String,
+        /// Start, Unix ms
+        #[arg(long)]
+        start: i64,
+        /// End, Unix ms
+        #[arg(long)]
+        end: i64,
+        /// Total time in ms (default: end - start)
+        #[arg(long)]
+        time: Option<i64>,
+    },
+    /// Delete a legacy tracked-time interval (explicit task ID required)
+    #[command(name = "time-delete")]
+    TimeDelete {
+        /// Task ID
+        id: String,
+        /// Interval ID (from task time-list)
+        interval: String,
+    },
 }
+
+/// Body for POST /v2/task/{id}/merge. Custom task IDs are rejected: the
+/// endpoint documents no custom-ID support. `lookup` names the
+/// surface-appropriate way to find the regular id.
+pub(crate) fn merge_body(
+    target: &git::ResolvedTask,
+    sources: &[String],
+    operation: &str,
+    lookup: &str,
+) -> Result<serde_json::Value, String> {
+    if target.is_custom {
+        return Err(git::custom_id_unsupported(&target.raw, operation, lookup));
+    }
+    if sources.is_empty() {
+        return Err("Provide at least one source task to merge".into());
+    }
+    let mut ids = Vec::with_capacity(sources.len());
+    for raw in sources {
+        let source = git::parse_task_id(raw);
+        if source.is_custom {
+            return Err(git::custom_id_unsupported(&source.raw, operation, lookup));
+        }
+        if source.id.is_empty() {
+            return Err("Source task IDs must not be empty".into());
+        }
+        if source.id == target.id {
+            return Err(format!("Cannot merge task {} into itself", source.raw));
+        }
+        ids.push(serde_json::Value::String(source.id));
+    }
+    Ok(serde_json::json!({ "source_task_ids": ids }))
+}
+
+/// Body for the legacy Track time / Edit time tracked endpoints. The spec
+/// requires all of start, end (Unix ms, int64) and time (ms, int32); `time`
+/// defaults to end - start.
+pub(crate) fn legacy_time_body(
+    start: i64,
+    end: i64,
+    time: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    if start < 0 || end < 0 {
+        return Err("start and end must be non-negative Unix ms timestamps".into());
+    }
+    if end < start {
+        return Err(format!(
+            "end ({}) must not be before start ({})",
+            end, start
+        ));
+    }
+    let time = time.unwrap_or(end - start);
+    if time < 0 || time > i32::MAX as i64 {
+        return Err(format!(
+            "time must be between 0 and {} ms (got {})",
+            i32::MAX,
+            time
+        ));
+    }
+    Ok(serde_json::json!({ "start": start, "end": end, "time": time }))
+}
+
+/// Flatten GET /v2/task/{id}/time (`{data: [{user, time, intervals}]}`)
+/// into one row per interval, tagged with its user.
+pub(crate) fn flatten_tracked_time(resp: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut rows = Vec::new();
+    let users = resp
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for entry in users {
+        let user = entry.get("user");
+        let intervals = entry
+            .get("intervals")
+            .and_then(|i| i.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for interval in intervals {
+            let mut row = interval.clone();
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert(
+                    "user".into(),
+                    user.and_then(|u| u.get("username"))
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                obj.insert(
+                    "user_id".into(),
+                    user.and_then(|u| u.get("id")).cloned().unwrap_or_default(),
+                );
+            }
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+const TRACKED_TIME_FIELDS: &[&str] = &["id", "user", "start", "end", "time", "source"];
 
 /// Parse `--status-map SOURCE:DESTINATION` into a home_list status mapping.
 pub(crate) fn parse_status_mapping(raw: &str) -> Result<serde_json::Value, String> {
@@ -883,6 +1036,100 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 &["total_time_estimate", "assignee_estimates"],
                 "total_time_estimate",
             );
+            Ok(())
+        }
+        TaskCommands::Merge { target, sources } => {
+            let target = git::require_task(cli, Some(&target), false)?;
+            let body = merge_body(&target, &sources, "task merge", "task get")
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            client
+                .post(
+                    &format!("/v2/task/{}/merge", encode_path_segment(&target.id)),
+                    &body,
+                )
+                .await?;
+            output.print_message(&format!(
+                "Merged {} task(s) into {}",
+                sources.len(),
+                target.raw
+            ));
+            Ok(())
+        }
+        TaskCommands::TimeList { id } => {
+            let task = git::require_task(cli, id.as_deref(), true)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
+            let resp = client
+                .get(&format!(
+                    "/v2/task/{}/time{}",
+                    encode_path_segment(&task.id),
+                    q
+                ))
+                .await?;
+            output.print_items(&flatten_tracked_time(&resp), TRACKED_TIME_FIELDS, "id");
+            Ok(())
+        }
+        TaskCommands::TimeAdd {
+            id,
+            start,
+            end,
+            time,
+        } => {
+            let body = legacy_time_body(start, end, time)
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            let task = git::require_task(cli, id.as_deref(), true)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
+            let resp = client
+                .post(
+                    &format!("/v2/task/{}/time{}", encode_path_segment(&task.id), q),
+                    &body,
+                )
+                .await?;
+            output.print_single(&resp, &["id"], "id");
+            Ok(())
+        }
+        TaskCommands::TimeUpdate {
+            id,
+            interval,
+            start,
+            end,
+            time,
+        } => {
+            let body = legacy_time_body(start, end, time)
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            let task = git::require_task(cli, Some(&id), false)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
+            client
+                .put(
+                    &format!(
+                        "/v2/task/{}/time/{}{}",
+                        encode_path_segment(&task.id),
+                        encode_path_segment(&interval),
+                        q
+                    ),
+                    &body,
+                )
+                .await?;
+            output.print_message(&format!(
+                "Interval {} on task {} updated",
+                interval, task.raw
+            ));
+            Ok(())
+        }
+        TaskCommands::TimeDelete { id, interval } => {
+            let task = git::require_task(cli, Some(&id), false)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
+            client
+                .delete(&format!(
+                    "/v2/task/{}/time/{}{}",
+                    encode_path_segment(&task.id),
+                    encode_path_segment(&interval),
+                    q
+                ))
+                .await?;
+            output.print_message(&format!(
+                "Interval {} on task {} deleted",
+                interval, task.raw
+            ));
             Ok(())
         }
         TaskCommands::TimeInStatus { ids } => {

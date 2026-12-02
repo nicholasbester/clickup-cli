@@ -55,7 +55,13 @@ Config saved to ~/.config/clickup-cli/config.toml
 ```bash
 clickup-cli auth whoami    # Show current user
 clickup-cli auth check     # Validate token (exit code only)
+clickup-cli auth oauth-token --client-id ID --client-secret SECRET --code CODE   # OAuth code -> access token
 ```
+
+`auth oauth-token` exchanges the code from an OAuth redirect for an access token
+(`POST /v2/oauth/token`). It needs no configured API token and sends none. Pass the
+secret as `--client-secret @path` or `@-` (stdin), or set `CLICKUP_CLIENT_SECRET`, to keep
+it out of shell history; it is never printed. `-q` prints just the token.
 
 ```
 +----------+------------+---------------------+
@@ -117,6 +123,7 @@ clickup-cli folder get <ID>
 clickup-cli folder create --space <ID> --name NAME [--parent <FOLDER_ID>]
 clickup-cli folder update <ID> --name NAME
 clickup-cli folder delete <ID>
+clickup-cli folder move <ID> (--parent <FOLDER_ID> | --space <SPACE_ID>) [--position N] [--type-map SRC_TYPE_ID:DST_TYPE_ID]...
 ```
 
 Create a subfolder with `--parent`: this sends `parent_folder_id` to the
@@ -139,10 +146,13 @@ id    name             parent_folder  task_count  list_count
 2003  Product Roadmap  -              32          3
 ```
 
-`folder update` only renames. The current
-[Update Folder reference](https://developer.clickup.com/reference/updatefolder)
-states that `parent_folder_id` is ignored there and refers to a separate Move
-Folder endpoint. This CLI does not currently expose folder moving.
+`folder update` only renames. To move a folder use `folder move`
+(`PUT /v2/folder/{id}/position`): `--parent` nests it inside another folder
+(needs workspace subfolder support), `--space` makes it a top-level folder of that
+space; the two are mutually exclusive. `--position` places it among its new
+siblings (top when omitted). `--type-map` (repeatable) fills `custom_type_map`,
+which ClickUp requires when a task type used in the folder is unavailable at the
+destination. MCP: `clickup_folder_move`.
 The public folder create/update schemas and folder response schemas reviewed
 on 2026-10-08 do not document a folder color field (status/list colors are
 separate). Folder color controls are therefore not exposed here; use ClickUp's
@@ -202,7 +212,22 @@ clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STAT
   [--move-custom-fields] [--custom-field FIELD_ID]...
 clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
 clickup-cli task replace-estimates <ID> --assignee USER_ID --time MS
+
+# Legacy task time tracking (prefer the `time` commands for new work)
+clickup-cli task time-list [ID]                                    # one row per interval
+clickup-cli task time-add [ID] --start MS --end MS [--time MS]     # --time defaults to end - start
+clickup-cli task time-update <ID> <INTERVAL_ID> --start MS --end MS [--time MS]
+clickup-cli task time-delete <ID> <INTERVAL_ID>
+
+# Merge
+clickup-cli task merge <TARGET_ID> --source <ID> [--source <ID>]...
 ```
+
+`task time-*` use ClickUp's legacy `/v2/task/{id}/time` endpoints. Custom task IDs
+(`PROJ-42`) are supported; `time-update`/`time-delete` need the task ID explicitly
+(no branch auto-detect). `task merge` merges the source tasks into the target and
+requires explicit regular ids: the endpoint has no custom-ID support, so a custom id
+fails locally.
 
 ```
 +-----------+-----------------------------------------+-------------+----------+-------------+------------+
@@ -261,6 +286,7 @@ clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text
 clickup-cli comment delete <ID>
 clickup-cli comment replies <ID> [--start MS --start-id ID]        # list threaded replies
 clickup-cli comment reply <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
+clickup-cli comment subtypes [--type post|ai|syncup|ai_via_brain]   # workspace subtype ids (default: post)
 
 Mentions: ClickUp does not treat `@Name` in `comment_text` as a ping. Write `@Display Name` (the person's ClickUp username — spaces are fine), `<@user_id>`, or `@user_id`. The CLI looks up workspace members and submits `type: "tag"` ops. `--assignee` assigns the comment thread; it is not an @mention. Unresolved `@foo` stays literal. If a display name matches multiple distinct user IDs, it also stays literal; use `<@user_id>` (or a known `@user_id`) to disambiguate. Repeated appearances of the same user ID count as one identity. Do not put mentions inside backticks.
 ```
@@ -331,7 +357,18 @@ clickup-cli task-type list
 ```bash
 clickup-cli attachment list --task <ID>
 clickup-cli attachment upload --task <ID> <FILE_PATH>
+
+# v3 entity attachments: a task or a File-type custom field
+clickup-cli attachment entity-list (--task <ID> | --custom-field <FIELD_ID>)   # honours --cursor/--all/--limit
+clickup-cli attachment entity-upload <FILE_PATH> (--task <ID> | --custom-field <FIELD_ID>) [--filename NAME]
 ```
+
+`entity-list`/`entity-upload` use `/v3/workspaces/{id}/{entity_type}/{entity_id}/attachments`.
+Tasks are sent as entity type `tasks`: ClickUp's spec lists `attachments`, but the live
+API answers 404 on it. File custom fields use `custom_fields`; after uploading to one,
+set it on a task with `field set`. The v3 path has no custom-task-ID support, so
+`PROJ-42` ids fail locally. `--task` is auto-detected from the branch when neither flag
+is given.
 
 ---
 
@@ -428,6 +465,7 @@ clickup-cli user remove <ID>
 # Channels
 clickup-cli chat channel-list [--include-closed]
 clickup-cli chat channel-create --name NAME [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
+clickup-cli chat channel-create-location (--space ID | --folder ID | --list ID) [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE] [--user ID]...
 clickup-cli chat channel-get <ID>
 clickup-cli chat channel-update <ID> [--name NAME] [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
 clickup-cli chat channel-delete <ID>
@@ -451,6 +489,8 @@ clickup-cli chat tagged-users <MSG_ID>
 ```
 
 `--visibility` is case-insensitive and sent uppercase; anything other than `PUBLIC`/`PRIVATE` is rejected locally.
+
+`channel-create-location` creates the channel of a space, folder or list; if that location already has one, ClickUp returns it. `--user` (repeatable, up to 100, de-duplicated) adds members.
 
 ---
 
@@ -491,12 +531,15 @@ Events: `taskCreated`, `taskUpdated`, `taskDeleted`, `taskStatusUpdated`, `taskC
 ## template
 
 ```bash
-clickup-cli template list
+clickup-cli template list [--type task|list|folder]   # default: task templates
 clickup-cli template apply-task <TEMPLATE_ID> --list <ID> --name NAME
 clickup-cli template apply-list <TEMPLATE_ID> --folder <ID> --name NAME
 clickup-cli template apply-list <TEMPLATE_ID> --space <ID> --name NAME
 clickup-cli template apply-folder <TEMPLATE_ID> --space <ID> --name NAME
 ```
+
+Task templates are paginated (`--page`/`--all`/`--limit`). List and folder templates come
+back in one response, so `--page` is rejected for them (`--limit` still caps the output).
 
 ---
 
