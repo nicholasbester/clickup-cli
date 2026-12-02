@@ -145,16 +145,8 @@ pub async fn execute(command: ViewCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         ViewCommands::Update { id, name } => {
-            let mut body = serde_json::Map::new();
-            if let Some(n) = name {
-                body.insert("name".into(), serde_json::Value::String(n));
-            }
-            let resp = client
-                .put(
-                    &format!("/v2/view/{}", id),
-                    &serde_json::Value::Object(body),
-                )
-                .await?;
+            let body = full_view_update_body(&client, &id, name.as_deref(), None).await?;
+            let resp = client.put(&format!("/v2/view/{}", id), &body).await?;
             let view = resp.get("view").cloned().unwrap_or(resp);
             output.print_single(&view, VIEW_FIELDS, "id");
             Ok(())
@@ -182,6 +174,63 @@ pub async fn execute(command: ViewCommands, cli: &Cli) -> Result<(), CliError> {
 /// Sending only `{name, type}` 400s. We populate them with the documented
 /// neutral defaults so a basic `view create --name X --type list ...` call
 /// succeeds; the resulting view can be reshaped in the ClickUp UI afterwards.
+/// Fields ClickUp's Update View (PUT /v2/view/{id}) requires. The endpoint
+/// replaces the whole view, so sending only `{name}` (as earlier releases
+/// did, #161) is rejected or resets the view's configuration.
+const VIEW_UPDATE_FIELDS: &[&str] = &[
+    "name",
+    "type",
+    "parent",
+    "grouping",
+    "divide",
+    "sorting",
+    "filters",
+    "columns",
+    "team_sidebar",
+    "settings",
+];
+
+/// Build a complete Update View body: fetch the current view, keep its
+/// configuration, and apply the requested name/type changes on top.
+/// Fields the GET response lacks fall back to the defaults used by
+/// `view create`.
+pub(crate) async fn full_view_update_body(
+    client: &ClickUpClient,
+    view_id: &str,
+    name: Option<&str>,
+    view_type: Option<&str>,
+) -> Result<serde_json::Value, CliError> {
+    let resp = client.get(&format!("/v2/view/{}", view_id)).await?;
+    let current = match resp.get("view") {
+        Some(v @ serde_json::Value::Object(_)) => v.clone(),
+        _ => resp,
+    };
+    let cur_name = current.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let cur_type = current
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("list");
+    let defaults = default_view_body(cur_name, cur_type);
+    let mut body = serde_json::Map::new();
+    for &key in VIEW_UPDATE_FIELDS {
+        let value = current
+            .get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| defaults.get(key))
+            .cloned();
+        if let Some(v) = value {
+            body.insert(key.to_string(), v);
+        }
+    }
+    if let Some(n) = name {
+        body.insert("name".into(), serde_json::json!(n));
+    }
+    if let Some(t) = view_type {
+        body.insert("type".into(), serde_json::json!(t));
+    }
+    Ok(serde_json::Value::Object(body))
+}
+
 pub(crate) fn default_view_body(name: &str, view_type: &str) -> serde_json::Value {
     serde_json::json!({
         "name": name,

@@ -63,8 +63,16 @@ async fn time_update_accepts_start() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
 
+    // ClickUp requires start and end together, as integers, plus `tags`
+    // (#161); an empty "add" leaves the entry's tags as they are.
     Mock::given(method("PUT"))
         .and(path_matcher("/v2/team/99/time_entries/et1"))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "tags": [],
+            "tag_action": "add",
+            "start": 1753800000000i64,
+            "end": 1753803600000i64
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "data": {"id": "et1", "start": "1753800000000"}
         })))
@@ -73,7 +81,15 @@ async fn time_update_accepts_start() {
         .await;
 
     clickup(dir.path(), &server)
-        .args(["time", "update", "et1", "--start", "1753800000000"])
+        .args([
+            "time",
+            "update",
+            "et1",
+            "--start",
+            "1753800000000",
+            "--end",
+            "1753803600000",
+        ])
         .assert()
         .success()
         .stdout(predicates::str::contains("et1"));

@@ -466,7 +466,7 @@ async fn audit_log_query_is_retried_after_5xx() {
             "audit-log",
             "query",
             "--applicability",
-            "AUTH",
+            "auth-and-security",
             "--output",
             "csv",
             "--fields",

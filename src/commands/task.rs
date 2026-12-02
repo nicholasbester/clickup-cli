@@ -209,11 +209,22 @@ pub enum TaskCommands {
         list: String,
         /// Task ID (auto-detected from git branch if omitted)
         id: Option<String>,
+        /// Map a status of the current list to one in the destination list,
+        /// as SOURCE_STATUS_ID:DESTINATION_STATUS_ID (repeatable). Required by
+        /// ClickUp when the task's status does not exist in the new list.
+        #[arg(long = "status-map")]
+        status_map: Vec<String>,
+        /// Add the current list's Custom Fields to the destination list
+        #[arg(long)]
+        move_custom_fields: bool,
+        /// Only move these Custom Field IDs (repeatable; implies --move-custom-fields)
+        #[arg(long = "custom-field")]
+        custom_fields: Vec<String>,
     },
     /// Set time estimate on a task (v2 task-level or v3 per-user)
     #[command(name = "set-estimate")]
     SetEstimate {
-        /// Assignee user ID (v3 per-user estimate). Omit for v2 task-level estimate.
+        /// Assignee user ID, or `unassigned` (v3 per-user estimate). Omit for v2 task-level estimate.
         #[arg(long)]
         assignee: Option<String>,
         /// Time estimate in milliseconds
@@ -247,6 +258,65 @@ pub enum TaskCommands {
         #[arg(long)]
         id: Option<String>,
     },
+}
+
+/// Parse `--status-map SOURCE:DESTINATION` into a home_list status mapping.
+pub(crate) fn parse_status_mapping(raw: &str) -> Result<serde_json::Value, String> {
+    match raw.split_once(':') {
+        Some((src, dst)) if !src.trim().is_empty() && !dst.trim().is_empty() => {
+            Ok(serde_json::json!({
+                "source_status_id": src.trim(),
+                "destination_status_id": dst.trim(),
+            }))
+        }
+        _ => Err(format!(
+            "--status-map must be SOURCE_STATUS_ID:DESTINATION_STATUS_ID (got '{}')",
+            raw
+        )),
+    }
+}
+
+/// Body for PUT /v3/workspaces/{ws}/tasks/{id}/home_list/{list}. Only the
+/// options that were asked for are sent, so a plain move is still `{}`.
+pub(crate) fn move_task_body(
+    move_custom_fields: bool,
+    custom_fields: Vec<serde_json::Value>,
+    status_mappings: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    if move_custom_fields || !custom_fields.is_empty() {
+        body.insert("move_custom_fields".into(), serde_json::Value::Bool(true));
+    }
+    if !custom_fields.is_empty() {
+        body.insert(
+            "custom_fields_to_move".into(),
+            serde_json::Value::Array(custom_fields),
+        );
+    }
+    if !status_mappings.is_empty() {
+        body.insert(
+            "status_mappings".into(),
+            serde_json::Value::Array(status_mappings),
+        );
+    }
+    serde_json::Value::Object(body)
+}
+
+/// Parse a per-user estimate assignee: a numeric user id (sent as an
+/// integer) or the literal `unassigned`, per the time_estimates_by_user spec.
+pub(crate) fn estimate_assignee(raw: &str) -> Result<serde_json::Value, String> {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("unassigned") {
+        return Ok(serde_json::Value::String("unassigned".to_string()));
+    }
+    raw.parse::<i64>()
+        .map(|n| serde_json::json!(n))
+        .map_err(|_| {
+            format!(
+                "ASSIGNEE must be a numeric user id or 'unassigned' (got '{}')",
+                raw
+            )
+        })
 }
 
 const TASK_FIELDS: &[&str] = &["id", "name", "status", "priority", "assignees", "due_date"];
@@ -638,7 +708,13 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
             output.print_message(&format!("Task {} unlinked from {}", id, target_id));
             Ok(())
         }
-        TaskCommands::Move { id, list } => {
+        TaskCommands::Move {
+            id,
+            list,
+            status_map,
+            move_custom_fields,
+            custom_fields,
+        } => {
             let task = git::require_task(cli, id.as_deref(), true)?;
             if task.is_custom {
                 return Err(CliError::ClientError {
@@ -646,6 +722,19 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     status: 0,
                 });
             }
+            let mappings = status_map
+                .iter()
+                .map(|raw| parse_status_mapping(raw))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(|message| CliError::ClientError { message, status: 0 })?;
+            let body = move_task_body(
+                move_custom_fields,
+                custom_fields
+                    .into_iter()
+                    .map(serde_json::Value::String)
+                    .collect(),
+                mappings,
+            );
             let ws_id = resolve_workspace(cli)?;
             client
                 .put(
@@ -653,7 +742,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                         "/v3/workspaces/{}/tasks/{}/home_list/{}",
                         ws_id, task.id, list
                     ),
-                    &serde_json::json!({}),
+                    &body,
                 )
                 .await?;
             output.print_message(&format!("Task {} moved to list {}", task.raw, list));
@@ -676,9 +765,12 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     });
                 }
                 let ws_id = resolve_workspace(cli)?;
-                let body = serde_json::json!({
-                    "time_estimates": [{"user_id": assignee, "time_estimate": time}]
-                });
+                // Spec body is a bare array of {assignee, time} (#161); the
+                // old {time_estimates: [{user_id, time_estimate}]} shape was
+                // not recognised.
+                let assignee = estimate_assignee(&assignee)
+                    .map_err(|message| CliError::ClientError { message, status: 0 })?;
+                let body = serde_json::json!([{"assignee": assignee, "time": time}]);
                 client
                     .patch(
                         &format!(
@@ -755,39 +847,28 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let entries: Result<Vec<serde_json::Value>, CliError> = estimates
                     .into_iter()
                     .map(|raw| {
-                        let (assignee_raw, ms_raw) = raw.split_once(':').ok_or_else(|| {
-                            CliError::ClientError {
-                                message: format!(
-                                    "--estimate must be ASSIGNEE:MS (got '{}')",
-                                    raw
-                                ),
+                        let (assignee_raw, ms_raw) =
+                            raw.split_once(':').ok_or_else(|| CliError::ClientError {
+                                message: format!("--estimate must be ASSIGNEE:MS (got '{}')", raw),
                                 status: 0,
-                            }
-                        })?;
-                        let assignee_raw = assignee_raw.trim();
-                        let ms = ms_raw.trim().parse::<i64>().map_err(|_| {
-                            CliError::ClientError {
-                                message: format!(
-                                    "--estimate MS must be a non-negative integer (got '{}')",
-                                    ms_raw
-                                ),
-                                status: 0,
-                            }
-                        })?;
-                        let assignee_val = if assignee_raw.eq_ignore_ascii_case("unassigned") {
-                            serde_json::Value::String("unassigned".to_string())
-                        } else {
-                            let n = assignee_raw.parse::<i64>().map_err(|_| {
-                                CliError::ClientError {
+                            })?;
+                        let ms =
+                            ms_raw
+                                .trim()
+                                .parse::<i64>()
+                                .map_err(|_| CliError::ClientError {
                                     message: format!(
-                                        "--estimate ASSIGNEE must be a numeric user id or 'unassigned' (got '{}')",
-                                        assignee_raw
+                                        "--estimate MS must be a non-negative integer (got '{}')",
+                                        ms_raw
                                     ),
                                     status: 0,
-                                }
-                            })?;
-                            serde_json::json!(n)
-                        };
+                                })?;
+                        let assignee_val = estimate_assignee(assignee_raw).map_err(|message| {
+                            CliError::ClientError {
+                                message: format!("--estimate {}", message),
+                                status: 0,
+                            }
+                        })?;
                         Ok(serde_json::json!({"assignee": assignee_val, "time": ms}))
                     })
                     .collect();
