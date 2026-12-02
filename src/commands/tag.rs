@@ -83,7 +83,8 @@ pub(crate) fn tag_create_body(
 /// Build the body for PUT /v2/space/{id}/tag/{name}. The spec requires name,
 /// fg_color and bg_color, so a missing name keeps the current one and missing
 /// colours are read from the tag's current values (one GET, only when a colour
-/// is missing), falling back to the create defaults if the tag isn't listed.
+/// is missing). If the tag isn't listed the update fails locally rather than
+/// overwriting its colours with defaults.
 pub(crate) async fn tag_update_body(
     client: &ClickUpClient,
     space: &str,
@@ -100,12 +101,23 @@ pub(crate) async fn tag_update_body(
                 .get("tags")
                 .and_then(|t| t.as_array())
                 .and_then(|tags| {
-                    tags.iter()
-                        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(tag))
-                });
+                    tags.iter().find(|t| {
+                        t.get("name")
+                            .and_then(|n| n.as_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(tag))
+                    })
+                })
+                .ok_or_else(|| CliError::ClientError {
+                    message: format!(
+                        "Tag '{}' not found in space {}; pass both --fg-color and --bg-color \
+                         (MCP: fg_color and bg_color) to update it without a lookup",
+                        tag, space
+                    ),
+                    status: 0,
+                })?;
             let current_colour = |key: &str, default: &str| {
                 current
-                    .and_then(|t| t.get(key))
+                    .get(key)
                     .and_then(|v| v.as_str())
                     .unwrap_or(default)
                     .to_string()

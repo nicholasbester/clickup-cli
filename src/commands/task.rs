@@ -941,7 +941,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let custom = tasks.iter().filter(|t| t.is_custom).count();
                 if custom != 0 && custom != tasks.len() {
                     return Err(CliError::ClientError {
-                        message: "time-in-status cannot mix custom task IDs (e.g. PROJ-42) with                                   regular task IDs in one bulk request — query them separately"
+                        message: "time-in-status cannot mix custom task IDs (e.g. PROJ-42) with regular task IDs in one bulk request — query them separately"
                             .into(),
                         status: 0,
                     });
@@ -1018,11 +1018,19 @@ fn link_path(cli: &Cli, id: &str, target_id: &str) -> Result<String, CliError> {
     }
     let q = if task.is_custom {
         let ws_id = resolve_workspace(cli)?;
-        format!("?custom_task_ids=true&team_id={}", ws_id)
+        format!(
+            "?custom_task_ids=true&team_id={}",
+            crate::client::encode_query_value(&ws_id)
+        )
     } else {
         String::new()
     };
-    Ok(format!("/v2/task/{}/link/{}{}", task.id, target.id, q))
+    Ok(format!(
+        "/v2/task/{}/link/{}{}",
+        crate::client::encode_path_segment(&task.id),
+        crate::client::encode_path_segment(&target.id),
+        q
+    ))
 }
 
 /// Disambiguate `add-tag` / `remove-tag` positionals:

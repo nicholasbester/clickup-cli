@@ -580,7 +580,7 @@ pub fn tool_list() -> Value {
                         "description": "User IDs to assign as goal owners (they receive notifications about progress). Obtain from clickup_member_list. Omit for no owners."
                     }
                 },
-                "required": ["name"]
+                "required": ["name", "due_date"]
             }
         },
         {
@@ -1033,7 +1033,7 @@ pub fn tool_list() -> Value {
                     "name": {"type": "string", "description": "New display name for the key result. Omit to keep current name."},
                     "unit": {"type": "string", "description": "Unit label shown next to numeric values (e.g. 'MRR', 'users'). Ignored for boolean and automatic types."}
                 },
-                "required": ["kr_id"]
+                "required": ["kr_id", "steps_current"]
             }
         },
         {
@@ -2994,9 +2994,10 @@ async fn dispatch_tool(
                     .and_then(|v| v.as_str())
                     .unwrap_or(crate::commands::goal::DEFAULT_GOAL_COLOR),
             });
-            if let Some(due_date) = args.get("due_date").and_then(|v| v.as_i64()) {
-                body["due_date"] = json!(due_date);
-            }
+            // due_date is required by the spec and by the CLI.
+            body["due_date"] = json!(
+                integer_arg(args, "due_date")?.ok_or("Missing required parameter: due_date")?
+            );
             let path = format!("/v2/team/{}/goal", team_id);
             let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
             let goal = resp.get("goal").cloned().unwrap_or(resp);
@@ -3710,7 +3711,10 @@ async fn dispatch_tool(
             let mut body = json!({
                 "note": args.get("note").and_then(|v| v.as_str()).unwrap_or(""),
             });
-            if let Some(v) = integer_arg(args, "steps_current")? {
+            // steps_current is required by the spec and by the CLI.
+            {
+                let v = integer_arg(args, "steps_current")?
+                    .ok_or("Missing required parameter: steps_current")?;
                 body["steps_current"] = json!(v);
             }
             if let Some(v) = args.get("name").and_then(|v| v.as_str()) {

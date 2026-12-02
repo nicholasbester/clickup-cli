@@ -448,40 +448,62 @@ async fn tag_update_fills_missing_fields_from_current_tag_cli() {
 }
 
 #[tokio::test]
-async fn tag_update_falls_back_to_default_colours_mcp() {
+async fn tag_update_unknown_tag_fails_instead_of_recolouring_mcp() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
     mount_tag_list(&server).await;
+    // Case-insensitive match keeps the tag's real colours.
     expect(
         &server,
         "PUT",
-        "/v2/space/s1/tag/missing",
-        json!({"tag": {"name": "renamed", "fg_color": "#FFFFFF", "bg_color": "#7C68EE"}}),
+        "/v2/space/s1/tag/OLD",
+        json!({"tag": {"name": "OLD", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
         json!({}),
     )
     .await;
-    expect(
+    let rpc = mcp_call(
+        dir.path(),
         &server,
-        "PUT",
-        "/v2/space/s1/tag/old",
-        json!({"tag": {"name": "old", "fg_color": "#aaaaaa", "bg_color": "#bbbbbb"}}),
-        json!({}),
-    )
-    .await;
+        "clickup_tag_update",
+        json!({"space_id": "s1", "tag_name": "OLD"}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    // An unknown tag is an error; no PUT with default colours is sent.
     let rpc = mcp_call(
         dir.path(),
         &server,
         "clickup_tag_update",
         json!({"space_id": "s1", "tag_name": "missing", "name": "renamed"}),
     );
-    assert!(!is_tool_error(&rpc), "{rpc}");
-    let rpc = mcp_call(
-        dir.path(),
-        &server,
-        "clickup_tag_update",
-        json!({"space_id": "s1", "tag_name": "old"}),
-    );
-    assert!(!is_tool_error(&rpc), "{rpc}");
+    assert!(is_tool_error(&rpc), "{rpc}");
+    let puts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .count();
+    assert_eq!(puts, 1);
+}
+
+#[tokio::test]
+async fn tag_update_unknown_tag_fails_cli() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_tag_list(&server).await;
+    clickup(dir.path(), &server)
+        .args(["tag", "update", "--space", "s1", "--tag", "missing"])
+        .args(["--name", "renamed"])
+        .assert()
+        .code(1);
+    let puts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .count();
+    assert_eq!(puts, 0);
 }
 
 #[tokio::test]
@@ -846,6 +868,27 @@ async fn mcp_goal_create_defaults_required_fields() {
 }
 
 #[tokio::test]
+async fn mcp_goal_create_and_update_kr_require_spec_fields() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_goal_create",
+        json!({"name": "G"}),
+    );
+    assert!(is_tool_error(&rpc), "{rpc}");
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_goal_update_kr",
+        json!({"kr_id": "k1", "note": "n"}),
+    );
+    assert!(is_tool_error(&rpc), "{rpc}");
+    no_requests(&server).await;
+}
+
+#[tokio::test]
 async fn mcp_goal_update_sends_color_and_owners() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
@@ -1031,17 +1074,19 @@ async fn checklist_update_item_can_send_resolved_false() {
     let server = MockServer::start().await;
     answer_all(&server, json!({"checklist": {"id": "c1"}})).await;
     clickup(dir.path(), &server)
-        .args([
-            "checklist",
-            "update-item",
-            "c1",
-            "i1",
-            "--resolved",
-            "false",
-        ])
+        .args(["checklist", "update-item", "c1", "i1", "--resolved=false"])
         .assert()
         .success();
     assert_eq!(only_request_body(&server).await, json!({"resolved": false}));
+
+    // A bare --resolved before the positionals must not swallow the id.
+    let server = MockServer::start().await;
+    answer_all(&server, json!({"checklist": {"id": "c1"}})).await;
+    clickup(dir.path(), &server)
+        .args(["checklist", "update-item", "--resolved", "c1", "i1"])
+        .assert()
+        .success();
+    assert_eq!(only_request_body(&server).await, json!({"resolved": true}));
 
     let server = MockServer::start().await;
     answer_all(&server, json!({"checklist": {"id": "c1"}})).await;

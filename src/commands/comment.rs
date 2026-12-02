@@ -65,9 +65,9 @@ pub enum CommentCommands {
         /// New comment text (use @path to read from a file, @- for stdin, @@ for a literal leading @). `@Display Name` / `<@user_id>` resolve to real ClickUp mentions (tag ops); the whole body is replaced, so restate every mention to keep. Markdown is literal unless --markdown is set.
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
-        /// Mark as resolved (`--resolved` or `--resolved true`) or reopen it
-        /// (`--resolved false`). Omit to leave the resolved state unchanged.
-        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        /// Mark as resolved (`--resolved` or `--resolved=true`) or reopen it
+        /// (`--resolved=false`). Omit to leave the resolved state unchanged.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         resolved: Option<bool>,
         /// Assignee user ID
         #[arg(long)]

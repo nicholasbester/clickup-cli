@@ -244,7 +244,7 @@ clickup-cli checklist create --task <ID> --name NAME
 clickup-cli checklist update <ID> [--name NAME] [--position N]
 clickup-cli checklist delete <ID>
 clickup-cli checklist add-item <ID> --name NAME [--assignee USER_ID]
-clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved [true|false]] [--assignee USER_ID] [--parent ITEM_ID]
+clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true|false]] [--assignee USER_ID] [--parent ITEM_ID]
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
@@ -257,7 +257,7 @@ clickup-cli comment list --task <ID> [--start MS --start-id ID]   # also --list,
 clickup-cli comment create --task <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
 clickup-cli comment create --list <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
 clickup-cli comment create --view <ID> --text TEXT [--notify-all] [--markdown] [--link-preview inline|card]
-clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text TEXT [--resolved [true|false]] [--assignee ID]
+clickup-cli comment update <ID> [--markdown] [--link-preview inline|card] --text TEXT [--resolved[=true|false]] [--assignee ID]
 clickup-cli comment delete <ID>
 clickup-cli comment replies <ID> [--start MS --start-id ID]        # list threaded replies
 clickup-cli comment reply <ID> --text TEXT [--assignee ID] [--notify-all] [--markdown] [--link-preview inline|card]
@@ -427,9 +427,9 @@ clickup-cli user remove <ID>
 ```bash
 # Channels
 clickup-cli chat channel-list [--include-closed]
-clickup-cli chat channel-create --name NAME [--topic TEXT] [--visibility PUBLIC|PRIVATE]
+clickup-cli chat channel-create --name NAME [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
 clickup-cli chat channel-get <ID>
-clickup-cli chat channel-update <ID> [--name NAME] [--topic TEXT] [--visibility PUBLIC|PRIVATE]
+clickup-cli chat channel-update <ID> [--name NAME] [--topic TEXT] [--description TEXT] [--visibility PUBLIC|PRIVATE]
 clickup-cli chat channel-delete <ID>
 clickup-cli chat channel-followers <ID>
 clickup-cli chat channel-members <ID>

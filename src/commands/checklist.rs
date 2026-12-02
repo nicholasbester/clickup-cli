@@ -53,8 +53,8 @@ pub enum ChecklistCommands {
         /// New name
         #[arg(long)]
         name: Option<String>,
-        /// Mark as resolved (`--resolved` or `--resolved true`), or unresolved (`--resolved false`)
-        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        /// Mark as resolved (`--resolved` or `--resolved=true`), or unresolved (`--resolved=false`)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         resolved: Option<bool>,
         /// Assignee user ID
         #[arg(long)]

@@ -72,11 +72,12 @@ Lower-impact request differences from the spec (#161):
 - MCP `clickup_role_list` reads `custom_roles`, so it no longer always returns an empty list.
 
 ### Added
-- `--resolved [true|false]` on `comment update` and `checklist update-item`, so a comment or item can be un-resolved; a bare `--resolved` still means true.
+- `--resolved[=true|false]` on `comment update` and `checklist update-item`, so a comment or item can be un-resolved with `--resolved=false`; a bare `--resolved` still means true, wherever it appears.
 - New CLI flags:
   - `comment reply --notify-all`;
   - `time add-tags --tag-fg/--tag-bg`;
   - `chat channel-create --topic`;
+  - `chat channel-create`/`channel-update --description`;
   - `chat channel-create`/`channel-update --visibility`;
   - `goal add-kr --task-id/--list-id` (repeatable).
 - New MCP arguments:

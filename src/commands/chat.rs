@@ -24,6 +24,9 @@ pub enum ChatCommands {
         /// Channel topic
         #[arg(long)]
         topic: Option<String>,
+        /// Channel description
+        #[arg(long)]
+        description: Option<String>,
         /// Visibility: PUBLIC or PRIVATE (case-insensitive)
         #[arg(long, value_parser = normalize_channel_visibility)]
         visibility: Option<String>,
@@ -45,6 +48,9 @@ pub enum ChatCommands {
         /// New topic
         #[arg(long)]
         topic: Option<String>,
+        /// New description
+        #[arg(long)]
+        description: Option<String>,
         /// New visibility: PUBLIC or PRIVATE (case-insensitive)
         #[arg(long, value_parser = normalize_channel_visibility)]
         visibility: Option<String>,
@@ -207,11 +213,15 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
         ChatCommands::ChannelCreate {
             name,
             topic,
+            description,
             visibility,
         } => {
             let mut body = serde_json::json!({ "name": name });
             if let Some(t) = topic {
                 body["topic"] = serde_json::Value::String(t);
+            }
+            if let Some(d) = description {
+                body["description"] = serde_json::Value::String(d);
             }
             if let Some(v) = visibility {
                 body["visibility"] = serde_json::Value::String(v);
@@ -231,6 +241,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             id,
             name,
             topic,
+            description,
             visibility,
         } => {
             let mut body = serde_json::Map::new();
@@ -239,6 +250,9 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             }
             if let Some(t) = topic {
                 body.insert("topic".into(), serde_json::Value::String(t));
+            }
+            if let Some(d) = description {
+                body.insert("description".into(), serde_json::Value::String(d));
             }
             if let Some(v) = visibility {
                 body.insert("visibility".into(), serde_json::Value::String(v));

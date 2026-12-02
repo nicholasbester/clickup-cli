@@ -493,20 +493,20 @@ async fn comment_update_resolved_accepts_optional_value() {
         json!({}),
     )
     .await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/comment/c5",
+        json!({"comment_text": "x", "resolved": true}),
+        json!({}),
+    )
+    .await;
     clickup(dir.path(), &server)
         .args(["comment", "update", "c1", "--text", "x", "--resolved"])
         .assert()
         .success();
     clickup(dir.path(), &server)
-        .args([
-            "comment",
-            "update",
-            "c2",
-            "--text",
-            "x",
-            "--resolved",
-            "false",
-        ])
+        .args(["comment", "update", "c2", "--text", "x", "--resolved=false"])
         .assert()
         .success();
     clickup(dir.path(), &server)
@@ -518,6 +518,11 @@ async fn comment_update_resolved_accepts_optional_value() {
         .args(["comment", "update", "c4", "--resolved", "--text", "x"])
         .assert()
         .success();
+    // ...and before the positional id it does not swallow the id.
+    clickup(dir.path(), &server)
+        .args(["comment", "update", "--resolved", "c5", "--text", "x"])
+        .assert()
+        .success();
 }
 
 #[tokio::test]
@@ -525,15 +530,7 @@ async fn comment_update_resolved_rejects_non_bool() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
     clickup(dir.path(), &server)
-        .args([
-            "comment",
-            "update",
-            "c1",
-            "--text",
-            "x",
-            "--resolved",
-            "maybe",
-        ])
+        .args(["comment", "update", "c1", "--text", "x", "--resolved=maybe"])
         .assert()
         .code(1);
     no_requests(&server).await;
@@ -623,7 +620,7 @@ async fn chat_channel_create_sends_topic_and_uppercase_visibility() {
         &server,
         "POST",
         "/v3/workspaces/99/chat/channels",
-        json!({"name": "eng", "topic": "builds", "visibility": "PRIVATE"}),
+        json!({"name": "eng", "topic": "builds", "description": "CI chatter", "visibility": "PRIVATE"}),
         json!({"data": {"id": "ch1"}}),
     )
     .await;
@@ -636,7 +633,7 @@ async fn chat_channel_create_sends_topic_and_uppercase_visibility() {
             "--topic",
             "builds",
         ])
-        .args(["--visibility", "private"])
+        .args(["--visibility", "private", "--description", "CI chatter"])
         .assert()
         .success();
 }
@@ -649,13 +646,13 @@ async fn chat_channel_update_sends_uppercase_visibility() {
         &server,
         "PATCH",
         "/v3/workspaces/99/chat/channels/ch1",
-        json!({"topic": "t", "visibility": "PUBLIC"}),
+        json!({"topic": "t", "description": "d", "visibility": "PUBLIC"}),
         json!({"data": {"id": "ch1"}}),
     )
     .await;
     clickup(dir.path(), &server)
         .args(["chat", "channel-update", "ch1", "--topic", "t"])
-        .args(["--visibility", "Public"])
+        .args(["--visibility", "Public", "--description", "d"])
         .assert()
         .success();
 }
