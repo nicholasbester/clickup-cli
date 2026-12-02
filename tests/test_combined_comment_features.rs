@@ -74,9 +74,9 @@ async fn matrix(text: &str, markdown: bool, expected_ops: impl Fn(&str) -> Vec<V
                     .mount(&server)
                     .await;
                 let mut expected = json!({"comment":expected_ops(mode)});
-                // notify_all is a required field on task, list and view
-                // comment creation (#161).
-                if matches!(route, "task" | "list" | "view") {
+                // notify_all is a required field on task, list and view comment
+                // creation and on replies (#161).
+                if matches!(route, "task" | "list" | "view" | "reply") {
                     expected["notify_all"] = json!(false);
                 }
                 if mcp {

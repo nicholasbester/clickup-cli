@@ -23,7 +23,7 @@
 //! up to 500 items across N pages rather than truncating the first page to
 //! 500. A hard cap of 100 pages prevents runaway loops.
 
-use crate::client::ClickUpClient;
+use crate::client::{encode_query_value, ClickUpClient};
 use crate::error::CliError;
 use crate::Cli;
 use serde_json::Value;
@@ -97,7 +97,8 @@ where
 /// Cursor-based walker for v3 endpoints (`?cursor=X`, response carries
 /// `next_cursor: string` or empty). `build_path(Option<&str>)` returns the
 /// URL given an optional cursor. `items_keys` is the priority list of
-/// candidate response keys (e.g. `&["data", "channels"]`).
+/// candidate response keys (e.g. `&["data", "channels"]`). The cursor handed
+/// to `build_path` is already query-encoded, so callers concatenate it as-is.
 pub async fn walk_cursor<F>(
     cli: &Cli,
     client: &ClickUpClient,
@@ -112,7 +113,8 @@ where
     let mut pages_fetched = 0usize;
 
     loop {
-        let resp = client.get(&build_path(cursor.as_deref())).await?;
+        let encoded = cursor.as_deref().map(encode_query_value);
+        let resp = client.get(&build_path(encoded.as_deref())).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
         let next_cursor: Option<String> = resp
             .get("next_cursor")
@@ -148,7 +150,8 @@ where
 /// caller's boundary pair (the comment commands' local flags — they are not
 /// global args; see issue #91). `build_path(Option<i64>, Option<&str>)`
 /// returns the URL given an optional boundary pair. `items_key` is the
-/// response key (typically `"comments"`).
+/// response key (typically `"comments"`). The `start_id` handed to
+/// `build_path` is already query-encoded.
 pub async fn walk_start_id<F>(
     cli: &Cli,
     client: &ClickUpClient,
@@ -168,7 +171,13 @@ where
 
     loop {
         let resp = client
-            .get(&build_path(current_start, current_start_id.as_deref()))
+            .get(&build_path(
+                current_start,
+                current_start_id
+                    .as_deref()
+                    .map(encode_query_value)
+                    .as_deref(),
+            ))
             .await?;
         let items = extract_array(&resp, &[items_key, "data"]).unwrap_or_default();
         let count = items.len();

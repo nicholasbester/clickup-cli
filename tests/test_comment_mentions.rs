@@ -417,7 +417,7 @@ async fn assert_all_payloads(
                 } else {
                     plain_body.clone()
                 };
-                if action == "create" {
+                if action == "create" || action == "reply" {
                     expected["notify_all"] = json!(false);
                 }
                 if surface == "CLI" {

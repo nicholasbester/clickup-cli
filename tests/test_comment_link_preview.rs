@@ -43,8 +43,8 @@ async fn cli_link_preview_is_wired_on_create_update_and_reply() {
         let dir = TempDir::new().unwrap();
         let server = MockServer::start().await;
         let mut body = json!({"comment": [mention]});
-        // notify_all is a required field of comment creation (#161).
-        if args[0] == "create" {
+        // notify_all is a required field of comment creation and replies (#161).
+        if args[0] == "create" || args[0] == "reply" {
             body["notify_all"] = json!(false);
         }
         expect_body(&server, verb, endpoint, body).await;
@@ -72,8 +72,8 @@ async fn mcp_link_preview_is_wired_on_create_update_and_reply() {
         let dir = TempDir::new().unwrap();
         let server = MockServer::start().await;
         let mut body = json!({"comment": [card], "assignee": 7});
-        // notify_all is a required field of comment creation (#161).
-        if tool == "clickup_comment_create" {
+        // notify_all is a required field of comment creation and replies (#161).
+        if tool == "clickup_comment_create" || tool == "clickup_comment_reply" {
             body["notify_all"] = json!(false);
         }
         expect_body(&server, verb, endpoint, body).await;

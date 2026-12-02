@@ -18,15 +18,15 @@ pub enum WebhookCommands {
         /// Event(s) to subscribe to (can be repeated)
         #[arg(long = "event")]
         events: Vec<String>,
-        /// Scope to a specific space ID
+        /// Scope to a specific space ID (numeric)
         #[arg(long)]
-        space: Option<String>,
-        /// Scope to a specific folder ID
+        space: Option<i64>,
+        /// Scope to a specific folder ID (numeric)
         #[arg(long)]
-        folder: Option<String>,
-        /// Scope to a specific list ID
+        folder: Option<i64>,
+        /// Scope to a specific list ID (numeric)
         #[arg(long)]
-        list: Option<String>,
+        list: Option<i64>,
         /// Scope to a specific task ID
         #[arg(long)]
         task: Option<String>,
@@ -38,8 +38,9 @@ pub enum WebhookCommands {
         /// New endpoint URL
         #[arg(long)]
         endpoint: String,
-        /// Event(s) to subscribe to (can be repeated)
-        #[arg(long = "event")]
+        /// Event(s) to subscribe to (repeatable; at least one is required,
+        /// as the update replaces the webhook's event list)
+        #[arg(long = "event", required = true)]
         events: Vec<String>,
         /// Webhook status: active or inactive
         #[arg(long, default_value = "active")]
@@ -91,13 +92,13 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
                 "events": events,
             });
             if let Some(s) = space {
-                body["space_id"] = serde_json::Value::String(s);
+                body["space_id"] = serde_json::json!(s);
             }
             if let Some(f) = folder {
-                body["folder_id"] = serde_json::Value::String(f);
+                body["folder_id"] = serde_json::json!(f);
             }
             if let Some(l) = list {
-                body["list_id"] = serde_json::Value::String(l);
+                body["list_id"] = serde_json::json!(l);
             }
             if let Some(t) = task {
                 body["task_id"] = serde_json::Value::String(t);

@@ -1121,7 +1121,7 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scope": {"type": "string", "description": "Where to attach the view: 'space', 'folder', 'list', or 'team' (workspace-level 'Everything' view)."},
+                    "scope": {"type": "string", "enum": ["team", "space", "folder", "list"], "description": "Where to attach the view: 'space', 'folder', 'list', or 'team' (workspace-level 'Everything' view)."},
                     "scope_id": {"type": "string", "description": "ID of the scope object. For scope='space' use a space_id, for 'folder' a folder_id, for 'list' a list_id, for 'team' a workspace/team id (from clickup_workspace_list)."},
                     "name": {"type": "string", "description": "Display name for the view."},
                     "type": {"type": "string", "description": "View type: 'list', 'board', 'calendar', 'table', 'timeline', 'gantt', 'map', 'workload', 'activity', 'chat', 'mind_map', 'doc', or 'form'."}
@@ -1161,7 +1161,16 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "name": {"type": "string", "description": "Display name for the doc (shown in the doc tree)."},
-                    "parent": {"type": "object", "description": "Optional parent object to attach the doc under. Shape: { 'id': '<id>', 'type': <int> } where type is 4=space, 5=folder, 6=list, 7=everything, 12=workspace. Omit to create at the workspace root."}
+                    "parent": {
+                        "type": "object",
+                        "description": "Optional parent object to attach the doc under. Both fields are required: { 'id': '<id>', 'type': <int> } where type is 4=space, 5=folder, 6=list, 7=everything, 12=workspace. Omit to create at the workspace root.",
+                        "properties": {
+                            "id": {"type": "string", "description": "Parent ID."},
+                            "type": {"type": "integer", "enum": [4, 5, 6, 7, 12], "description": "Parent type: 4=space, 5=folder, 6=list, 7=everything, 12=workspace."}
+                        },
+                        "required": ["id", "type"]
+                    },
+                    "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE", "PERSONAL", "HIDDEN"], "description": "Optional doc visibility."}
                 },
                 "required": ["name"]
             }
@@ -1223,8 +1232,9 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "name": {"type": "string", "description": "Channel name (e.g. 'product-launch'). Must be unique within the workspace."},
-                    "description": {"type": "string", "description": "Optional channel topic/description shown in the header."},
-                    "visibility": {"type": "string", "description": "Channel visibility: 'public' (any workspace member can join) or 'private' (invite only). Defaults to 'public'."}
+                    "topic": {"type": "string", "description": "Optional channel topic shown in the header."},
+                    "description": {"type": "string", "description": "Optional channel description."},
+                    "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Channel visibility: PUBLIC (any workspace member can join) or PRIVATE (invite only). Defaults to PUBLIC."}
                 },
                 "required": ["name"]
             }
@@ -1243,14 +1253,16 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_chat_channel_update",
-            "description": "Rename a ClickUp chat channel or change its description. To change membership or visibility use the dedicated channel-members and channel-followers tools. Returns the updated channel object.",
+            "description": "Rename a ClickUp chat channel or change its topic, description or visibility. To change membership use the dedicated channel-members and channel-followers tools. Returns the updated channel object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Omit to use the default workspace from config."},
                     "channel_id": {"type": "string", "description": "ID of the channel to update. Obtain from clickup_chat_channel_list (field: id)."},
                     "name": {"type": "string", "description": "New display name for the channel. Must be unique within the workspace."},
-                    "description": {"type": "string", "description": "New channel description shown in the channel header."}
+                    "topic": {"type": "string", "description": "New channel topic shown in the channel header."},
+                    "description": {"type": "string", "description": "New channel description."},
+                    "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "New visibility: PUBLIC or PRIVATE."}
                 },
                 "required": ["channel_id"]
             }
@@ -1291,7 +1303,7 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "channel_id": {"type": "string", "description": "ID of the target channel. Obtain from clickup_chat_channel_list (field: id)."},
                     "content": {"type": "string", "description": "Message body. Supports markdown, @mentions (e.g. '@username'), and emoji."},
-                    "type": {"type": "string", "description": "Message subtype. Defaults to 'message' (a normal chat message). Use 'post' for a long-form post. ClickUp requires this field server-side."}
+                    "type": {"type": "string", "enum": ["message", "post"], "description": "Message subtype. Defaults to 'message' (a normal chat message). Use 'post' for a long-form post. ClickUp requires this field server-side."}
                 },
                 "required": ["channel_id", "content"]
             }
@@ -1317,8 +1329,8 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "user_ids": {
                         "type": "array",
-                        "items": {"type": "integer"},
-                        "description": "Numeric user IDs of the DM participants (excluding the caller). ClickUp permits up to 15 participants for a group DM. Obtain IDs from clickup_member_list or clickup_user_get."
+                        "items": {"type": "string"},
+                        "description": "User IDs of the DM participants (excluding the caller). ClickUp permits up to 15 participants for a group DM. Obtain IDs from clickup_member_list or clickup_user_get."
                     }
                 },
                 "required": ["user_ids"]
@@ -1337,9 +1349,9 @@ pub fn tool_list() -> Value {
                         "items": {"type": "string"},
                         "description": "Event names to subscribe to (e.g. ['taskCreated','taskUpdated','taskStatusUpdated','commentPosted']). Pass ['*'] to subscribe to every event ClickUp emits."
                     },
-                    "space_id": {"type": "string", "description": "Scope events to this space only. Mutually exclusive with folder_id/list_id/task_id."},
-                    "folder_id": {"type": "string", "description": "Scope events to this folder only. Mutually exclusive with space_id/list_id/task_id."},
-                    "list_id": {"type": "string", "description": "Scope events to this list only. Mutually exclusive with space_id/folder_id/task_id."},
+                    "space_id": {"type": ["integer", "string"], "description": "Numeric space ID. Scope events to this space only. Mutually exclusive with folder_id/list_id/task_id."},
+                    "folder_id": {"type": ["integer", "string"], "description": "Numeric folder ID. Scope events to this folder only. Mutually exclusive with space_id/list_id/task_id."},
+                    "list_id": {"type": ["integer", "string"], "description": "Numeric list ID. Scope events to this list only. Mutually exclusive with space_id/folder_id/task_id."},
                     "task_id": {"type": "string", "description": "Scope events to this task only. Mutually exclusive with space_id/folder_id/list_id."}
                 },
                 "required": ["endpoint", "events"]
@@ -1737,7 +1749,8 @@ pub fn tool_list() -> Value {
                     "text": {"type": "string", "description": "Reply body. To ping someone, write `@Display Name` (exact ClickUp username) or `<@user_id>`; these resolve to real tag ops. Unresolved @tokens stay plain text and notify nobody. Markdown is NOT rendered by ClickUp's v2 comment API unless markdown is true; without it, markdown syntax is stored as literal text."},
                     "markdown": {"type": "boolean", "description": "true = parse `text` as markdown and submit ClickUp rich formatting (bold/italic/code/links, lists, code blocks; headings render bold, blockquotes indent, unsupported constructs degrade to plain text). false or omitted = literal text."},
                     "link_preview": {"type": "string", "enum": ["inline", "card"], "description": "Turn bare HTTP(S) URLs in text into inline link mentions or preview cards. Works with or without markdown; Markdown links, images, code and mentions stay unchanged."},
-                    "assignee": {"type": "integer", "description": "Optional user ID to assign the reply to — they receive a notification. Obtain from clickup_member_list."}
+                    "assignee": {"type": "integer", "description": "Optional user ID to assign the reply to — they receive a notification. Obtain from clickup_member_list."},
+                    "notify_all": {"type": "boolean", "description": "true = also notify the reply's creator (watchers and assignees are always notified). Defaults to false."}
                 },
                 "required": ["comment_id", "text"]
             }
@@ -1923,7 +1936,9 @@ pub fn tool_list() -> Value {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "Tag names to apply. Created if they don't exist in the workspace's tag set."
-                    }
+                    },
+                    "tag_fg": {"type": "string", "description": "Foreground colour as a hex string (e.g. #FFFFFF), applied to every tag. Optional."},
+                    "tag_bg": {"type": "string", "description": "Background colour as a hex string (e.g. #000000), applied to every tag. Optional."}
                 },
                 "required": ["entry_ids", "tag_names"]
             }
@@ -2832,8 +2847,11 @@ async fn dispatch_tool(
         "clickup_time_start" => {
             let team_id = resolve_workspace(args)?;
             let mut body = json!({});
-            if let Some(task_id) = args.get("task_id").and_then(|v| v.as_str()) {
+            let mut custom_q = None;
+            if args.get("task_id").and_then(|v| v.as_str()).is_some() {
+                let (task_id, q) = resolve_task(args, "task_id")?;
                 body["tid"] = json!(task_id);
+                custom_q = q;
             }
             if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
                 body["description"] = json!(desc);
@@ -2841,7 +2859,10 @@ async fn dispatch_tool(
             if let Some(billable) = args.get("billable").and_then(|v| v.as_bool()) {
                 body["billable"] = json!(billable);
             }
-            let path = format!("/v2/team/{}/time_entries/start", team_id);
+            let path = match custom_q {
+                Some(q) => format!("/v2/team/{}/time_entries/start?{}", team_id, q),
+                None => format!("/v2/team/{}/time_entries/start", team_id),
+            };
             let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
             let data = resp.get("data").cloned().unwrap_or(resp);
             Ok(compact_items(
@@ -2873,8 +2894,13 @@ async fn dispatch_tool(
             if let Some(end_date) = args.get("end_date").and_then(|v| v.as_i64()) {
                 qs.push_str(&format!("&end_date={}", end_date));
             }
-            if let Some(task_id) = args.get("task_id").and_then(|v| v.as_str()) {
-                qs.push_str(&format!("&task_id={}", task_id));
+            if args.get("task_id").and_then(|v| v.as_str()).is_some() {
+                let (task_id, custom_q) = resolve_task(args, "task_id")?;
+                qs.push_str(&format!("&task_id={}", encode_query_value(&task_id)));
+                if let Some(q) = custom_q {
+                    qs.push('&');
+                    qs.push_str(&q);
+                }
             }
             let path = format!(
                 "/v2/team/{}/time_entries?{}",
@@ -3088,13 +3114,26 @@ async fn dispatch_tool(
                 .get("content")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let path = format!("/v3/workspaces/{}/docs/{}/pages?content_format=text/md&max_page_depth=-1&include_content={}", team_id, doc_id, content);
+            // Spec: /pages carries page content (max_page_depth +
+            // content_format only); /page_listing is the metadata listing.
+            // Neither takes include_content (#161).
+            let path = if content {
+                format!(
+                    "/v3/workspaces/{}/docs/{}/pages?max_page_depth=-1&content_format=text/md",
+                    team_id, doc_id
+                )
+            } else {
+                format!(
+                    "/v3/workspaces/{}/docs/{}/page_listing?max_page_depth=-1",
+                    team_id, doc_id
+                )
+            };
             let resp = client.get(&path).await.map_err(|e| e.to_string())?;
             let pages = resp
                 .get("pages")
                 .and_then(|p| p.as_array())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
             Ok(compact_items(&pages, &["id", "name"]))
         }
 
@@ -3731,8 +3770,11 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_i64())
                 .ok_or("Missing required parameter: duration")?;
             let mut body = json!({"start": start, "duration": duration});
-            if let Some(task_id) = args.get("task_id").and_then(|v| v.as_str()) {
+            let mut custom_q = None;
+            if args.get("task_id").and_then(|v| v.as_str()).is_some() {
+                let (task_id, q) = resolve_task(args, "task_id")?;
                 body["tid"] = json!(task_id);
+                custom_q = q;
             }
             if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
                 body["description"] = json!(desc);
@@ -3740,10 +3782,11 @@ async fn dispatch_tool(
             if let Some(billable) = args.get("billable").and_then(|v| v.as_bool()) {
                 body["billable"] = json!(billable);
             }
-            let resp = client
-                .post(&format!("/v2/team/{}/time_entries", team_id), &body)
-                .await
-                .map_err(|e| e.to_string())?;
+            let path = match custom_q {
+                Some(q) => format!("/v2/team/{}/time_entries?{}", team_id, q),
+                None => format!("/v2/team/{}/time_entries", team_id),
+            };
+            let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
             let data = resp.get("data").cloned().unwrap_or(resp);
             Ok(compact_items(
                 &[data],
@@ -3824,6 +3867,14 @@ async fn dispatch_tool(
                 .get("scope")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: scope")?;
+            // `scope` is spliced into the path; only the four documented
+            // view parents are valid.
+            if !matches!(scope, "team" | "space" | "folder" | "list") {
+                return Err(format!(
+                    "Invalid scope '{}'. Valid: team, space, folder, list",
+                    scope
+                ));
+            }
             let scope_id = args
                 .get("scope_id")
                 .and_then(|v| v.as_str())
@@ -3899,7 +3950,10 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: name")?;
             let mut body = json!({"name": name});
             if let Some(parent) = args.get("parent") {
-                body["parent"] = parent.clone();
+                body["parent"] = crate::commands::doc::validate_doc_parent(parent)?;
+            }
+            if let Some(vis) = args.get("visibility").and_then(|v| v.as_str()) {
+                body["visibility"] = json!(crate::commands::doc::normalize_doc_visibility(vis)?);
             }
             let resp = client
                 .post(&format!("/v3/workspaces/{}/docs", team_id), &body)
@@ -4065,11 +4119,15 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: name")?;
             let mut body = json!({"name": name});
+            if let Some(topic) = args.get("topic").and_then(|v| v.as_str()) {
+                body["topic"] = json!(topic);
+            }
             if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
                 body["description"] = json!(desc);
             }
             if let Some(vis) = args.get("visibility").and_then(|v| v.as_str()) {
-                body["visibility"] = json!(vis);
+                body["visibility"] =
+                    json!(crate::commands::chat::normalize_channel_visibility(vis)?);
             }
             let resp = client
                 .post(&format!("/v3/workspaces/{}/chat/channels", team_id), &body)
@@ -4110,8 +4168,15 @@ async fn dispatch_tool(
             if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
                 body["name"] = json!(name);
             }
+            if let Some(topic) = args.get("topic").and_then(|v| v.as_str()) {
+                body["topic"] = json!(topic);
+            }
             if let Some(desc) = args.get("description").and_then(|v| v.as_str()) {
                 body["description"] = json!(desc);
+            }
+            if let Some(vis) = args.get("visibility").and_then(|v| v.as_str()) {
+                body["visibility"] =
+                    json!(crate::commands::chat::normalize_channel_visibility(vis)?);
             }
             let resp = client
                 .patch(
@@ -4183,6 +4248,9 @@ async fn dispatch_tool(
                 .get("type")
                 .and_then(|v| v.as_str())
                 .unwrap_or("message");
+            if !matches!(msg_type, "message" | "post") {
+                return Err(format!("Invalid type '{}'. Valid: message, post", msg_type));
+            }
             let body = json!({"content": content, "type": msg_type});
             let resp = client
                 .post(
@@ -4218,10 +4286,22 @@ async fn dispatch_tool(
             let user_ids = args
                 .get("user_ids")
                 .and_then(|v| v.as_array())
-                .ok_or("Missing required parameter: user_ids (array of integers)")?;
+                .ok_or("Missing required parameter: user_ids (array of user id strings)")?;
             if user_ids.is_empty() {
                 return Err("user_ids must contain at least one user id".to_string());
             }
+            // Spec: user_ids is a string array; accept numbers too (#161).
+            let user_ids: Vec<String> = user_ids
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => Ok(s.clone()),
+                    Value::Number(n) => Ok(n.to_string()),
+                    other => Err(format!(
+                        "user_ids entries must be strings or numbers, got {}",
+                        other
+                    )),
+                })
+                .collect::<Result<_, _>>()?;
             let body = json!({"user_ids": user_ids});
             let resp = client
                 .post(
@@ -4244,14 +4324,19 @@ async fn dispatch_tool(
                 .get("events")
                 .ok_or("Missing required parameter: events")?;
             let mut body = json!({"endpoint": endpoint, "events": events});
-            if let Some(space_id) = args.get("space_id").and_then(|v| v.as_str()) {
-                body["space_id"] = json!(space_id);
-            }
-            if let Some(folder_id) = args.get("folder_id").and_then(|v| v.as_str()) {
-                body["folder_id"] = json!(folder_id);
-            }
-            if let Some(list_id) = args.get("list_id").and_then(|v| v.as_str()) {
-                body["list_id"] = json!(list_id);
+            // Spec: space_id / folder_id / list_id are integers; task_id
+            // stays a string (#161). Accept a number or a numeric string.
+            for key in ["space_id", "folder_id", "list_id"] {
+                match args.get(key) {
+                    None | Some(Value::Null) => {}
+                    Some(v) => {
+                        let id = v
+                            .as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                            .ok_or_else(|| format!("{} must be a numeric ID, got {}", key, v))?;
+                        body[key] = json!(id);
+                    }
+                }
             }
             if let Some(task_id) = args.get("task_id").and_then(|v| v.as_str()) {
                 body["task_id"] = json!(task_id);
@@ -4611,7 +4696,7 @@ async fn dispatch_tool(
                 .await
                 .map_err(|e| e.to_string())?;
             let roles = resp
-                .get("roles")
+                .get("custom_roles")
                 .and_then(|r| r.as_array())
                 .cloned()
                 .unwrap_or_default();
@@ -4874,6 +4959,12 @@ async fn dispatch_tool(
             if let Some(assignee) = args.get("assignee").and_then(|v| v.as_i64()) {
                 body["assignee"] = json!(assignee);
             }
+            // notify_all is a required field of Create Threaded Comment (#161).
+            let notify_all = args
+                .get("notify_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            body["notify_all"] = json!(notify_all);
             let resp = client
                 .post(&format!("/v2/comment/{}/reply", comment_id), &body)
                 .await
@@ -5183,10 +5274,21 @@ async fn dispatch_tool(
                 .get("tag_names")
                 .and_then(|v| v.as_array())
                 .ok_or("Missing required parameter: tag_names")?;
+            let tag_fg = args.get("tag_fg").and_then(|v| v.as_str());
+            let tag_bg = args.get("tag_bg").and_then(|v| v.as_str());
             let tags: Vec<Value> = tag_names
                 .iter()
                 .filter_map(|n| n.as_str())
-                .map(|n| json!({"name": n}))
+                .map(|n| {
+                    let mut tag = json!({"name": n});
+                    if let Some(fg) = tag_fg {
+                        tag["tag_fg"] = json!(fg);
+                    }
+                    if let Some(bg) = tag_bg {
+                        tag["tag_bg"] = json!(bg);
+                    }
+                    tag
+                })
                 .collect();
             let body = json!({"time_entry_ids": entry_ids, "tags": tags});
             client
