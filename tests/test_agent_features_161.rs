@@ -559,6 +559,9 @@ async fn api_rejects_bad_paths_and_bodies_without_sending() {
         vec!["api", "GET", "/v2/%2e/team"],
         vec!["api", "GET", "/v2/%2E/team"],
         vec!["api", "GET", "/v2/..%2fv2/team"],
+        vec!["api", "GET", "/v2/%252e%252e/v2/team"],
+        vec!["api", "GET", "/v2/%25252E%25252e/v2/team"],
+        vec!["api", "GET", "/v2/.%252e/v2/team"],
         vec!["api", "GET", "/v2/team?x=1"],
         vec!["api", "TRACE", "/v2/team"],
         vec!["api", "GET", "/v2/team", "--body", "{}"],
@@ -743,8 +746,19 @@ async fn mcp_clickup_api_rejects_encoded_dot_segments() {
                 "clickup_api",
                 json!({"method": "GET", "path": "/v2/team/.%2e/x"}),
             ),
+            call(
+                3,
+                "clickup_api",
+                json!({"method": "GET", "path": "/v2/%252e%252e/v2/team"}),
+            ),
+            call(
+                4,
+                "clickup_api",
+                json!({"method": "GET", "path": "/v2/team/%25252e/x"}),
+            ),
         ],
     );
+    assert_eq!(resps.len(), 4);
     for resp in &resps {
         assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
     }
@@ -778,6 +792,161 @@ async fn dry_run_api_redacts_nested_secrets() {
     assert_eq!(plan["body"]["email"], json!("a@b.c"));
     // `code` is only a secret on the OAuth exchange.
     assert_eq!(plan["body"]["code"], json!("keep"));
+}
+
+#[tokio::test]
+async fn dry_run_redaction_is_case_insensitive_and_covers_extra_keys() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "api", "POST", "/v2/team/99/user", "--body"])
+        .arg(
+            r#"{"Client_Secret":"cs1","PASSWORD":"pw1","refresh_token":"rt1","Api_Key":"ak1","secret":"sc1","Authorization":"au1","nested":[{"Refresh_Token":"rt2"}],"name":"visible"}"#,
+        )
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let stdout = stdout_of(&out);
+    for secret in ["cs1", "pw1", "rt1", "ak1", "sc1", "au1", "rt2"] {
+        assert!(!stdout.contains(secret), "{secret} leaked: {stdout}");
+    }
+    let plan = &json_lines(&stdout)[0];
+    assert_eq!(plan["body"]["Client_Secret"], json!("[REDACTED]"));
+    assert_eq!(plan["body"]["Authorization"], json!("[REDACTED]"));
+    assert_eq!(
+        plan["body"]["nested"][0]["Refresh_Token"],
+        json!("[REDACTED]")
+    );
+    assert_eq!(plan["body"]["name"], json!("visible"));
+}
+
+#[tokio::test]
+async fn dry_run_redacts_secret_query_values_in_plan_url() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "api", "POST", "/v2/oauth/token"])
+        .args([
+            "--query",
+            "client_id=cid",
+            "--query",
+            "Client_Secret=qs3cr3t",
+        ])
+        .args(["--query", "code=qc0de", "--query", "api_key=qk3y"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let stdout = stdout_of(&out);
+    for secret in ["qs3cr3t", "qc0de", "qk3y"] {
+        assert!(!stdout.contains(secret), "{secret} leaked: {stdout}");
+    }
+    let plan = &json_lines(&stdout)[0];
+    let url = plan["url"].as_str().unwrap();
+    assert!(
+        url.ends_with(
+            "/v2/oauth/token?client_id=cid&Client_Secret=[REDACTED]&code=[REDACTED]&api_key=[REDACTED]"
+        ),
+        "{url}"
+    );
+
+    // `code` in the query is only redacted on the OAuth exchange.
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "api", "POST", "/v2/team/99/user"])
+        .args(["--query", "code=keep", "--query", "token=tk9"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let plan = &json_lines(&stdout_of(&out))[0];
+    assert!(
+        plan["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/v2/team/99/user?code=keep&token=[REDACTED]"),
+        "{plan}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_dry_run_redacts_secret_query_values() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let resps = mcp(
+        dir.path(),
+        &server,
+        &["--dry-run"],
+        &[call(
+            1,
+            "clickup_api",
+            json!({"method": "POST", "path": "/v2/oauth/token",
+                   "query": {"client_secret": "ms3cr3t", "code": "mc0de"}}),
+        )],
+    );
+    let raw = resps[0].to_string();
+    assert!(!raw.contains("ms3cr3t"), "{raw}");
+    assert!(!raw.contains("mc0de"), "{raw}");
+    assert!(raw.contains("[REDACTED]"), "{raw}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dry_run_upload_plan_includes_extra_multipart_fields() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "attachment", "entity-upload"])
+        .arg(&file)
+        .args(["--task", "t1", "--filename", "renamed.txt"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let plan = &json_lines(&stdout_of(&out))[0];
+    let multipart = &plan["body"]["multipart"];
+    assert_eq!(multipart["file_name"], json!("report.txt"));
+    assert_eq!(multipart["size_bytes"], json!(5));
+    assert_eq!(multipart["fields"], json!({"filename": "renamed.txt"}));
+    assert!(!stdout_of(&out).contains("hello"));
+}
+
+#[tokio::test]
+async fn mcp_clickup_api_rejects_non_container_body() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, "POST", "/v2/task/t1/merge", json!({}), 0).await;
+    let bodies = [json!("text"), json!(42), json!(true)];
+    let requests: Vec<Value> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            call(
+                i as u64 + 1,
+                "clickup_api",
+                json!({"method": "POST", "path": "/v2/task/t1/merge", "body": body}),
+            )
+        })
+        .collect();
+    let resps = mcp(dir.path(), &server, &[], &requests);
+    assert_eq!(resps.len(), bodies.len());
+    for resp in &resps {
+        assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+        assert!(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("body must be a JSON object or array"),
+            "{resp}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

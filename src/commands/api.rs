@@ -109,13 +109,31 @@ fn percent_decode(seg: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Upper bound on decode passes in `is_dot_segment`. Each pass that changes
+/// the segment shortens it, so this only caps pathological inputs.
+const MAX_DECODE_PASSES: usize = 16;
+
 /// Whether a path segment is (or, once percent-decoded, contains) a `.` or
-/// `..` component, e.g. `..`, `%2e%2E`, `.%2e` or `..%2f`: a server or proxy
-/// that decodes the path could otherwise resolve it outside the API base.
+/// `..` component, e.g. `..`, `%2e%2E`, `.%2e`, `..%2f` or the
+/// double-encoded `%252e%252e`: a server or proxy chain that decodes the
+/// path (possibly more than once) could otherwise resolve it outside the
+/// API base. Every decode stage is checked, until decoding stops changing
+/// the segment.
 fn is_dot_segment(seg: &str) -> bool {
-    percent_decode(seg)
-        .split(['/', '\\'])
-        .any(|part| part == "." || part == "..")
+    let has_dot = |s: &str| s.split(['/', '\\']).any(|part| part == "." || part == "..");
+    let mut current = seg.to_string();
+    for _ in 0..MAX_DECODE_PASSES {
+        if has_dot(&current) {
+            return true;
+        }
+        let decoded = percent_decode(&current);
+        if decoded == current {
+            return false;
+        }
+        current = decoded;
+    }
+    // Still decoding after the cap: refuse rather than guess.
+    true
 }
 
 /// Build the `?k=v&...` suffix. Keys are kept verbatim (ClickUp uses
@@ -183,4 +201,33 @@ pub async fn execute(args: ApiArgs, cli: &Cli) -> Result<(), CliError> {
         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiply_encoded_dot_segments_are_rejected() {
+        for seg in [
+            "..",
+            ".",
+            "%2e%2e",
+            "%252e%252e",
+            "%25252E%25252e",
+            ".%252e",
+            "%252e",
+            "..%252f",
+        ] {
+            assert!(is_dot_segment(seg), "{seg} should be a dot segment");
+        }
+    }
+
+    #[test]
+    fn ordinary_and_percent_segments_are_allowed() {
+        for seg in ["team", "100%25", "a.b", "...", "%25", "v2", "%2e%2e%2e"] {
+            assert!(!is_dot_segment(seg), "{seg} should be allowed");
+        }
+        assert!(normalize_path("/v2/tag/100%25").is_ok());
+    }
 }

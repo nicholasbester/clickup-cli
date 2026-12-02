@@ -6113,6 +6113,9 @@ async fn dispatch_tool(
             }
             let query = crate::commands::api::build_query(&pairs).map_err(|e| e.to_string())?;
             let body = args.get("body").filter(|b| !b.is_null());
+            if body.is_some_and(|b| !b.is_object() && !b.is_array()) {
+                return Err("body must be a JSON object or array".to_string());
+            }
             if body.is_some() && method == reqwest::Method::GET {
                 return Err("body is not allowed with GET".to_string());
             }

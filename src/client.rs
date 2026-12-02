@@ -37,25 +37,66 @@ fn may_have_reached_server(e: &reqwest::Error) -> bool {
     !e.is_connect() && !e.is_builder()
 }
 
-/// Body keys whose values are secrets and must never appear in a dry-run
-/// plan, at any nesting depth (exact key match).
-const SECRET_BODY_KEYS: &[&str] = &["client_secret", "password", "access_token", "token"];
+/// Body and query keys whose values are secrets and must never appear in a
+/// dry-run plan, at any nesting depth (whole-key match, case-insensitive).
+const SECRET_KEYS: &[&str] = &[
+    "client_secret",
+    "password",
+    "access_token",
+    "refresh_token",
+    "token",
+    "api_key",
+    "secret",
+    "authorization",
+];
+
+const REDACTED: &str = "[REDACTED]";
+
+/// Whether `key` names a secret. `redact_code` adds the single-use OAuth
+/// authorization `code` (only a secret on `/v2/oauth/token`).
+fn is_secret_key(key: &str, redact_code: bool) -> bool {
+    SECRET_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || (redact_code && key.eq_ignore_ascii_case("code"))
+}
+
+/// Whether `path` is the OAuth code exchange, whose `code` is a secret.
+fn is_oauth_token_path(path: &str) -> bool {
+    request_path(path).trim_end_matches('/') == "/v2/oauth/token"
+}
 
 /// Replace secret values (e.g. the OAuth `client_secret`) anywhere in a
 /// planned body. For the OAuth code exchange (`/v2/oauth/token`) the
 /// single-use authorization `code` is redacted too.
 fn redact_secrets(mut body: serde_json::Value, path: &str) -> serde_json::Value {
-    let oauth = request_path(path).trim_end_matches('/') == "/v2/oauth/token";
-    redact_value(&mut body, oauth);
+    redact_value(&mut body, is_oauth_token_path(path));
     body
+}
+
+/// Redact the values of secret query parameters in `path` (same keys and
+/// rules as the body), so a planned URL never carries them.
+fn redact_query(path: &str) -> String {
+    let Some((base, query)) = path.split_once('?') else {
+        return path.to_string();
+    };
+    let redact_code = is_oauth_token_path(path);
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if is_secret_key(key, redact_code) => {
+                format!("{}={}", key, REDACTED)
+            }
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{}?{}", base, parts.join("&"))
 }
 
 fn redact_value(value: &mut serde_json::Value, redact_code: bool) {
     match value {
         serde_json::Value::Object(obj) => {
             for (key, v) in obj.iter_mut() {
-                if SECRET_BODY_KEYS.contains(&key.as_str()) || (redact_code && key == "code") {
-                    *v = serde_json::Value::String("[REDACTED]".into());
+                if is_secret_key(key, redact_code) {
+                    *v = serde_json::Value::String(REDACTED.into());
                 } else {
                     redact_value(v, redact_code);
                 }
@@ -149,11 +190,13 @@ impl ClickUpClient {
     /// `Ok(Some(response))` when dry-run intercepted it (the synthetic
     /// response is returned to the caller instead), or an error in read-only
     /// mode. Headers (and so the token) are never part of a plan entry.
+    /// `body` is only evaluated when a plan entry is actually built, so a
+    /// live write pays nothing for it.
     fn gate_write(
         &self,
         method: &reqwest::Method,
         path: &str,
-        body: serde_json::Value,
+        body: impl FnOnce() -> serde_json::Value,
         synthetic: serde_json::Value,
     ) -> Result<Option<serde_json::Value>, CliError> {
         if self.read_only {
@@ -166,19 +209,22 @@ impl ClickUpClient {
                 status: 0,
             });
         }
-        let entry = serde_json::json!({
-            "method": method.as_str(),
-            "url": format!("{}{}", self.base_url, path),
-            "body": redact_secrets(body, path),
-        });
+        let entry = || {
+            serde_json::json!({
+                "method": method.as_str(),
+                "url": format!("{}{}", self.base_url, redact_query(path)),
+                "body": redact_secrets(body(), path),
+            })
+        };
         match &self.dry_run {
             DryRun::Off => Ok(None),
             DryRun::Print => {
-                println!("{}", entry);
+                println!("{}", entry());
                 crate::output::record_dry_run_write();
                 Ok(Some(synthetic))
             }
             DryRun::Collect(plan) => {
+                let entry = entry();
                 plan.lock().unwrap().push(entry);
                 Ok(Some(synthetic))
             }
@@ -268,7 +314,7 @@ impl ClickUpClient {
         // queries such as the audit-log POST run under --read-only and
         // --dry-run; everything else is gated.
         if !replayable {
-            let plan_body = body.cloned().unwrap_or(serde_json::Value::Null);
+            let plan_body = || body.cloned().unwrap_or(serde_json::Value::Null);
             if let Some(synthetic) =
                 self.gate_write(&method, path, plan_body, serde_json::json!({}))?
             {
@@ -470,14 +516,23 @@ impl ClickUpClient {
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(CliError::IoError)?;
-        // Plans describe the file, never its bytes.
-        let plan_body = serde_json::json!({
-            "multipart": {
+        // Plans describe the file, never its bytes, plus any extra text
+        // parts (secret-named ones are redacted like body keys).
+        let plan_body = || {
+            let mut multipart = serde_json::json!({
                 "field": "attachment",
                 "file_name": file_name,
                 "size_bytes": file_bytes.len(),
+            });
+            if !fields.is_empty() {
+                let extra: serde_json::Map<String, serde_json::Value> = fields
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), serde_json::json!(value)))
+                    .collect();
+                multipart["fields"] = serde_json::Value::Object(extra);
             }
-        });
+            serde_json::json!({ "multipart": multipart })
+        };
         let synthetic = serde_json::json!({
             "url": format!("{}{}", DRY_RUN_UPLOAD_URL_PREFIX, encode_path_segment(&file_name)),
         });
