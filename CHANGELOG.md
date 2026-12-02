@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-02
+
 ### Fixed
 - Writes are no longer retried after a 5xx (#161). ClickUp can apply a POST/PUT/PATCH/DELETE and still answer 5xx, so the old 4-attempt backoff could create duplicate tasks, comments or time entries. Only reads are retried now (GET/HEAD, plus the read-only `audit-log query` POST); a failed write (5xx, timeout, or a connection dropped after the request was sent, including `attachment upload`/`doc embed-image`) exits with a "not retried … check its current state before repeating it" message. 429 is still retried once for every method.
 - `--output csv` quotes fields per RFC 4180 (commas, double quotes, CR/LF), so multi-value cells such as several assignees no longer shift the following columns (#161).
@@ -387,7 +389,8 @@ Lower-impact request differences from the spec (#161):
 Release notes for 0.6.7 and earlier are auto-generated from commit history on the
 [GitHub Releases page](https://github.com/nicholasbester/clickup-cli/releases).
 
-[Unreleased]: https://github.com/nicholasbester/clickup-cli/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/nicholasbester/clickup-cli/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.16.0...v0.17.0
