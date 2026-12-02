@@ -90,7 +90,7 @@ pub fn normalize_path(raw: &str) -> Result<String, CliError> {
 }
 
 /// Percent-decode a path segment (invalid escapes are kept verbatim).
-fn percent_decode(seg: &str) -> String {
+pub(crate) fn percent_decode(seg: &str) -> String {
     let bytes = seg.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -63,8 +63,24 @@ fn is_secret_key(key: &str, redact_code: bool) -> bool {
 fn is_oauth_token_path(path: &str) -> bool {
     let p = request_path(path);
     let p = p.split(';').next().unwrap_or(&p);
-    p.trim_end_matches('/')
+    // Decode so an encoded spelling (`/v2/oauth/%74oken`) still matches.
+    crate::commands::api::percent_decode(p)
+        .trim_end_matches('/')
         .eq_ignore_ascii_case("/v2/oauth/token")
+}
+
+/// A reqwest error for the user without its URL (which may carry secret
+/// query values), plus its cause chain (refused, timed out, DNS, ...).
+fn describe_transport_error(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut message = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// Replace secret values (e.g. the OAuth `client_secret`) anywhere in a
@@ -284,7 +300,10 @@ impl ClickUpClient {
         }
 
         let body_text = resp.text().await.map_err(|e| CliError::ClientError {
-            message: format!("Failed to read response body: {}", e),
+            message: format!(
+                "Failed to read response body: {}",
+                describe_transport_error(e)
+            ),
             status,
         })?;
 
@@ -355,7 +374,7 @@ impl ClickUpClient {
                 let mut message = format!(
                     "Request failed for {}: {}",
                     redact_query(path),
-                    e.without_url()
+                    describe_transport_error(e)
                 );
                 if !replayable && reached {
                     message.push_str(WRITE_STATE_UNKNOWN);
@@ -579,7 +598,7 @@ impl ClickUpClient {
                 let mut message = format!(
                     "Upload failed for {}: {}",
                     redact_query(path),
-                    e.without_url()
+                    describe_transport_error(e)
                 );
                 if reached {
                     message.push_str(WRITE_STATE_UNKNOWN);

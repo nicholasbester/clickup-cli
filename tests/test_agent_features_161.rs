@@ -1094,3 +1094,21 @@ async fn read_only_upload_refuses_before_reading_the_file() {
     let stderr = stderr_of(&out);
     assert!(stderr.contains("read-only"), "{stderr}");
 }
+
+#[tokio::test]
+async fn dry_run_redacts_oauth_code_on_param_and_encoded_paths() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for path in ["/v2/oauth/token;x=1/", "/v2/oauth/%74oken"] {
+        let out = clickup(dir.path(), &server)
+            .args(["--dry-run", "api", "POST", path])
+            .args(["--body", r#"{"code":"C0DE"}"#])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let stdout = stdout_of(&out);
+        assert!(!stdout.contains("C0DE"), "{path}: {stdout}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
