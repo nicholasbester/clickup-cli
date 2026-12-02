@@ -139,7 +139,7 @@ pub enum ChatCommands {
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         text: String,
         /// Message type: message or post
-        #[arg(long, default_value = "message")]
+        #[arg(long, default_value = "message", value_parser = ["message", "post"])]
         r#type: String,
     },
     /// Get users tagged in a message

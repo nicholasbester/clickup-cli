@@ -429,7 +429,7 @@ pub fn tool_list() -> Value {
                     "markdown": {"type": "boolean", "description": "true = parse `text` as markdown and submit ClickUp rich formatting (bold/italic/code/links, lists, code blocks; headings render bold, blockquotes indent, unsupported constructs degrade to plain text). false or omitted = literal text."},
                     "link_preview": {"type": "string", "enum": ["inline", "card"], "description": "Turn bare HTTP(S) URLs in text into inline link mentions or preview cards. Works with or without markdown; Markdown links, images, code and mentions stay unchanged."},
                     "assignee": {"type": "integer", "description": "Optional user ID to assign the comment to — they will receive a notification. Obtain from clickup_member_list."},
-                    "notify_all": {"type": "boolean", "description": "true = send a notification to every assignee of the task; false or omitted = only notify people mentioned or the explicit assignee."}
+                    "notify_all": {"type": "boolean", "description": "true = also notify the comment's creator (watchers and assignees are always notified). Defaults to false."}
                 },
                 "required": ["task_id", "text"]
             }
@@ -1631,7 +1631,7 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "task_id": {"type": "string", "description": "ID of the task. Obtain from clickup_task_list (field: id)."},
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
-                    "user_id": {"type": "integer", "description": "Numeric ID of the user whose estimate to set. Omit to set task-level estimate."},
+                    "user_id": {"type": ["integer", "string"], "description": "Numeric ID of the user whose estimate to set, or \"unassigned\" for the unassigned bucket. Omit to set task-level estimate."},
                     "time_estimate": {"type": "integer", "description": "Estimated effort in milliseconds (e.g. 3600000 = 1 hour, 28800000 = 8 hours)."}
                 },
                 "required": ["task_id", "time_estimate"]
@@ -2203,7 +2203,7 @@ pub fn tool_list() -> Value {
                     "end_time": {"type": "integer", "description": "Inclusive upper bound as a Unix timestamp in milliseconds. Maps to filter.endTime."},
                     "page_rows": {"type": "integer", "minimum": 1, "description": "Pagination page size. Maps to pagination.pageRows."},
                     "page_timestamp": {"type": "integer", "description": "Boundary timestamp (Unix ms) — pass the previous response's `pagination.next_page_timestamp` to continue. Maps to pagination.pageTimestamp. Omit for the first page."},
-                    "page_direction": {"type": "string", "enum": ["before", "after"], "description": "Direction to walk relative to `page_timestamp`: before for older events (the usual choice), after for newer. Maps to pagination.pageDirection. NEXT/PREVIOUS are accepted as aliases for after/before."},
+                    "page_direction": {"type": "string", "enum": ["before", "after"], "description": "Direction to walk relative to `page_timestamp`: before for older events (the usual choice), after for newer. Maps to pagination.pageDirection."},
                     "limit": {"type": "integer", "minimum": 1, "description": "Cap total items returned. With all=true this caps across pages; otherwise it caps the single page."},
                     "all": {"type": "boolean", "description": "true = auto-fetch pages in the chosen direction until the server returns an empty page or limit is reached (hard cap 100 pages); false or omitted = fetch one page only."}
                 },
@@ -4622,7 +4622,17 @@ async fn dispatch_tool(
             // Resolve once so the message + URL both see the normalised id and
             // any custom-task-id query fragment lands on the v2 path.
             let (task_id, custom_query) = resolve_task(args, "task_id")?;
-            let user_id = args.get("user_id").and_then(|v| v.as_i64());
+            // Integer, numeric string or "unassigned"; anything else is an
+            // error rather than a silent fall-through to the task-level path.
+            const BAD_USER_ID: &str = "user_id must be an integer user id or \"unassigned\"";
+            let user_id = match args.get("user_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(n)) => Some(json!(n.as_i64().ok_or(BAD_USER_ID)?)),
+                Some(Value::String(s)) => {
+                    Some(crate::commands::task::estimate_assignee(s).map_err(|_| BAD_USER_ID)?)
+                }
+                Some(_) => return Err(BAD_USER_ID.to_string()),
+            };
             let time_estimate = args
                 .get("time_estimate")
                 .and_then(|v| v.as_i64())
@@ -5009,6 +5019,9 @@ async fn dispatch_tool(
                 .get("type")
                 .and_then(|v| v.as_str())
                 .unwrap_or("message");
+            if !matches!(msg_type, "message" | "post") {
+                return Err(format!("Invalid type '{}'. Valid: message, post", msg_type));
+            }
             // `type` is required by the replies endpoint (#161).
             let body = json!({"content": text, "type": msg_type});
             let resp = client

@@ -110,6 +110,59 @@ async fn mcp_set_estimate_user_sends_spec_array() {
     assert!(!is_tool_error(&rpc), "{rpc}");
 }
 
+#[tokio::test]
+async fn mcp_set_estimate_accepts_unassigned_and_numeric_string() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    expect(
+        &server,
+        "PATCH",
+        "/v3/workspaces/99/tasks/abc/time_estimates_by_user",
+        json!([{"assignee": "unassigned", "time": 60000}]),
+        json!({"data": {}}),
+    )
+    .await;
+    expect(
+        &server,
+        "PATCH",
+        "/v3/workspaces/99/tasks/def/time_estimates_by_user",
+        json!([{"assignee": 7, "time": 60000}]),
+        json!({"data": {}}),
+    )
+    .await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_task_set_estimate",
+        json!({"task_id": "abc", "user_id": "unassigned", "time_estimate": 60000}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_task_set_estimate",
+        json!({"task_id": "def", "user_id": "7", "time_estimate": 60000}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn mcp_set_estimate_rejects_bad_user_id_without_falling_back() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for bad in [json!("alice"), json!(1.5), json!(true)] {
+        let rpc = mcp_call(
+            dir.path(),
+            &server,
+            "clickup_task_set_estimate",
+            json!({"task_id": "abc", "user_id": bad, "time_estimate": 60000}),
+        );
+        assert!(is_tool_error(&rpc), "{bad}: {rpc}");
+    }
+    // In particular, no v2 task-level PUT was sent instead.
+    no_requests(&server).await;
+}
+
 // ── time update ─────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -420,6 +473,24 @@ async fn mcp_chat_reply_send_includes_type() {
         json!({"message_id": "m1", "text": "hi", "type": "post"}),
     );
     assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn chat_reply_send_rejects_unknown_type_locally() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    clickup(dir.path(), &server)
+        .args(["chat", "reply-send", "m1", "--text", "hi", "--type", "pst"])
+        .assert()
+        .code(1);
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_chat_reply_send",
+        json!({"message_id": "m1", "text": "hi", "type": "pst"}),
+    );
+    assert!(is_tool_error(&rpc), "{rpc}");
+    no_requests(&server).await;
 }
 
 // ── comment create --list / --view ──────────────────────────────────────
