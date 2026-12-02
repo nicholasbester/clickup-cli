@@ -54,6 +54,53 @@ pub fn parse_due_date(input: &str) -> Result<DueDate, CliError> {
     parse_due_date_in(input, &TimeZone::system())
 }
 
+/// Which end of a date range a filter value bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeBound {
+    /// Inclusive lower bound: a bare `YYYY-MM-DD` means the first instant of
+    /// that local day.
+    Start,
+    /// Inclusive upper bound: a bare `YYYY-MM-DD` means the last millisecond
+    /// of that local day.
+    End,
+}
+
+/// Parse a date-range filter value (e.g. `time list --start-date`) to Unix ms
+/// using the machine's local timezone. Accepts the same forms as
+/// [`parse_due_date`]; only a bare `YYYY-MM-DD` differs, covering the whole
+/// local day (start of day for [`RangeBound::Start`], end of day for
+/// [`RangeBound::End`]) instead of anchoring at noon.
+pub fn parse_range_bound(input: &str, bound: RangeBound) -> Result<i64, CliError> {
+    parse_range_bound_in(input, bound, &TimeZone::system())
+}
+
+/// [`parse_range_bound`] with an explicit zone for naive inputs.
+pub fn parse_range_bound_in(
+    input: &str,
+    bound: RangeBound,
+    tz: &TimeZone,
+) -> Result<i64, CliError> {
+    if let Ok(date) = Date::strptime("%Y-%m-%d", input.trim()) {
+        // Local midnight with jiff's "compatible" disambiguation: a DST gap
+        // that swallows midnight resolves forward to the first real instant
+        // of the day.
+        let day = match bound {
+            RangeBound::Start => date,
+            RangeBound::End => date.tomorrow().map_err(|_| invalid(input))?,
+        };
+        let ms = day
+            .to_zoned_datetime(tz.clone())
+            .map_err(|_| invalid(input))?
+            .timestamp()
+            .as_millisecond();
+        return Ok(match bound {
+            RangeBound::Start => ms,
+            RangeBound::End => ms - 1,
+        });
+    }
+    parse_due_date_in(input, tz).map(|d| d.ms)
+}
+
 /// Wall-clock layouts accepted after the date, with and without seconds and
 /// with either `T` or a space as the separator.
 const NAIVE_FORMATS: [&str; 4] = [
@@ -256,6 +303,23 @@ mod tests {
                 "{bad} should be rejected, got {err}"
             );
         }
+    }
+
+    #[test]
+    fn range_bounds_cover_the_whole_local_day() {
+        let tz = new_york_std();
+        let start = parse_range_bound_in("2026-12-31", RangeBound::Start, &tz).unwrap();
+        assert_eq!(start, NY_MIDNIGHT_2026_12_31);
+        let end = parse_range_bound_in("2026-12-31", RangeBound::End, &tz).unwrap();
+        assert_eq!(end, NY_MIDNIGHT_2026_12_31 + 24 * 3_600_000 - 1);
+        // Non-date-only forms behave exactly like due dates.
+        let exact = parse_range_bound_in("2026-12-31T09:30", RangeBound::End, &tz).unwrap();
+        assert_eq!(exact, NY_MIDNIGHT_2026_12_31 + (9 * 3600 + 30 * 60) * 1000);
+        assert_eq!(
+            parse_range_bound_in("1798693200000", RangeBound::Start, &tz).unwrap(),
+            1_798_693_200_000
+        );
+        assert!(parse_range_bound_in("tomorrow", RangeBound::Start, &tz).is_err());
     }
 
     #[test]

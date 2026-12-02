@@ -49,7 +49,7 @@
 //! pagination input, then [`page_dispatch`] / [`cursor_dispatch`] /
 //! [`start_id_dispatch`] / [`body_pagination_dispatch`] to run the fetch loop.
 
-use crate::client::ClickUpClient;
+use crate::client::{encode_query_value, ClickUpClient};
 use crate::output::compact_items;
 use serde_json::{json, Value};
 
@@ -296,7 +296,8 @@ where
 /// query when None. `items_keys` is the list of candidate response keys to
 /// extract the array from; first match wins. Typical: `&["data", "<legacy>"]`
 /// where `<legacy>` is the pre-v3 key (`"channels"`, `"replies"`, etc.) for
-/// back-compat with any older envelope shape.
+/// back-compat with any older envelope shape. The cursor handed to
+/// `build_path` is already query-encoded, so callers concatenate it as-is.
 pub async fn cursor_dispatch<F>(
     args: &CursorArgs,
     client: &ClickUpClient,
@@ -316,7 +317,8 @@ where
     let mut pages_fetched = 0usize;
 
     loop {
-        let path = build_path(cursor.as_deref());
+        let encoded = cursor.as_deref().map(encode_query_value);
+        let path = build_path(encoded.as_deref());
         let resp = client.get(&path).await.map_err(|e| e.to_string())?;
 
         let items = extract_array(&resp, items_keys).unwrap_or_default();
@@ -388,6 +390,7 @@ const START_ID_PAGE_HINT: usize = 25;
 /// Some, or no pagination query when both are None. (ClickUp requires the
 /// params as a pair — passing only one is a caller bug.) `items_key` is the
 /// response array's field name (`"comments"` for both comment endpoints).
+/// The `start_id` handed to `build_path` is already query-encoded.
 ///
 /// The next-page boundary is derived from the LAST item in the returned
 /// array: its `date` field (a stringified unix-ms timestamp) becomes the
@@ -419,7 +422,8 @@ where
     let mut pages_fetched = 0usize;
 
     loop {
-        let path = build_path(current_start, current_start_id.as_deref());
+        let encoded = current_start_id.as_deref().map(encode_query_value);
+        let path = build_path(current_start, encoded.as_deref());
         let resp = client.get(&path).await.map_err(|e| e.to_string())?;
         let items = extract_array(&resp, &[items_key, "data"]).unwrap_or_default();
         let count = items.len();
