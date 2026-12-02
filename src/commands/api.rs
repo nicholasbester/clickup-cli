@@ -164,7 +164,13 @@ pub fn build_query<S: AsRef<str>>(pairs: &[(S, S)]) -> Result<String, CliError> 
 
 /// Parse `--body` as JSON.
 pub fn parse_body(raw: &str) -> Result<serde_json::Value, CliError> {
-    serde_json::from_str(raw).map_err(|e| invalid(format!("--body is not valid JSON: {}", e)))
+    let body: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| invalid(format!("--body is not valid JSON: {}", e)))?;
+    // Same rule as MCP `clickup_api`: ClickUp bodies are objects or arrays.
+    if !(body.is_object() || body.is_array()) {
+        return Err(invalid("--body must be a JSON object or array".to_string()));
+    }
+    Ok(body)
 }
 
 pub async fn execute(args: ApiArgs, cli: &Cli) -> Result<(), CliError> {

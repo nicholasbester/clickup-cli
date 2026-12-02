@@ -61,7 +61,10 @@ fn is_secret_key(key: &str, redact_code: bool) -> bool {
 
 /// Whether `path` is the OAuth code exchange, whose `code` is a secret.
 fn is_oauth_token_path(path: &str) -> bool {
-    request_path(path).trim_end_matches('/') == "/v2/oauth/token"
+    let p = request_path(path);
+    let p = p.split(';').next().unwrap_or(&p);
+    p.trim_end_matches('/')
+        .eq_ignore_ascii_case("/v2/oauth/token")
 }
 
 /// Replace secret values (e.g. the OAuth `client_secret`) anywhere in a
@@ -82,7 +85,8 @@ fn redact_query(path: &str) -> String {
     let parts: Vec<String> = query
         .split('&')
         .map(|pair| match pair.split_once('=') {
-            Some((key, _)) if is_secret_key(key, redact_code) => {
+            // `token[]` / `token[0]` style keys name the same parameter.
+            Some((key, _)) if is_secret_key(key.split('[').next().unwrap_or(key), redact_code) => {
                 format!("{}={}", key, REDACTED)
             }
             _ => pair.to_string(),
@@ -192,13 +196,8 @@ impl ClickUpClient {
     /// mode. Headers (and so the token) are never part of a plan entry.
     /// `body` is only evaluated when a plan entry is actually built, so a
     /// live write pays nothing for it.
-    fn gate_write(
-        &self,
-        method: &reqwest::Method,
-        path: &str,
-        body: impl FnOnce() -> serde_json::Value,
-        synthetic: serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, CliError> {
+    /// Under --read-only, refuse a write before anything else happens.
+    fn refuse_if_read_only(&self, method: &reqwest::Method, path: &str) -> Result<(), CliError> {
         if self.read_only {
             return Err(CliError::ClientError {
                 message: format!(
@@ -209,6 +208,17 @@ impl ClickUpClient {
                 status: 0,
             });
         }
+        Ok(())
+    }
+
+    fn gate_write(
+        &self,
+        method: &reqwest::Method,
+        path: &str,
+        body: impl FnOnce() -> serde_json::Value,
+        synthetic: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, CliError> {
+        self.refuse_if_read_only(method, path)?;
         let entry = || {
             serde_json::json!({
                 "method": method.as_str(),
@@ -339,8 +349,15 @@ impl ClickUpClient {
             }
 
             let resp = req.send().await.map_err(|e| {
-                let mut message = format!("Request failed: {}", e);
-                if !replayable && may_have_reached_server(&e) {
+                let reached = may_have_reached_server(&e);
+                // reqwest's message embeds the full URL; show the path with
+                // secret query values redacted instead.
+                let mut message = format!(
+                    "Request failed for {}: {}",
+                    redact_query(path),
+                    e.without_url()
+                );
+                if !replayable && reached {
                     message.push_str(WRITE_STATE_UNKNOWN);
                 }
                 CliError::ClientError { message, status: 0 }
@@ -513,6 +530,9 @@ impl ClickUpClient {
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_string();
+        // Refuse under --read-only before touching the file, so the user
+        // sees the read-only error rather than an unrelated IO error.
+        self.refuse_if_read_only(&reqwest::Method::POST, path)?;
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(CliError::IoError)?;
@@ -555,8 +575,13 @@ impl ClickUpClient {
             .send()
             .await
             .map_err(|e| {
-                let mut message = format!("Upload failed: {}", e);
-                if may_have_reached_server(&e) {
+                let reached = may_have_reached_server(&e);
+                let mut message = format!(
+                    "Upload failed for {}: {}",
+                    redact_query(path),
+                    e.without_url()
+                );
+                if reached {
                     message.push_str(WRITE_STATE_UNKNOWN);
                 }
                 CliError::ClientError { message, status: 0 }

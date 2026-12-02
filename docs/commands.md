@@ -623,7 +623,7 @@ clickup-cli api PUT /v2/task/abc --body @body.json
 clickup-cli api DELETE /v2/task/abc --dry-run
 ```
 
-`PATH` is relative to the API base and must start with `/v2/` or `/api/v3/` (`/api/v2/` and `/v3/` are accepted too). Absolute URLs, query strings in `PATH`, `..` segments and whitespace are rejected (exit 1). `--query KEY=VALUE` is repeatable; values are percent-encoded. `--body` takes JSON, `@file` or `@-` (stdin) and is not allowed with GET. The raw JSON response is printed (`--output json-compact` prints it on one line).
+`PATH` is relative to the API base and must start with `/v2/` or `/api/v3/` (`/api/v2/` and `/v3/` are accepted too). Absolute URLs, query strings in `PATH`, `.`/`..` segments (also percent-encoded, at any depth) and whitespace are rejected (exit 1). `--query KEY=VALUE` is repeatable; values are percent-encoded. `--body` takes a JSON object or array, `@file` or `@-` (stdin) and is not allowed with GET. The raw JSON response is printed (`--output json-compact` prints it on one line).
 
 ---
 

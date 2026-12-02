@@ -1014,3 +1014,83 @@ async fn mcp_dry_run_returns_plan_and_sends_no_write() {
     let text = result_text(&resps[0]);
     assert_eq!(text[0]["username"], "me");
 }
+
+// ── Round-3 hardening ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn dry_run_redacts_oauth_code_case_insensitively_and_bracket_keys() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "api", "POST", "/v2/OAuth/Token"])
+        .args(["--body", r#"{"code":"C0DE","client_id":"cid"}"#])
+        .args(["--query", "token[]=T0K"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let stdout = stdout_of(&out);
+    assert!(!stdout.contains("C0DE"), "{stdout}");
+    assert!(!stdout.contains("T0K"), "{stdout}");
+    assert!(stdout.contains("cid"), "{stdout}");
+}
+
+#[test]
+fn transport_error_does_not_echo_secret_query_values() {
+    let dir = TempDir::new().unwrap();
+    let out = Command::cargo_bin("clickup-cli")
+        .unwrap()
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+        .env("CLICKUP_API_URL", "http://127.0.0.1:1")
+        .env("CLICKUP_TOKEN", TOKEN)
+        .env("CLICKUP_WORKSPACE", "99")
+        .env("CLICKUP_GIT_DETECT", "0")
+        .env_remove("CLICKUP_DRY_RUN")
+        .env_remove("CLICKUP_READ_ONLY")
+        .args(["--timeout", "5", "api", "POST", "/v2/oauth/token"])
+        .args([
+            "--query",
+            "client_secret=QS3CR3T",
+            "--query",
+            "client_id=cid",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = stderr_of(&out);
+    assert!(!stderr.contains("QS3CR3T"), "{stderr}");
+    assert!(stderr.contains("/v2/oauth/token"), "{stderr}");
+}
+
+#[tokio::test]
+async fn api_body_must_be_object_or_array() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for body in ["42", r#""x""#, "true", "null"] {
+        clickup(dir.path(), &server)
+            .args(["api", "POST", "/v2/team/99/thing", "--body", body])
+            .assert()
+            .code(1);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn read_only_upload_refuses_before_reading_the_file() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--read-only", "attachment", "upload", "missing-file.txt"])
+        .args(["--task", "t1"])
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let stderr = stderr_of(&out);
+    assert!(stderr.contains("read-only"), "{stderr}");
+}
