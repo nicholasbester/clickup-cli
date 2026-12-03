@@ -776,4 +776,21 @@ async fn workspace_picker_on_closed_stdin_fails_clearly() {
         .success();
     let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(saved.contains("workspace_id = \"1\""), "{saved}");
+
+    // A stale CLICKUP_WORKSPACE is an error that names where the id came from.
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .env("CLICKUP_WORKSPACE", "9")
+        .args(["setup", "--token", "pk_other"])
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Workspace 9 (from --workspace or CLICKUP_WORKSPACE) is not authorized for this token",
+        ));
+    let saved_after = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert_eq!(
+        saved_after, saved,
+        "a refused setup must not change the config"
+    );
 }

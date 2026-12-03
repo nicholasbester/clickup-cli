@@ -99,7 +99,12 @@ pub(crate) async fn validate_and_select_workspace(
             return Ok(id.to_string());
         }
         return Err(CliError::ClientError {
-            message: format!("Workspace {} is not authorized for this token", id),
+            // `preferred` only ever comes from preferred_workspace(); name its
+            // sources so a stale exported CLICKUP_WORKSPACE is easy to spot.
+            message: format!(
+                "Workspace {} (from --workspace or CLICKUP_WORKSPACE) is not authorized for this token",
+                id
+            ),
             status: 0,
         });
     }
