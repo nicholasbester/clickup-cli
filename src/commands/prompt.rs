@@ -105,12 +105,14 @@ mod unix {
     use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
     use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
     /// Restores the terminal settings on drop (normal return, error or
-    /// unwinding panic).
+    /// unwinding panic), then removes the signal handlers.
     struct TermGuard {
         tty: File,
         original: libc::termios,
+        signals: SignalRestore,
     }
 
     impl Drop for TermGuard {
@@ -120,6 +122,109 @@ mod unix {
             unsafe {
                 libc::tcsetattr(self.tty.as_raw_fd(), libc::TCSANOW, &self.original);
             }
+            // Only now drop the handlers: a signal arriving in between finds
+            // the terminal already restored and re-restoring is harmless.
+            self.signals.uninstall();
+        }
+    }
+
+    /// Signals whose default action ends the process. With ISIG off, the
+    /// keyboard cannot send them, but `kill`, a closed terminal (SIGHUP) or a
+    /// supervisor can; without a handler the shell would be left raw.
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGINT];
+
+    /// State shared with the signal handler.
+    ///
+    /// Invariants (what makes the `unsafe` below sound):
+    /// - At most one hidden read runs at a time (prompts are sequential on
+    ///   the main thread), so only one `SignalRestore` exists.
+    /// - `TERMIOS` and `PREVIOUS` are written only while `SAVED_FD` is -1 and
+    ///   before any handler is installed; `SAVED_FD` is then stored with
+    ///   Release. The handler loads `SAVED_FD` with Acquire and only reads
+    ///   them when it is >= 0. They are not written again until every handler
+    ///   has been removed.
+    /// - The handler calls only async-signal-safe functions: tcsetattr,
+    ///   sigaction and raise.
+    struct SharedCell<T>(std::cell::UnsafeCell<std::mem::MaybeUninit<T>>);
+    // SAFETY: access is serialised by the invariants above.
+    unsafe impl<T> Sync for SharedCell<T> {}
+
+    static SAVED_FD: AtomicI32 = AtomicI32::new(-1);
+    static TERMIOS: SharedCell<libc::termios> =
+        SharedCell(std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+    static PREVIOUS: SharedCell<[libc::sigaction; 4]> =
+        SharedCell(std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+    /// Bit i set: our handler is installed for SIGNALS[i].
+    static INSTALLED: AtomicU32 = AtomicU32::new(0);
+
+    extern "C" fn restore_and_reraise(signal: libc::c_int) {
+        let fd = SAVED_FD.load(Ordering::Acquire);
+        if fd < 0 {
+            return;
+        }
+        // SAFETY: see the invariants on SharedCell; fd >= 0 means TERMIOS
+        // and PREVIOUS are initialised and stable.
+        unsafe {
+            libc::tcsetattr(fd, libc::TCSANOW, (*TERMIOS.0.get()).as_ptr());
+            if let Some(i) = SIGNALS.iter().position(|&s| s == signal) {
+                let previous = &(*PREVIOUS.0.get()).assume_init_ref()[i];
+                libc::sigaction(signal, previous, std::ptr::null_mut());
+            }
+            // The signal is blocked while this handler runs, so it is
+            // delivered with the default action as soon as the handler returns.
+            libc::raise(signal);
+        }
+    }
+
+    struct SignalRestore;
+
+    impl SignalRestore {
+        /// Save the terminal state for the handler and install it for every
+        /// signal still at its default action (an ignored signal, e.g. SIGHUP
+        /// under nohup, stays ignored and needs nothing).
+        fn install(fd: libc::c_int, original: &libc::termios) -> Self {
+            debug_assert_eq!(SAVED_FD.load(Ordering::Acquire), -1);
+            // SAFETY: SAVED_FD is -1 and no handler is installed (invariants),
+            // so nothing reads these cells concurrently. sigaction structs are
+            // plain data; zeroed is a valid starting value.
+            unsafe {
+                (*TERMIOS.0.get()).write(*original);
+                let mut previous: [libc::sigaction; 4] = std::mem::zeroed();
+                for (i, &signal) in SIGNALS.iter().enumerate() {
+                    libc::sigaction(signal, std::ptr::null(), &mut previous[i]);
+                }
+                (*PREVIOUS.0.get()).write(previous);
+                SAVED_FD.store(fd, Ordering::Release);
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = restore_and_reraise as extern "C" fn(libc::c_int) as usize;
+                libc::sigemptyset(&mut action.sa_mask);
+                let mut installed = 0u32;
+                for (i, &signal) in SIGNALS.iter().enumerate() {
+                    if previous[i].sa_sigaction == libc::SIG_DFL
+                        && libc::sigaction(signal, &action, std::ptr::null_mut()) == 0
+                    {
+                        installed |= 1 << i;
+                    }
+                }
+                INSTALLED.store(installed, Ordering::Release);
+            }
+            SignalRestore
+        }
+
+        /// Put the previous dispositions back, then release the shared state.
+        fn uninstall(&mut self) {
+            let installed = INSTALLED.swap(0, Ordering::AcqRel);
+            // SAFETY: PREVIOUS was initialised by install and is not written
+            // while handlers may run.
+            unsafe {
+                let previous = (*PREVIOUS.0.get()).assume_init_ref();
+                for (i, &signal) in SIGNALS.iter().enumerate() {
+                    if installed & (1 << i) != 0 {
+                        libc::sigaction(signal, &previous[i], std::ptr::null_mut());
+                    }
+                }
+            }
+            SAVED_FD.store(-1, Ordering::Release);
         }
     }
 
@@ -148,9 +253,16 @@ mod unix {
         raw.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG);
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
+        // Handlers first, so the terminal is never raw without them; the
+        // guard owns both from here on (it also covers a failed tcsetattr).
+        let signals = SignalRestore::install(fd, &original);
+        let mut guard = TermGuard {
+            tty,
+            original,
+            signals,
+        };
         // SAFETY: valid fd and termios.
         os_result(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) })?;
-        let mut guard = TermGuard { tty, original };
 
         eprint!("{}", prompt);
         io::stderr().flush()?;
@@ -197,7 +309,17 @@ pub(crate) fn read_hidden_line(input: &mut impl io::Read) -> io::Result<HiddenLi
         }
     }
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(byte) = next(input)? {
+    // A byte read after Esc that does not start a sequence is handled as
+    // ordinary input on the next turn instead of being dropped.
+    let mut pending: Option<u8> = None;
+    loop {
+        let byte = match pending.take() {
+            Some(byte) => byte,
+            None => match next(input)? {
+                Some(byte) => byte,
+                None => break,
+            },
+        };
         match byte {
             b'\n' | b'\r' => break,
             0x7f | 0x08 => {
@@ -211,15 +333,19 @@ pub(crate) fn read_hidden_line(input: &mut impl io::Read) -> io::Result<HiddenLi
             0x15 => buf.clear(),
             0x03 => return Ok(HiddenLine::Interrupted),
             0x04 if buf.is_empty() => break,
-            0x1b => {
-                if let Some(b'[' | b'O') = next(input)? {
+            0x1b => match next(input)? {
+                // CSI / SS3 (arrow keys etc.): skip through the final byte.
+                Some(b'[' | b'O') => {
                     while let Some(b) = next(input)? {
                         if (0x40..=0x7e).contains(&b) {
                             break;
                         }
                     }
                 }
-            }
+                // A lone Esc: ignore it, keep what follows.
+                Some(other) => pending = Some(other),
+                None => break,
+            },
             b if b < 0x20 => {}
             b => buf.push(b),
         }
@@ -296,6 +422,16 @@ mod tests {
         assert_eq!(line(b"a\tb\n"), HiddenLine::Line("ab".into()));
         assert_eq!(line(b"\x04rest"), HiddenLine::Line(String::new()));
         assert_eq!(line(b"ab\x03cd\n"), HiddenLine::Interrupted);
+        // A lone Esc swallows nothing.
+        assert_eq!(line(b"\x1bSECRET\n"), HiddenLine::Line("SECRET".into()));
+        assert_eq!(line(b"ab\x1b\n"), HiddenLine::Line("ab".into()));
+        assert_eq!(line(b"ab\x1b\x03"), HiddenLine::Interrupted);
+        assert_eq!(line(b"ab\x1b\x1b[Cc\n"), HiddenLine::Line("abc".into()));
+        assert_eq!(
+            line(b"ab\x1b"),
+            HiddenLine::Line("ab".into()),
+            "EOF after Esc"
+        );
         // Type-ahead after Enter is left for the next read.
         let mut input = io::Cursor::new(b"one\ntwo\n".to_vec());
         assert_eq!(

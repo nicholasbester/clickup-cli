@@ -258,20 +258,42 @@ fn prompt_token() -> Result<String, CliError> {
 }
 
 fn prompt_choice(max: usize) -> Result<usize, CliError> {
-    eprint!("\nSelect workspace [1-{}]: ", max);
-    io::stderr().flush()?;
-    read_choice(max, &mut io::stdin().lock())
+    let ask = || -> io::Result<()> {
+        eprint!("\nSelect workspace [1-{}]: ", max);
+        io::stderr().flush()
+    };
+    ask()?;
+    read_choice(max, &mut io::stdin().lock(), &mut || ask())
 }
+
+/// Blank lines tolerated at the workspace picker before giving up (a stray
+/// Enter can be left in the queue, e.g. after pasting a hidden secret).
+const BLANK_LINE_ATTEMPTS: usize = 3;
 
 /// Read a 1-based workspace choice. A closed stdin (EOF, e.g. after
 /// `--client-secret @-` consumed it) is a clear error, not "Invalid selection".
-fn read_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliError> {
+/// A blank line asks again (`reprompt`), up to [`BLANK_LINE_ATTEMPTS`]
+/// lines in all; non-blank invalid input fails at once, as before.
+fn read_choice(
+    max: usize,
+    input: &mut impl io::BufRead,
+    reprompt: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<usize, CliError> {
     let mut line = String::new();
-    if input.read_line(&mut line)? == 0 {
-        return Err(CliError::ClientError {
-            message: "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE".into(),
-            status: 0,
-        });
+    for attempt in 1..=BLANK_LINE_ATTEMPTS {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Err(CliError::ClientError {
+                message: "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE".into(),
+                status: 0,
+            });
+        }
+        if !line.trim().is_empty() {
+            break;
+        }
+        if attempt < BLANK_LINE_ATTEMPTS {
+            reprompt()?;
+        }
     }
     let choice: usize = line
         .trim()
@@ -350,19 +372,54 @@ mod tests {
             .contains("No token provided"));
     }
 
+    fn choice(input: &str) -> (Result<usize, crate::error::CliError>, usize) {
+        let mut reprompts = 0;
+        let result = read_choice(2, &mut std::io::Cursor::new(input.to_string()), &mut || {
+            reprompts += 1;
+            Ok(())
+        });
+        (result, reprompts)
+    }
+
+    #[test]
+    fn blank_lines_at_the_workspace_picker_ask_again() {
+        let (result, reprompts) = choice("\n2\n");
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(reprompts, 1);
+        let (result, reprompts) = choice("\n  \n1\n");
+        assert_eq!(result.unwrap(), 1);
+        assert_eq!(reprompts, 2);
+        // Three blank lines: give up with the usual error.
+        let (result, reprompts) = choice("\n\n\n2\n");
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid selection"));
+        assert_eq!(reprompts, 2);
+        // EOF after a blank line keeps the closed-stdin error.
+        let (result, _) = choice("\n");
+        assert!(result.unwrap_err().to_string().contains("stdin is closed"));
+        // Non-blank invalid input still fails at once, without re-asking.
+        let (result, reprompts) = choice("x\n2\n");
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid selection"));
+        assert_eq!(reprompts, 0);
+        let (result, reprompts) = choice("3\n");
+        assert!(result.unwrap_err().to_string().contains("between 1 and 2"));
+        assert_eq!(reprompts, 0);
+    }
+
     #[test]
     fn closed_stdin_names_the_non_interactive_options() {
-        let err = read_choice(2, &mut std::io::Cursor::new("")).unwrap_err();
+        let err = choice("").0.unwrap_err();
         assert_eq!(err.exit_code(), 1);
         assert!(err.hint().is_none());
         assert_eq!(
             err.to_string(),
             "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE"
         );
-        assert_eq!(read_choice(2, &mut std::io::Cursor::new("2\n")).unwrap(), 2);
-        assert!(read_choice(2, &mut std::io::Cursor::new("\n"))
-            .unwrap_err()
-            .to_string()
-            .contains("Invalid selection"));
+        assert_eq!(choice("2\n").0.unwrap(), 2);
     }
 }
