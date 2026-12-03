@@ -808,6 +808,24 @@ fn setup_token_and_oauth_together_is_a_usage_error() {
     assert!(!dir.path().join("config.toml").exists());
 }
 
+#[test]
+fn setup_no_browser_with_a_token_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    for args in [
+        vec!["setup", "--token", "pk_x", "--no-browser"],
+        vec!["--token", "pk_x", "setup", "--no-browser"],
+    ] {
+        cli(&dir)
+            .args(&args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "--no-browser applies to the OAuth login",
+            ));
+    }
+    assert!(!dir.path().join("config.toml").exists());
+}
+
 #[tokio::test]
 async fn setup_oauth_is_refused_under_read_only_before_any_request() {
     let dir = TempDir::new().unwrap();
@@ -850,12 +868,13 @@ fn setup_oauth_with_env_or_saved_client_id_reaches_the_listener() {
     let dir = TempDir::new().unwrap();
     // Occupy the default redirect port: reaching "Could not bind" proves the
     // flow got past credential resolution and the safety refusal (and that
-    // nothing was opened in a browser, which happens after binding).
+    // nothing was opened in a browser, which happens after binding). --no-browser
+    // too, in case the port frees up: a test must never open a real browser.
     let _busy = std::net::TcpListener::bind(("127.0.0.1", 53682));
     cli(&dir)
         .env("CLICKUP_OAUTH_CLIENT_ID", "env-id")
         .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
-        .args(["setup", "--oauth"])
+        .args(["setup", "--oauth", "--no-browser"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
@@ -869,7 +888,7 @@ fn setup_oauth_with_env_or_saved_client_id_reaches_the_listener() {
     .unwrap();
     cli(&dir)
         .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
-        .args(["setup", "--oauth"])
+        .args(["setup", "--oauth", "--no-browser"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains(

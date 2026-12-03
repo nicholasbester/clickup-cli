@@ -18,6 +18,19 @@ pub struct SetupArgs {
     /// `auth login` for --keyring, --redirect-port, --no-browser and more.
     #[arg(long)]
     pub oauth: bool,
+    /// With the OAuth login (--oauth or choice 2): print the authorization
+    /// URL instead of opening a browser. Cannot be combined with --token.
+    #[arg(long)]
+    pub no_browser: bool,
+}
+
+/// Login options for setup's OAuth path: `auth login` defaults plus
+/// `--no-browser`.
+pub(crate) fn oauth_login_options(args: &SetupArgs) -> LoginOptions {
+    LoginOptions {
+        no_browser: args.no_browser,
+        ..LoginOptions::default()
+    }
 }
 
 /// How interactive `setup` authenticates.
@@ -54,6 +67,12 @@ pub(crate) async fn setup_with(
     prompter: &mut dyn Prompter,
 ) -> Result<(), CliError> {
     let given_token = args.token.clone().or_else(|| cli.token.clone());
+    if args.no_browser && given_token.is_some() {
+        return Err(CliError::ClientError {
+            message: "setup --no-browser applies to the OAuth login (--oauth or choice 2) and cannot be combined with --token".into(),
+            status: 0,
+        });
+    }
     if args.oauth {
         if given_token.is_some() {
             return Err(CliError::ClientError {
@@ -61,7 +80,7 @@ pub(crate) async fn setup_with(
                 status: 0,
             });
         }
-        return run_login(LoginOptions::default(), cli, prompter).await;
+        return run_login(oauth_login_options(&args), cli, prompter).await;
     }
     if cli.token_kind == Some(crate::auth_token::TokenKind::Oauth) {
         return Err(CliError::ClientError {
@@ -72,7 +91,9 @@ pub(crate) async fn setup_with(
     let token = match given_token {
         Some(t) => t,
         None if prompter.interactive() => match choose_method(prompter)? {
-            SetupMethod::OAuth => return run_login(LoginOptions::default(), cli, prompter).await,
+            SetupMethod::OAuth => {
+                return run_login(oauth_login_options(&args), cli, prompter).await
+            }
             SetupMethod::PersonalToken => prompt_token_hidden(prompter)?,
         },
         // Piped / redirected: read the token from stdin as before.
@@ -214,7 +235,10 @@ pub(crate) async fn validate_and_select_workspace(
 /// Terminal prompt for the personal token, without echo.
 fn prompt_token_hidden(prompter: &mut dyn Prompter) -> Result<String, CliError> {
     let token = prompter
-        .ask_hidden("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ")?;
+        .ask_hidden("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ")
+        .map_err(|e| {
+            crate::commands::prompt::hidden_input_failed(e, "use setup --token or CLICKUP_TOKEN")
+        })?;
     if token.is_empty() {
         return Err(CliError::ConfigError("No token provided".into()));
     }
@@ -264,7 +288,10 @@ fn read_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliErr
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_method, prompt_token_hidden, read_choice, SetupMethod};
+    use super::{
+        choose_method, oauth_login_options, prompt_token_hidden, read_choice, SetupArgs,
+        SetupMethod,
+    };
     use crate::commands::prompt::testing::FakePrompter;
 
     #[test]
@@ -282,6 +309,33 @@ mod tests {
         let mut prompter = FakePrompter::new(true, &["3"]);
         let err = choose_method(&mut prompter).unwrap_err();
         assert_eq!(err.exit_code(), 1);
+    }
+
+    #[test]
+    fn setup_passes_no_browser_to_the_oauth_login() {
+        let args = |no_browser| SetupArgs {
+            token: None,
+            oauth: true,
+            no_browser,
+        };
+        assert!(oauth_login_options(&args(true)).no_browser);
+        let defaults = oauth_login_options(&args(false));
+        assert!(!defaults.no_browser);
+        assert_eq!(defaults.redirect_port, 53682);
+    }
+
+    #[test]
+    fn unreadable_hidden_token_points_to_setup_token() {
+        let mut prompter = FakePrompter::new(true, &[]);
+        prompter.hidden_fails = true;
+        let err = prompt_token_hidden(&mut prompter).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(
+            err.to_string().starts_with(
+                "Cannot read hidden input in this terminal; use setup --token or CLICKUP_TOKEN"
+            ),
+            "{err}"
+        );
     }
 
     #[test]

@@ -479,6 +479,7 @@ dependencies = [
  "httparse",
  "jiff",
  "keyring",
+ "libc",
  "linkify",
  "open",
  "predicates",
@@ -494,6 +495,7 @@ dependencies = [
  "tokio",
  "toml",
  "url",
+ "windows-sys 0.61.2",
  "wiremock",
 ]
 

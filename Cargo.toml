@@ -47,8 +47,17 @@ url = "2"
 httparse = "1"
 rand = "0.10"
 open = "5"
-rpassword = "7"
 tempfile = "3"
+
+# Hidden prompts: termios directly on Unix (echo off before the prompt is
+# printed); rpassword on Windows, plus GetConsoleMode to tell a real console
+# from an MSYS/mintty pty.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+rpassword = "7"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", optional = true, features = ["apple-native"] }

@@ -59,6 +59,20 @@ pub(crate) fn app_credential(
     flag_name: &str,
     env: &[&str],
 ) -> Result<Option<String>, CliError> {
+    app_credential_from(flag, flag_name, env, &process_env)
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// [`app_credential`] with the environment injected (tests).
+fn app_credential_from(
+    flag: Option<String>,
+    flag_name: &str,
+    env: &[&str],
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, CliError> {
     if let Some(value) = flag {
         if value.trim().is_empty() {
             return Err(error(format!("{} must not be empty", flag_name)));
@@ -67,7 +81,7 @@ pub(crate) fn app_credential(
     }
     Ok(env
         .iter()
-        .filter_map(|name| std::env::var(name).ok())
+        .filter_map(|name| lookup(name))
         .find(|value| !value.trim().is_empty()))
 }
 
@@ -134,8 +148,8 @@ fn write_backup(path: &std::path::Path, backup: &std::path::Path) -> Result<(), 
 }
 
 /// Options of the browser login. `auth login` maps its flags here; `setup`
-/// (choice 2, or `setup --oauth`) uses the defaults.
-#[derive(Debug, Clone)]
+/// (choice 2, or `setup --oauth`) uses the defaults plus `--no-browser`.
+#[derive(Clone)]
 pub struct LoginOptions {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
@@ -158,6 +172,23 @@ impl Default for LoginOptions {
             redirect_port: DEFAULT_REDIRECT_PORT,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
         }
+    }
+}
+
+// Hand-written so a stray `{:?}` never prints the client secret.
+impl std::fmt::Debug for LoginOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginOptions")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("no_browser", &self.no_browser)
+            .field("keyring", &self.keyring)
+            .field("redirect_port", &self.redirect_port)
+            .field("login_timeout", &self.login_timeout)
+            .finish()
     }
 }
 
@@ -200,12 +231,22 @@ pub(crate) fn app_credentials_without_prompt(
     opts: &LoginOptions,
     saved_client_id: Option<String>,
 ) -> Result<(Option<String>, Option<String>), CliError> {
+    app_credentials_from(opts, saved_client_id, &process_env)
+}
+
+fn app_credentials_from(
+    opts: &LoginOptions,
+    saved_client_id: Option<String>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Option<String>, Option<String>), CliError> {
     let client_id =
-        app_credential(opts.client_id.clone(), "--client-id", CLIENT_ID_ENV)?.or(saved_client_id);
-    let secret = app_credential(
+        app_credential_from(opts.client_id.clone(), "--client-id", CLIENT_ID_ENV, lookup)?
+            .or(saved_client_id);
+    let secret = app_credential_from(
         opts.client_secret.clone(),
         "--client-secret",
         CLIENT_SECRET_ENV,
+        lookup,
     )?;
     Ok((client_id, secret))
 }
@@ -246,7 +287,12 @@ pub(crate) fn prompt_missing_app_credentials(
     let secret = match secret {
         Some(secret) => secret,
         None => {
-            let secret = prompter.ask_hidden("Client secret: ")?;
+            let secret = prompter.ask_hidden("Client secret: ").map_err(|e| {
+                super::prompt::hidden_input_failed(
+                    e,
+                    "set CLICKUP_OAUTH_CLIENT_SECRET, or use auth login --client-secret @path / @-",
+                )
+            })?;
             if secret.is_empty() {
                 return Err(error(
                     "No client secret entered. Enter one, pass --client-secret (@path / @- also work), or set CLICKUP_OAUTH_CLIENT_SECRET (or CLICKUP_CLIENT_SECRET)",
@@ -1241,42 +1287,75 @@ mod tests {
         assert!(err.hint().is_none());
     }
 
-    #[tokio::test]
-    async fn saved_client_id_is_used_without_flag_and_reaches_the_exchange() {
-        // No flag (and the test process sets no CLICKUP_*CLIENT_ID env): the
-        // saved ID fills in; a flag overrides it.
+    #[test]
+    fn client_id_precedence_is_flag_then_env_then_saved() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let saved = || Some("saved-id".to_string());
         let opts = LoginOptions {
             client_secret: Some("secret".into()),
             ..Default::default()
         };
-        let (id, _) = app_credentials_without_prompt(&opts, Some("saved-id".into())).unwrap();
-        if std::env::var_os("CLICKUP_OAUTH_CLIENT_ID").is_none()
-            && std::env::var_os("CLICKUP_CLIENT_ID").is_none()
-        {
-            assert_eq!(id.as_deref(), Some("saved-id"));
-        }
+        let id = |opts: &LoginOptions, lookup: &dyn Fn(&str) -> Option<String>| {
+            app_credentials_from(opts, saved(), lookup).unwrap().0
+        };
+        // Nothing else set: the saved ID is used.
+        assert_eq!(id(&opts, &env(&[])).as_deref(), Some("saved-id"));
+        // A blank env value does not shadow the saved ID.
+        assert_eq!(
+            id(&opts, &env(&[("CLICKUP_OAUTH_CLIENT_ID", "  ")])).as_deref(),
+            Some("saved-id")
+        );
+        assert_eq!(
+            id(&opts, &env(&[("CLICKUP_CLIENT_ID", "short-env")])).as_deref(),
+            Some("short-env")
+        );
+        let both = env(&[
+            ("CLICKUP_OAUTH_CLIENT_ID", "oauth-env"),
+            ("CLICKUP_CLIENT_ID", "short-env"),
+        ]);
+        assert_eq!(id(&opts, &both).as_deref(), Some("oauth-env"));
         let flagged = LoginOptions {
             client_id: Some("flag-id".into()),
             ..opts.clone()
         };
-        let (id, _) = app_credentials_without_prompt(&flagged, Some("saved-id".into())).unwrap();
-        assert_eq!(id.as_deref(), Some("flag-id"));
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v2/oauth/token"))
-            .and(body_json(serde_json::json!({
-                "client_id": "saved-id",
-                "client_secret": "secret",
-                "code": "c",
-            })))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"t"})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        exchange_token(&exchange_client(&server, 2), "saved-id", "secret", "c")
-            .await
-            .unwrap();
+        assert_eq!(id(&flagged, &both).as_deref(), Some("flag-id"));
+        // The secret is never taken from the saved config.
+        let no_secret = LoginOptions::default();
+        assert_eq!(
+            app_credentials_from(&no_secret, saved(), &env(&[])).unwrap(),
+            (Some("saved-id".into()), None)
+        );
+    }
+
+    #[test]
+    fn login_options_debug_redacts_the_secret() {
+        let opts = LoginOptions {
+            client_id: Some("visible-id".into()),
+            client_secret: Some("very-secret-value".into()),
+            ..Default::default()
+        };
+        let shown = format!("{:?}", opts);
+        assert!(!shown.contains("very-secret-value"), "{shown}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+        assert!(shown.contains("visible-id"), "{shown}");
+    }
+
+    #[test]
+    fn unreadable_hidden_secret_names_the_alternatives() {
+        let mut prompter = FakePrompter::new(true, &["id"]);
+        prompter.hidden_fails = true;
+        let err = prompt_missing_app_credentials(None, None, 53682, &mut prompter).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        let text = err.to_string();
+        assert!(
+            text.starts_with("Cannot read hidden input in this terminal; set CLICKUP_OAUTH_CLIENT_SECRET, or use auth login --client-secret @path / @-"),
+            "{text}"
+        );
     }
 }

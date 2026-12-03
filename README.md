@@ -152,7 +152,7 @@ clickup-cli setup
 # Or non-interactive
 clickup-cli setup --token pk_your_token_here
 
-# Or log in with your own OAuth app in the browser
+# Or log in with your own OAuth app in the browser (--no-browser prints the URL)
 clickup-cli setup --oauth
 
 # Verify

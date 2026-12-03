@@ -46,11 +46,12 @@ clickup-cli --workspace 1234567 setup --token pk_your_token_here
 
 # OAuth with your own ClickUp app (the auth login flow with default options)
 clickup-cli setup --oauth
+clickup-cli setup --oauth --no-browser   # print the authorization URL instead of opening a browser
 ```
 
 `--workspace` (or `CLICKUP_WORKSPACE`) picks the default workspace without prompting; it must be one the token can access.
 
-On a terminal, `setup` without `--token` asks `Authenticate with: [1] Personal API token (pk_…) [2] OAuth app (browser login)` (Enter picks 1). The personal token prompt does not echo. Choice 2 and `setup --oauth` run the same browser login as `auth login` with its default options; app credentials come from `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET`, the saved `[oauth] client_id`, or prompts. `setup` has no `--client-id` / `--client-secret` flags: use `auth login` for those and for `--keyring`, `--redirect-port`, `--no-browser` and `--login-timeout`. `setup --oauth` is refused under `--dry-run` / `--read-only`, and combining it with `--token` is a usage error. With stdin piped, `setup` reads the token from stdin as before. Personal-token setup keeps a saved `[oauth] client_id`.
+On a terminal, `setup` without `--token` asks `Authenticate with: [1] Personal API token (pk_…) [2] OAuth app (browser login)` (Enter picks 1). The personal token prompt does not echo. Choice 2 and `setup --oauth` run the same browser login as `auth login` with its default options; app credentials come from `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET`, the saved `[oauth] client_id`, or prompts. `setup --no-browser` prints the authorization URL instead of opening a browser on that OAuth path (`--oauth` or choice 2); it is ignored if you then choose a personal token, and combining it with `--token` is a usage error. `setup` has no `--client-id` / `--client-secret` flags: use `auth login` for those and for `--keyring`, `--redirect-port` and `--login-timeout`. `setup --oauth` is refused under `--dry-run` / `--read-only`, and combining it with `--token` is a usage error. With stdin piped, `setup` reads the token from stdin as before. Personal-token setup keeps a saved `[oauth] client_id`.
 
 ```
 Validating... ✓ Authenticated as Jane Smith

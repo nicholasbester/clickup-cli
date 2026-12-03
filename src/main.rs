@@ -65,6 +65,7 @@ async fn run(mut cli: Cli) -> i32 {
         Commands::Setup(commands::setup::SetupArgs {
             token: None,
             oauth: false,
+            no_browser: false,
         }),
     );
     let result = match command {
