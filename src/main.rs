@@ -62,7 +62,10 @@ async fn run(mut cli: Cli) -> i32 {
     // We use a placeholder Commands::Setup variant temporarily.
     let command = mem::replace(
         &mut cli.command,
-        Commands::Setup(commands::setup::SetupArgs { token: None }),
+        Commands::Setup(commands::setup::SetupArgs {
+            token: None,
+            oauth: false,
+        }),
     );
     let result = match command {
         Commands::Setup(args) => commands::setup::execute(args, &cli).await,

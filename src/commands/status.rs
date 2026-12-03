@@ -26,6 +26,15 @@ pub async fn execute(cli: &Cli) -> Result<(), CliError> {
             println!("Run 'clickup-cli setup' (personal token) or 'clickup-cli auth login' (OAuth) to configure.");
         }
     }
+    // The OAuth app remembered by `auth login` (client ID only; not secret).
+    // Shown only when one is saved.
+    if let Some(client_id) = Config::config_path()
+        .ok()
+        .and_then(|path| Config::load_from(&path).ok())
+        .and_then(|config| config.oauth.saved_client_id())
+    {
+        println!("OAuth app: {} (saved client ID)", client_id);
+    }
     match super::workspace::resolve_workspace(cli) {
         Ok(ws) => println!("Workspace: {}", ws),
         Err(_) => println!("Workspace: (not configured)"),

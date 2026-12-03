@@ -12,6 +12,31 @@ pub struct Config {
     pub defaults: DefaultsConfig,
     #[serde(default)]
     pub git: GitConfig,
+    /// The OAuth app last used by `auth login` (client ID only; the secret
+    /// is never stored). Not a credential: `auth logout` keeps it.
+    #[serde(default, skip_serializing_if = "OAuthAppConfig::is_empty")]
+    pub oauth: OAuthAppConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OAuthAppConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+impl OAuthAppConfig {
+    pub fn is_empty(&self) -> bool {
+        self.client_id.is_none()
+    }
+
+    /// The saved client ID, if it is a usable (non-blank) value.
+    pub fn saved_client_id(&self) -> Option<String> {
+        self.client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]

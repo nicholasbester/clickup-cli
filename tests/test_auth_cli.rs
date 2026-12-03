@@ -794,3 +794,271 @@ async fn workspace_picker_on_closed_stdin_fails_clearly() {
         "a refused setup must not change the config"
     );
 }
+
+// ── setup --oauth, prompting and the remembered client ID ─────────────────
+
+#[test]
+fn setup_token_and_oauth_together_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    cli(&dir)
+        .args(["setup", "--token", "pk_x", "--oauth"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("cannot be combined with --token"));
+    assert!(!dir.path().join("config.toml").exists());
+}
+
+#[tokio::test]
+async fn setup_oauth_is_refused_under_read_only_before_any_request() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for flag in ["--read-only", "--dry-run"] {
+        cli(&dir)
+            .env("CLICKUP_API_URL", server.uri())
+            .env("CLICKUP_OAUTH_CLIENT_ID", "id")
+            .env("CLICKUP_OAUTH_CLIENT_SECRET", "s3cr3t")
+            .args([flag, "setup", "--oauth"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("as is setup --oauth"))
+            .stderr(predicate::str::contains("s3cr3t").not());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(!dir.path().join("config.toml").exists());
+}
+
+#[test]
+fn non_interactive_login_without_credentials_keeps_the_byo_error() {
+    // stdin is empty and stderr is captured: not a terminal, so no prompt
+    // (and no hang); the existing error is unchanged, for setup --oauth too.
+    let dir = TempDir::new().unwrap();
+    for args in [
+        vec!["auth", "login", "--no-browser"],
+        vec!["setup", "--oauth"],
+    ] {
+        cli(&dir)
+            .args(&args)
+            .write_stdin("")
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("Bring your own ClickUp OAuth app"));
+    }
+}
+
+#[test]
+fn setup_oauth_with_env_or_saved_client_id_reaches_the_listener() {
+    let dir = TempDir::new().unwrap();
+    // Occupy the default redirect port: reaching "Could not bind" proves the
+    // flow got past credential resolution and the safety refusal (and that
+    // nothing was opened in a browser, which happens after binding).
+    let _busy = std::net::TcpListener::bind(("127.0.0.1", 53682));
+    cli(&dir)
+        .env("CLICKUP_OAUTH_CLIENT_ID", "env-id")
+        .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
+        .args(["setup", "--oauth"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Could not bind OAuth loopback port",
+        ));
+    // A saved [oauth] client_id stands in for the ID; only the secret is needed.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[oauth]\nclient_id = \"saved-id\"\n",
+    )
+    .unwrap();
+    cli(&dir)
+        .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
+        .args(["setup", "--oauth"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Could not bind OAuth loopback port",
+        ));
+}
+
+/// Run `auth login --no-browser --redirect-port 0` as a real process, answer
+/// its callback, and return (exit status, stderr).
+async fn run_login_round_trip(
+    dir: &TempDir,
+    server: &MockServer,
+    extra_args: &[&str],
+    envs: &[(&str, &str)],
+) -> (std::process::ExitStatus, String) {
+    use std::io::BufRead;
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_clickup-cli"));
+    cmd.current_dir(dir.path())
+        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("APPDATA", dir.path())
+        .env("CLICKUP_API_URL", server.uri());
+    for name in [
+        "CLICKUP_TOKEN",
+        "CLICKUP_OAUTH_TOKEN",
+        "CLICKUP_OAUTH_CLIENT_ID",
+        "CLICKUP_OAUTH_CLIENT_SECRET",
+        "CLICKUP_CLIENT_ID",
+        "CLICKUP_CLIENT_SECRET",
+        "CLICKUP_WORKSPACE",
+        "CLICKUP_DRY_RUN",
+        "CLICKUP_READ_ONLY",
+        "CLICKUP_OUTPUT",
+    ] {
+        cmd.env_remove(name);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.args(["auth", "login", "--no-browser", "--redirect-port", "0"])
+        .args(["--login-timeout", "20"])
+        .args(extra_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap();
+            if line.starts_with("https://app.clickup.com/api?") {
+                let _ = tx.send(line.clone());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let url = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("login printed no authorization URL");
+    let url = url::Url::parse(&url).unwrap();
+    let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    let callback = format!(
+        "{}?code=fixture-code&state={}",
+        pairs["redirect_uri"], pairs["state"]
+    );
+    let response = reqwest::get(callback).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+    (status, reader.join().unwrap())
+}
+
+async fn mock_exchange_for(server: &MockServer, client_id: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v2/oauth/token"))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "client_id": client_id,
+            "client_secret": "the-secret-value",
+            "code": "fixture-code",
+        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"access_token": "oauth-fixture-token"})),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn login_remembers_the_client_id_and_reuses_it_without_the_secret_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("config.toml");
+    let secret = [("CLICKUP_OAUTH_CLIENT_SECRET", "the-secret-value")];
+
+    // 1. First login with an explicit client ID: it is remembered.
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    mock_exchange_for(&server, "first-id").await;
+    let (status, stderr) =
+        run_login_round_trip(&dir, &server, &["--client-id", "first-id"], &secret).await;
+    assert!(status.success(), "{stderr}");
+    server.verify().await;
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("[oauth]\nclient_id = \"first-id\""), "{text}");
+    assert!(!text.contains("the-secret-value"), "secret written: {text}");
+
+    // 2. Re-login with only the secret: the saved ID is sent.
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    mock_exchange_for(&server, "first-id").await;
+    let (status, stderr) = run_login_round_trip(&dir, &server, &[], &secret).await;
+    assert!(status.success(), "{stderr}");
+    server.verify().await;
+
+    // 3. Env overrides the saved ID (and the new ID is remembered).
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    mock_exchange_for(&server, "env-id").await;
+    let (status, stderr) = run_login_round_trip(
+        &dir,
+        &server,
+        &[],
+        &[secret[0], ("CLICKUP_OAUTH_CLIENT_ID", "env-id")],
+    )
+    .await;
+    assert!(status.success(), "{stderr}");
+    server.verify().await;
+    let saved = clickup_cli::config::Config::load_from(&config).unwrap();
+    assert_eq!(saved.oauth.client_id.as_deref(), Some("env-id"));
+    assert_eq!(saved.auth.token, "oauth-fixture-token");
+    assert!(!std::fs::read_to_string(&config)
+        .unwrap()
+        .contains("the-secret-value"));
+
+    // 4. status shows the saved client ID.
+    cli(&dir)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "OAuth app: env-id (saved client ID)",
+        ));
+
+    // 5. logout clears the token but keeps [oauth].
+    cli(&dir).args(["auth", "logout"]).assert().success();
+    let after = clickup_cli::config::Config::load_from(&config).unwrap();
+    assert!(after.auth.token.is_empty());
+    assert_eq!(after.oauth.client_id.as_deref(), Some("env-id"));
+}
+
+#[test]
+fn status_does_not_mention_an_oauth_app_when_none_is_saved() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[auth]\ntoken = \"pk_1234567890_ABCDEFGH\"\n",
+    )
+    .unwrap();
+    cli(&dir)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OAuth app").not());
+}
+
+#[tokio::test]
+async fn personal_setup_keeps_a_saved_oauth_client_id() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[auth]\nkind = \"oauth\"\ntoken = \"old-oauth\"\n\n[oauth]\nclient_id = \"keep-me\"\n",
+    )
+    .unwrap();
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_personal_fixture"])
+        .assert()
+        .success();
+    let saved = clickup_cli::config::Config::load_from(&config).unwrap();
+    assert_eq!(saved.auth.token, "pk_personal_fixture");
+    assert_eq!(saved.oauth.client_id.as_deref(), Some("keep-me"));
+}

@@ -1,4 +1,6 @@
 use crate::client::ClickUpClient;
+use crate::commands::auth_oauth::{run_login, LoginOptions};
+use crate::commands::prompt::{Prompter, TerminalPrompter};
 use crate::config::{AuthConfig, Config, DefaultsConfig};
 use crate::error::CliError;
 use crate::Cli;
@@ -10,17 +12,70 @@ pub struct SetupArgs {
     /// API token (skip interactive prompt)
     #[arg(long)]
     pub token: Option<String>,
+    /// Log in with your own OAuth app in the browser (the `auth login` flow
+    /// with default options; app credentials from CLICKUP_OAUTH_CLIENT_ID /
+    /// CLICKUP_OAUTH_CLIENT_SECRET, the saved client ID, or prompts). Use
+    /// `auth login` for --keyring, --redirect-port, --no-browser and more.
+    #[arg(long)]
+    pub oauth: bool,
+}
+
+/// How interactive `setup` authenticates.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SetupMethod {
+    PersonalToken,
+    OAuth,
+}
+
+/// Ask which method to use (terminal only). Empty input picks 1.
+pub(crate) fn choose_method(prompter: &mut dyn Prompter) -> Result<SetupMethod, CliError> {
+    match prompter
+        .ask(
+            "Authenticate with: [1] Personal API token (pk_…) [2] OAuth app (browser login) [1]: ",
+        )?
+        .as_str()
+    {
+        "" | "1" => Ok(SetupMethod::PersonalToken),
+        "2" => Ok(SetupMethod::OAuth),
+        _ => Err(CliError::ClientError {
+            message: "Invalid choice: enter 1 (personal API token) or 2 (OAuth app)".into(),
+            status: 0,
+        }),
+    }
 }
 
 pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
+    setup_with(args, cli, &mut TerminalPrompter).await
+}
+
+pub(crate) async fn setup_with(
+    args: SetupArgs,
+    cli: &Cli,
+    prompter: &mut dyn Prompter,
+) -> Result<(), CliError> {
+    let given_token = args.token.clone().or_else(|| cli.token.clone());
+    if args.oauth {
+        if given_token.is_some() {
+            return Err(CliError::ClientError {
+                message: "setup --oauth cannot be combined with --token: --token sets a personal API token, --oauth logs in with an OAuth app".into(),
+                status: 0,
+            });
+        }
+        return run_login(LoginOptions::default(), cli, prompter).await;
+    }
     if cli.token_kind == Some(crate::auth_token::TokenKind::Oauth) {
         return Err(CliError::ClientError {
             message: "setup configures personal tokens; use auth login for OAuth, or CLICKUP_OAUTH_TOKEN for an existing OAuth token".into(),
             status: 0,
         });
     }
-    let token = match args.token.or_else(|| cli.token.clone()) {
+    let token = match given_token {
         Some(t) => t,
+        None if prompter.interactive() => match choose_method(prompter)? {
+            SetupMethod::OAuth => return run_login(LoginOptions::default(), cli, prompter).await,
+            SetupMethod::PersonalToken => prompt_token_hidden(prompter)?,
+        },
+        // Piped / redirected: read the token from stdin as before.
         None => prompt_token()?,
     };
 
@@ -39,13 +94,17 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
             output: None,
         },
         git: Default::default(),
+        oauth: Default::default(),
     };
     let path = Config::config_path()?;
     // Retain the previous storage marker long enough to remove a replaced
     // keychain token. An unreadable config has no usable marker: replace it
     // (setup is how a malformed config gets repaired).
     if path.exists() {
-        config.auth = crate::commands::auth_oauth::load_existing_config(&path)?.auth;
+        let existing = crate::commands::auth_oauth::load_existing_config(&path)?;
+        config.auth = existing.auth;
+        // The remembered OAuth client ID is not a credential; keep it.
+        config.oauth = existing.oauth;
     }
     crate::credentials::save_token(
         &mut config,
@@ -152,6 +211,16 @@ pub(crate) async fn validate_and_select_workspace(
     Ok(workspace_id)
 }
 
+/// Terminal prompt for the personal token, without echo.
+fn prompt_token_hidden(prompter: &mut dyn Prompter) -> Result<String, CliError> {
+    let token = prompter
+        .ask_hidden("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ")?;
+    if token.is_empty() {
+        return Err(CliError::ConfigError("No token provided".into()));
+    }
+    Ok(token)
+}
+
 fn prompt_token() -> Result<String, CliError> {
     eprint!("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ");
     io::stderr().flush()?;
@@ -195,7 +264,37 @@ fn read_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliErr
 
 #[cfg(test)]
 mod tests {
-    use super::read_choice;
+    use super::{choose_method, prompt_token_hidden, read_choice, SetupMethod};
+    use crate::commands::prompt::testing::FakePrompter;
+
+    #[test]
+    fn method_choice_defaults_to_personal_token() {
+        for (answer, expected) in [
+            ("", SetupMethod::PersonalToken),
+            ("1", SetupMethod::PersonalToken),
+            ("2", SetupMethod::OAuth),
+        ] {
+            let mut prompter = FakePrompter::new(true, &[answer]);
+            assert_eq!(choose_method(&mut prompter).unwrap(), expected);
+            assert!(prompter.asked[0].0.contains("[1] Personal API token"));
+            assert!(!prompter.asked[0].1, "the choice is echoed");
+        }
+        let mut prompter = FakePrompter::new(true, &["3"]);
+        let err = choose_method(&mut prompter).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+    }
+
+    #[test]
+    fn personal_token_prompt_is_hidden() {
+        let mut prompter = FakePrompter::new(true, &["pk_typed"]);
+        assert_eq!(prompt_token_hidden(&mut prompter).unwrap(), "pk_typed");
+        assert!(prompter.asked[0].1, "the token prompt must not echo");
+        let mut prompter = FakePrompter::new(true, &[""]);
+        assert!(prompt_token_hidden(&mut prompter)
+            .unwrap_err()
+            .to_string()
+            .contains("No token provided"));
+    }
 
     #[test]
     fn closed_stdin_names_the_non_interactive_options() {

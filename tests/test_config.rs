@@ -20,6 +20,7 @@ fn test_config_save_and_load() {
                 output: None,
             },
             git: Default::default(),
+            oauth: Default::default(),
         };
         config.save_to(path).unwrap();
         let loaded = Config::load_from(path).unwrap();
@@ -92,6 +93,7 @@ fn test_config_save_creates_parent_dirs() {
         },
         defaults: clickup_cli::config::DefaultsConfig::default(),
         git: Default::default(),
+        oauth: Default::default(),
     };
     config.save_to(&path).unwrap();
     assert!(path.exists());
@@ -294,5 +296,26 @@ fn test_agent_config_init_without_token_writes_loadable_file() {
     assert!(
         text.contains("[defaults]\n# workspace_id = \"...\""),
         "{text}"
+    );
+}
+
+#[test]
+fn oauth_client_id_section_is_optional_and_round_trips() {
+    // Old configs without [oauth] still load.
+    let old: Config = toml::from_str("[auth]\ntoken = 'pk_old'\n").unwrap();
+    assert!(old.oauth.client_id.is_none());
+    // An empty section is not written.
+    assert!(!Config::default().to_toml().unwrap().contains("[oauth]"));
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.oauth.client_id = Some("app-id".into());
+    config.save_to(&path).unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("[oauth]\nclient_id = \"app-id\""));
+    assert_eq!(
+        Config::load_from(&path).unwrap().oauth.saved_client_id(),
+        Some("app-id".into())
     );
 }

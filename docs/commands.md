@@ -43,9 +43,14 @@ clickup-cli setup --token pk_your_token_here
 
 # Non-interactive on an account with several workspaces
 clickup-cli --workspace 1234567 setup --token pk_your_token_here
+
+# OAuth with your own ClickUp app (the auth login flow with default options)
+clickup-cli setup --oauth
 ```
 
 `--workspace` (or `CLICKUP_WORKSPACE`) picks the default workspace without prompting; it must be one the token can access.
+
+On a terminal, `setup` without `--token` asks `Authenticate with: [1] Personal API token (pk_…) [2] OAuth app (browser login)` (Enter picks 1). The personal token prompt does not echo. Choice 2 and `setup --oauth` run the same browser login as `auth login` with its default options; app credentials come from `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET`, the saved `[oauth] client_id`, or prompts. `setup` has no `--client-id` / `--client-secret` flags: use `auth login` for those and for `--keyring`, `--redirect-port`, `--no-browser` and `--login-timeout`. `setup --oauth` is refused under `--dry-run` / `--read-only`, and combining it with `--token` is a usage error. With stdin piped, `setup` reads the token from stdin as before. Personal-token setup keeps a saved `[oauth] client_id`.
 
 ```
 Validating... ✓ Authenticated as Jane Smith
@@ -64,7 +69,7 @@ See [OAuth registration, storage and live verification](../authentication/).
 ```bash
 clickup-cli auth whoami    # Show current user
 clickup-cli auth check     # Validate token (exit code only)
-clickup-cli auth login     # BYO app; set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET
+clickup-cli auth login     # BYO app; set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET, or enter them at the prompt (terminal only; secret hidden)
 clickup-cli auth login --no-browser  # Print URL; still waits for loopback callback
 clickup-cli auth login --keyring     # Opt-in OS credential storage
 clickup-cli auth login --client-id ID --client-secret @secret.txt  # Secret from a file (@- = stdin)

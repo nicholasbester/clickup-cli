@@ -119,11 +119,14 @@ Pick whichever you prefer; both accept the same flags and subcommands. The rest 
 Get a personal API token from ClickUp: **Settings > Apps > API Token**
 
 ```bash
-# Interactive
+# Interactive: choose [1] personal API token (typed without echo) or [2] OAuth app
 clickup-cli setup
 
 # Non-interactive (for CI/scripts/agents)
 clickup-cli setup --token pk_your_token_here
+
+# OAuth with your own ClickUp app (browser login; see authentication.md)
+clickup-cli setup --oauth
 ```
 
 Config is saved to `~/.config/clickup-cli/config.toml`.

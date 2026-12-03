@@ -133,29 +133,154 @@ fn write_backup(path: &std::path::Path, backup: &std::path::Path) -> Result<(), 
     Ok(())
 }
 
+/// Options of the browser login. `auth login` maps its flags here; `setup`
+/// (choice 2, or `setup --oauth`) uses the defaults.
+#[derive(Debug, Clone)]
+pub struct LoginOptions {
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub no_browser: bool,
+    pub keyring: bool,
+    pub redirect_port: u16,
+    pub login_timeout: u64,
+}
+
+pub const DEFAULT_REDIRECT_PORT: u16 = 53682;
+pub const DEFAULT_LOGIN_TIMEOUT: u64 = 180;
+
+impl Default for LoginOptions {
+    fn default() -> Self {
+        Self {
+            client_id: None,
+            client_secret: None,
+            no_browser: false,
+            keyring: false,
+            redirect_port: DEFAULT_REDIRECT_PORT,
+            login_timeout: DEFAULT_LOGIN_TIMEOUT,
+        }
+    }
+}
+
+impl From<LoginArgs> for LoginOptions {
+    fn from(args: LoginArgs) -> Self {
+        Self {
+            client_id: args.client_id,
+            client_secret: args.client_secret,
+            no_browser: args.no_browser,
+            keyring: args.keyring,
+            redirect_port: args.redirect_port,
+            login_timeout: args.login_timeout,
+        }
+    }
+}
+
 pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
-    let client_id = app_credential(args.client_id.clone(), "--client-id", CLIENT_ID_ENV)?;
+    run_login(args.into(), cli, &mut super::prompt::TerminalPrompter).await
+}
+
+/// `auth login` and `setup` (OAuth) share this refusal: the flow spends a
+/// single-use code and saves a token, so it cannot be previewed or run
+/// read-only. Checked before prompting, binding the port or opening the browser.
+pub(crate) fn refuse_under_safety_modes(cli: &Cli) -> Result<(), CliError> {
+    if cli.dry_run || cli.read_only {
+        return Err(error(
+            "auth login is refused under --dry-run / --read-only (CLICKUP_DRY_RUN / CLICKUP_READ_ONLY), as is setup --oauth: it spends a single-use authorization code and saves a token. Use 'clickup-cli --dry-run auth oauth-token ...' to preview the exchange request.",
+        ));
+    }
+    Ok(())
+}
+
+fn byo_app_error(port: u16) -> CliError {
+    error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", port))
+}
+
+/// Client ID and secret from flags and env; for the ID, then the saved
+/// `[oauth] client_id`. Never prompts. Missing values stay `None`.
+pub(crate) fn app_credentials_without_prompt(
+    opts: &LoginOptions,
+    saved_client_id: Option<String>,
+) -> Result<(Option<String>, Option<String>), CliError> {
+    let client_id =
+        app_credential(opts.client_id.clone(), "--client-id", CLIENT_ID_ENV)?.or(saved_client_id);
     let secret = app_credential(
-        args.client_secret.clone(),
+        opts.client_secret.clone(),
         "--client-secret",
         CLIENT_SECRET_ENV,
     )?;
-    let (client_id, secret) = match (client_id, secret) {
-        (Some(id), Some(secret)) => (id, secret),
-        _ => return Err(error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", args.redirect_port))),
+    Ok((client_id, secret))
+}
+
+/// Ask for whatever is still missing (terminal only): the client ID with
+/// echo, the secret without. One line of guidance first. Empty answers are
+/// usage errors that name the env vars.
+pub(crate) fn prompt_missing_app_credentials(
+    client_id: Option<String>,
+    secret: Option<String>,
+    port: u16,
+    prompter: &mut dyn super::prompt::Prompter,
+) -> Result<(String, String), CliError> {
+    if let (Some(id), Some(secret)) = (&client_id, &secret) {
+        return Ok((id.clone(), secret.clone()));
+    }
+    let redirect = if port == 0 {
+        "the http://127.0.0.1:PORT/callback URL printed below".to_string()
+    } else {
+        format!("http://127.0.0.1:{}/callback", port)
     };
+    prompter.note(&format!(
+        "Register an OAuth app in ClickUp (Settings > Apps > OAuth apps; Workspace owner/admin) with redirect URL {}, then enter its credentials.",
+        redirect
+    ));
+    let client_id = match client_id {
+        Some(id) => id,
+        None => {
+            let id = prompter.ask("ClickUp OAuth app client ID: ")?;
+            if id.is_empty() {
+                return Err(error(
+                    "No client ID entered. Enter one, pass --client-id, or set CLICKUP_OAUTH_CLIENT_ID (or CLICKUP_CLIENT_ID)",
+                ));
+            }
+            id
+        }
+    };
+    let secret = match secret {
+        Some(secret) => secret,
+        None => {
+            let secret = prompter.ask_hidden("Client secret: ")?;
+            if secret.is_empty() {
+                return Err(error(
+                    "No client secret entered. Enter one, pass --client-secret (@path / @- also work), or set CLICKUP_OAUTH_CLIENT_SECRET (or CLICKUP_CLIENT_SECRET)",
+                ));
+            }
+            secret
+        }
+    };
+    Ok((client_id, secret))
+}
+
+/// The one browser-login flow behind `auth login` and `setup` (OAuth).
+pub(crate) async fn run_login(
+    args: LoginOptions,
+    cli: &Cli,
+    prompter: &mut dyn super::prompt::Prompter,
+) -> Result<(), CliError> {
+    let path = Config::config_path()?;
+    // Peek at the saved client ID without the repair/backup side effects of
+    // load_existing_config (that runs later, after the safety refusal).
+    let saved_client_id = Config::load_from(&path)
+        .ok()
+        .and_then(|config| config.oauth.saved_client_id());
+    let (client_id, secret) = app_credentials_without_prompt(&args, saved_client_id)?;
+    let complete = client_id.is_some() && secret.is_some();
+    if !complete && !prompter.interactive() {
+        return Err(byo_app_error(args.redirect_port));
+    }
     if cli.timeout == 0 {
         return Err(error("OAuth HTTP --timeout must be greater than zero"));
     }
-    // Login ends by spending a single-use code and saving a token, so there
-    // is nothing meaningful to preview or to run read-only. Refuse before
-    // binding the port or opening the browser.
-    if cli.dry_run || cli.read_only {
-        return Err(error(
-            "auth login is refused under --dry-run / --read-only (CLICKUP_DRY_RUN / CLICKUP_READ_ONLY): it spends a single-use authorization code and saves a token. Use 'clickup-cli --dry-run auth oauth-token ...' to preview the exchange request.",
-        ));
-    }
-    let path = Config::config_path()?;
+    refuse_under_safety_modes(cli)?;
+    let (client_id, secret) =
+        prompt_missing_app_credentials(client_id, secret, args.redirect_port, prompter)?;
     let mut config = load_existing_config(&path)?;
     // Probe explicitly selected keychain before requesting consent. No lookup for file users.
     if args.keyring {
@@ -189,6 +314,9 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
     // default is reused only if it still is. Prompt only otherwise.
     let preferred = crate::commands::setup::preferred_workspace(cli);
     let fallback = config.defaults.workspace_id.clone();
+    // Remember the app's client ID (never the secret) so a later login only
+    // needs the secret.
+    config.oauth.client_id = Some(client_id.clone());
     finish_login(
         &client,
         preferred.as_deref(),
@@ -1055,5 +1183,100 @@ mod tests {
         assert_eq!(pick(Some("111"), Some("222")).await.unwrap(), "111");
         // An explicit but unauthorized choice is an error, not a prompt.
         assert!(pick(Some("999"), Some("222")).await.is_err());
+    }
+
+    // ── Prompting for app credentials / remembered client ID ────────────
+
+    use crate::commands::prompt::testing::FakePrompter;
+
+    #[test]
+    fn complete_credentials_are_not_prompted_for() {
+        let mut prompter = FakePrompter::new(true, &[]);
+        let (id, secret) = prompt_missing_app_credentials(
+            Some("id".into()),
+            Some("secret".into()),
+            DEFAULT_REDIRECT_PORT,
+            &mut prompter,
+        )
+        .unwrap();
+        assert_eq!((id.as_str(), secret.as_str()), ("id", "secret"));
+        assert!(prompter.asked.is_empty() && prompter.notes.is_empty());
+    }
+
+    #[test]
+    fn missing_credentials_are_prompted_id_echoed_secret_hidden() {
+        let mut prompter = FakePrompter::new(true, &["typed-id", "typed-secret"]);
+        let (id, secret) =
+            prompt_missing_app_credentials(None, None, 53682, &mut prompter).unwrap();
+        assert_eq!((id.as_str(), secret.as_str()), ("typed-id", "typed-secret"));
+        assert_eq!(
+            prompter.asked,
+            vec![
+                ("ClickUp OAuth app client ID: ".to_string(), false),
+                ("Client secret: ".to_string(), true),
+            ]
+        );
+        assert_eq!(prompter.notes.len(), 1);
+        assert!(prompter.notes[0].contains("http://127.0.0.1:53682/callback"));
+        assert!(prompter.notes[0].contains("Settings > Apps"));
+        // Only the secret is missing (e.g. the client ID was saved).
+        let mut prompter = FakePrompter::new(true, &["s"]);
+        prompt_missing_app_credentials(Some("saved".into()), None, 53682, &mut prompter).unwrap();
+        assert_eq!(prompter.asked, vec![("Client secret: ".to_string(), true)]);
+    }
+
+    #[test]
+    fn empty_prompt_answers_are_usage_errors_naming_the_env_vars() {
+        let mut prompter = FakePrompter::new(true, &[""]);
+        let err = prompt_missing_app_credentials(None, None, 53682, &mut prompter).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.to_string().contains("CLICKUP_OAUTH_CLIENT_ID"), "{err}");
+        let mut prompter = FakePrompter::new(true, &["id", ""]);
+        let err = prompt_missing_app_credentials(None, None, 53682, &mut prompter).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(
+            err.to_string().contains("CLICKUP_OAUTH_CLIENT_SECRET"),
+            "{err}"
+        );
+        assert!(err.hint().is_none());
+    }
+
+    #[tokio::test]
+    async fn saved_client_id_is_used_without_flag_and_reaches_the_exchange() {
+        // No flag (and the test process sets no CLICKUP_*CLIENT_ID env): the
+        // saved ID fills in; a flag overrides it.
+        let opts = LoginOptions {
+            client_secret: Some("secret".into()),
+            ..Default::default()
+        };
+        let (id, _) = app_credentials_without_prompt(&opts, Some("saved-id".into())).unwrap();
+        if std::env::var_os("CLICKUP_OAUTH_CLIENT_ID").is_none()
+            && std::env::var_os("CLICKUP_CLIENT_ID").is_none()
+        {
+            assert_eq!(id.as_deref(), Some("saved-id"));
+        }
+        let flagged = LoginOptions {
+            client_id: Some("flag-id".into()),
+            ..opts.clone()
+        };
+        let (id, _) = app_credentials_without_prompt(&flagged, Some("saved-id".into())).unwrap();
+        assert_eq!(id.as_deref(), Some("flag-id"));
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/oauth/token"))
+            .and(body_json(serde_json::json!({
+                "client_id": "saved-id",
+                "client_secret": "secret",
+                "code": "c",
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"t"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        exchange_token(&exchange_client(&server, 2), "saved-id", "secret", "c")
+            .await
+            .unwrap();
     }
 }
