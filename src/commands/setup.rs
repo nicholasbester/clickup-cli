@@ -26,7 +26,8 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
 
     // Validate token by hitting /v2/user
     let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
-    let workspace_id = validate_and_select_workspace(&client, None, None).await?;
+    let preferred = preferred_workspace(cli);
+    let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
 
     let mut config = Config {
         auth: AuthConfig {
@@ -56,6 +57,17 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
 
     eprintln!("Config saved to {}", path.display());
     Ok(())
+}
+
+/// `--workspace`, then a non-empty `CLICKUP_WORKSPACE`: the workspace the
+/// user already chose, so `setup`/`auth login` skip the picker. It must still
+/// be one the token can access.
+pub(crate) fn preferred_workspace(cli: &Cli) -> Option<String> {
+    cli.workspace.clone().or_else(|| {
+        std::env::var("CLICKUP_WORKSPACE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    })
 }
 
 pub(crate) async fn validate_and_select_workspace(

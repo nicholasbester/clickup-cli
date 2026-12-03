@@ -40,7 +40,12 @@ clickup-cli setup
 
 # Non-interactive
 clickup-cli setup --token pk_your_token_here
+
+# Non-interactive on an account with several workspaces
+clickup-cli --workspace 1234567 setup --token pk_your_token_here
 ```
+
+`--workspace` (or `CLICKUP_WORKSPACE`) picks the default workspace without prompting; it must be one the token can access.
 
 ```
 Validating... ✓ Authenticated as Jane Smith

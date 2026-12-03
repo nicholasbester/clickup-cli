@@ -187,11 +187,7 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
     let client = ClickUpClient::from_cli(&token, cli)?;
     // --workspace, then CLICKUP_WORKSPACE, must be authorized; the saved
     // default is reused only if it still is. Prompt only otherwise.
-    let preferred = cli.workspace.clone().or_else(|| {
-        std::env::var("CLICKUP_WORKSPACE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-    });
+    let preferred = crate::commands::setup::preferred_workspace(cli);
     let fallback = config.defaults.workspace_id.clone();
     finish_login(
         &client,

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `auth login`, `auth oauth-token` and MCP `clickup_auth_oauth_token` share one code exchange (#7): it sends no `Authorization` header, is never retried, does not follow redirects, caps the response at 64 KiB and reports only the HTTP status on failure, so a provider error body cannot echo the client secret or code. `--read-only` refuses it and `--dry-run` prints it with `client_secret`/`code` redacted. `auth login` itself is refused under `--dry-run`/`--read-only`, before it binds the port or opens the browser.
+- `setup` honours `--workspace` and `CLICKUP_WORKSPACE` (the workspace must be one the token can access) instead of always showing the workspace picker, so it can run non-interactively on an account with several workspaces. When the picker does run and stdin is closed, it fails with "No workspace selected: stdin is closed" instead of "Invalid selection".
 
 ## [0.20.0] - 2026-12-02
 

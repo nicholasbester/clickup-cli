@@ -755,4 +755,25 @@ async fn workspace_picker_on_closed_stdin_fails_clearly() {
             "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE",
         ));
     assert!(!dir.path().join("config.toml").exists());
+
+    // Following the advice works: --workspace, or CLICKUP_WORKSPACE, skips
+    // the picker even with stdin closed.
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["--workspace", "2", "setup", "--token", "pk_fixture"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(saved.contains("workspace_id = \"2\""), "{saved}");
+
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .env("CLICKUP_WORKSPACE", "1")
+        .args(["setup", "--token", "pk_fixture"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(saved.contains("workspace_id = \"1\""), "{saved}");
 }
