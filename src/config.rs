@@ -1,3 +1,4 @@
+use crate::auth_token::TokenKind;
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -11,12 +12,41 @@ pub struct Config {
     pub defaults: DefaultsConfig,
     #[serde(default)]
     pub git: GitConfig,
+    /// The OAuth app last used by `auth login` (client ID only; the secret
+    /// is never stored). Not a credential: `auth logout` keeps it.
+    #[serde(default, skip_serializing_if = "OAuthAppConfig::is_empty")]
+    pub oauth: OAuthAppConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OAuthAppConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+impl OAuthAppConfig {
+    pub fn is_empty(&self) -> bool {
+        self.client_id.is_none()
+    }
+
+    /// The saved client ID, if it is a usable (non-blank) value.
+    pub fn saved_client_id(&self) -> Option<String> {
+        self.client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct AuthConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
+    #[serde(default, skip_serializing_if = "TokenKind::is_personal")]
+    pub kind: TokenKind,
+    #[serde(default, skip_serializing_if = "TokenStorage::is_file")]
+    pub storage: TokenStorage,
 }
 
 // Hand-written so a stray `{:?}` never prints the token.
@@ -24,7 +54,23 @@ impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthConfig")
             .field("token", &"[REDACTED]")
+            .field("kind", &self.kind)
+            .field("storage", &self.storage)
             .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenStorage {
+    #[default]
+    File,
+    Keychain,
+}
+
+impl TokenStorage {
+    pub fn is_file(&self) -> bool {
+        *self == Self::File
     }
 }
 
@@ -46,6 +92,14 @@ pub struct GitConfig {
 
 impl Config {
     pub fn config_path() -> Result<PathBuf, CliError> {
+        if let Some(path) = std::env::var_os("CLICKUP_CONFIG") {
+            if path.is_empty() {
+                return Err(CliError::ConfigError(
+                    "CLICKUP_CONFIG must not be empty".into(),
+                ));
+            }
+            return Ok(PathBuf::from(path));
+        }
         let config_dir = dirs::config_dir()
             .ok_or_else(|| CliError::ConfigError("Could not determine config directory".into()))?;
         Ok(config_dir.join("clickup-cli").join("config.toml"))
@@ -61,16 +115,24 @@ impl Config {
 
     /// Load config: nearest .clickup.toml walking up from CWD, then global config
     pub fn load() -> Result<Self, CliError> {
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Some(project_path) = Self::find_project_config(&cwd) {
-                let project_config = Self::load_from(&project_path)?;
-                if !project_config.auth.token.is_empty() {
-                    return Ok(project_config);
+        Self::load_from(&Self::active_path()?)
+    }
+
+    /// An explicit config path isolates all config access, including ancestor lookup.
+    pub fn active_path() -> Result<PathBuf, CliError> {
+        if std::env::var_os("CLICKUP_CONFIG").is_none() {
+            if let Ok(cwd) = std::env::current_dir() {
+                if let Some(path) = Self::find_project_config(&cwd) {
+                    let config = Self::load_from(&path)?;
+                    if !config.auth.token.is_empty()
+                        || config.auth.storage == TokenStorage::Keychain
+                    {
+                        return Ok(path);
+                    }
                 }
             }
         }
-        let path = Self::config_path()?;
-        Self::load_from(&path)
+        Self::config_path()
     }
 
     pub fn load_from(path: &std::path::Path) -> Result<Self, CliError> {

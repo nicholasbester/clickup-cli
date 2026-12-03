@@ -1,55 +1,44 @@
+use crate::commands::auth::{locate_effective_credentials, summarize_credentials};
 use crate::config::Config;
 use crate::error::CliError;
 use crate::Cli;
 
 pub async fn execute(cli: &Cli) -> Result<(), CliError> {
-    println!("clickup-cli v{}", env!("CARGO_PKG_VERSION"));
-    println!();
-
-    // Config
-    match Config::config_path() {
-        Ok(path) => println!("Config:    {}", path.display()),
-        Err(_) => println!("Config:    (unknown path)"),
+    println!("clickup-cli v{}\n", env!("CARGO_PKG_VERSION"));
+    if let Ok(path) = Config::active_path() {
+        println!("Config:    {}", path.display());
     }
-
-    // Auth
-    match Config::load() {
-        Ok(config) => {
-            let token = &config.auth.token;
-            if token.is_empty() {
-                println!("Token:     (not set)");
+    // Offline: never calls ClickUp and never reads the OS keychain.
+    match locate_effective_credentials(cli.token.as_deref(), cli.token_kind) {
+        Ok(located) => {
+            let summary = summarize_credentials(&located);
+            if summary.token.starts_with("(") {
+                println!("Token:     {}", summary.token);
             } else {
-                let masked = format!(
-                    "{}...{}",
-                    &token[..6.min(token.len())],
-                    &token[token.len().saturating_sub(4)..]
-                );
-                println!("Token:     {}", masked);
+                println!("Token:     {} (not validated)", summary.token);
             }
-            match &config.defaults.workspace_id {
-                Some(ws) => println!("Workspace: {}", ws),
-                None => println!("Workspace: (not set)"),
-            }
+            println!("Auth:      {}", summary.kind.as_str());
+            println!("Source:    {}", summary.source);
         }
-        Err(_) => {
+        Err(err) => {
             println!("Token:     (not configured)");
-            println!("Workspace: (not configured)");
-            println!();
-            println!("Run 'clickup-cli setup' to configure.");
-            return Ok(());
+            println!("Auth:      {}", err);
+            println!("Run 'clickup-cli setup' (personal token) or 'clickup-cli auth login' (OAuth) to configure.");
         }
     }
-
-    // Env overrides
-    if std::env::var("CLICKUP_TOKEN").is_ok() {
-        println!("           (CLICKUP_TOKEN env var set — overrides config)");
+    // The OAuth app remembered by `auth login` (client ID only; not secret).
+    // Shown only when one is saved.
+    if let Some(client_id) = Config::config_path()
+        .ok()
+        .and_then(|path| Config::load_from(&path).ok())
+        .and_then(|config| config.oauth.saved_client_id())
+    {
+        println!("OAuth app: {} (saved client ID)", client_id);
     }
-    if std::env::var("CLICKUP_WORKSPACE").is_ok() {
-        println!("           (CLICKUP_WORKSPACE env var set — overrides config)");
+    match super::workspace::resolve_workspace(cli) {
+        Ok(ws) => println!("Workspace: {}", ws),
+        Err(_) => println!("Workspace: (not configured)"),
     }
-    if cli.token.is_some() {
-        println!("           (--token flag set — overrides all)");
-    }
-
+    println!("Use 'clickup-cli auth status' to validate the effective credentials.");
     Ok(())
 }

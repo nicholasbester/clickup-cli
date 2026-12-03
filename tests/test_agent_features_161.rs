@@ -292,7 +292,7 @@ async fn read_only_still_allows_reads_and_audit_log_query() {
 async fn client_read_only_refuses_before_sending() {
     let server = MockServer::start().await;
     mount(&server, "PUT", "/v2/task/t1", json!({}), 0).await;
-    let client = ClickUpClient::new("pk_test", 5)
+    let client = ClickUpClient::new(&clickup_cli::auth_token::AuthToken::personal("pk_test"), 5)
         .unwrap()
         .with_base_url(&server.uri())
         .with_read_only(true);

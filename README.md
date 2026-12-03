@@ -146,11 +146,14 @@ clkup --version
 ## Quick Start
 
 ```bash
-# Configure your API token
+# Configure your API token (interactive: choose a personal token or an OAuth app)
 clickup-cli setup
 
 # Or non-interactive
 clickup-cli setup --token pk_your_token_here
+
+# Or log in with your own OAuth app in the browser (--no-browser prints the URL)
+clickup-cli setup --oauth
 
 # Verify
 clickup-cli auth whoami
@@ -237,8 +240,8 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 
 | Group | Commands |
 |-------|----------|
-| `setup` | Configure token and workspace |
-| `auth` | whoami, check, oauth-token |
+| `setup` | Configure token (or `--oauth` browser login) and workspace |
+| `auth` | whoami, check, login, logout, status, oauth-token |
 | `workspace` | list, seats, plan |
 | `space` | list, get, create, update, delete |
 | `folder` | list, get, create, update, delete, move |
@@ -266,7 +269,7 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | `audit-log` | query |
 | `acl` | update |
 | **Utilities** | |
-| `status` | Show current config, token (masked), workspace |
+| `status` | Offline summary: config path, masked token (keychain token not read), auth kind and source, workspace |
 | `completions` | Generate shell completions (bash, zsh, fish, powershell) |
 | `agent-config` | show, inject — CLI reference for AI agent configs |
 | `mcp` | serve — MCP server for native LLM tool integration |
@@ -374,12 +377,21 @@ clickup-cli agent-config init --token pk_xxx --workspace 12345
 
 This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if it contains a token. Project config takes priority over global config.
 
+### OAuth (bring your own app)
+
+`clickup-cli auth login` supports a BYO ClickUp app using `CLICKUP_OAUTH_CLIENT_ID` and `CLICKUP_OAUTH_CLIENT_SECRET` (`CLICKUP_CLIENT_ID` / `CLICKUP_CLIENT_SECRET` also work; or `--client-id` / `--client-secret`). Register the exact redirect `http://127.0.0.1:53682/callback`; `--redirect-port` changes the port. Use `--no-browser` to print the URL, `--keyring` for opt-in OS storage, `auth status` for the effective identity/kind/source/workspace, and `auth logout` to remove stored credentials. On a terminal, a missing client ID or secret is prompted for (the secret without echo), and `setup --oauth` (or choice 2 in interactive `setup`) runs the same login. After a successful login the client ID, never the secret, is remembered as `[oauth] client_id` in the config, so the next login only needs the secret. No maintainer secret or proxy is shipped.
+
+**Verified live against ClickUp:** the `http://127.0.0.1:53682/callback` redirect is accepted and the exchanged token works. See [authentication and storage](docs/authentication.md) for registration, headless/SSH limitations, keyring build features, logout scope and what has been verified live.
+
 ### Token Resolution (highest priority wins)
 
-1. `--token` CLI flag
-2. `CLICKUP_TOKEN` environment variable
-3. `.clickup.toml` (project-level)
-4. `~/.config/clickup-cli/config.toml` (global)
+1. `--token` CLI flag (personal by default; `--token-kind oauth` selects OAuth)
+2. `CLICKUP_TOKEN` environment variable (personal)
+3. `CLICKUP_OAUTH_TOKEN` environment variable (OAuth)
+4. Nearest ancestor `.clickup.toml` with credentials
+5. OS global config (`~/.config/clickup-cli/config.toml` on Linux)
+
+`[auth] kind = "oauth"` selects OAuth; omitted kind defaults to personal. File storage is default; `storage = "keychain"` explicitly selects the OS keychain and fails if unavailable. Personal tokens send `Authorization: <token>`; OAuth tokens send `Authorization: Bearer <token>`, including uploads and MCP. `CLICKUP_CONFIG` selects a single config path and disables discovery, useful for isolated environments.
 
 ### Workspace Resolution
 
@@ -435,7 +447,7 @@ Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clic
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes (`setup`, `agent-config inject`) |
+| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) |
 | `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads and the typed `audit-log query` still run (a raw `api POST` is refused even to the audit-log endpoint) |
 | `api METHOD PATH [--body JSON] [--query K=V]` | Raw request through the same auth/retry/safety layer |
 

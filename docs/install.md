@@ -119,11 +119,14 @@ Pick whichever you prefer; both accept the same flags and subcommands. The rest 
 Get a personal API token from ClickUp: **Settings > Apps > API Token**
 
 ```bash
-# Interactive
+# Interactive: choose [1] personal API token (typed without echo) or [2] OAuth app
 clickup-cli setup
 
 # Non-interactive (for CI/scripts/agents)
 clickup-cli setup --token pk_your_token_here
+
+# OAuth with your own ClickUp app (browser login; see authentication.md)
+clickup-cli setup --oauth
 ```
 
 Config is saved to `~/.config/clickup-cli/config.toml`.
@@ -133,7 +136,7 @@ Config is saved to `~/.config/clickup-cli/config.toml`.
 ```bash
 clickup-cli --version       # Should show: clickup-cli {{ site.version }}
 clickup-cli auth whoami
-clickup-cli status          # Show config, token (masked), workspace
+clickup-cli status          # Offline: config, masked token, auth kind/source, workspace
 ```
 
 ## Shell Completions
@@ -151,6 +154,8 @@ clickup-cli completions fish > ~/.config/fish/completions/clickup-cli.fish
 # PowerShell
 clickup-cli completions powershell > clickup-cli.ps1
 ```
+
+For BYO OAuth, use `clickup-cli auth login`. Read [authentication](../authentication/) for exact redirect registration, optional keychain storage, `--no-default-features` builds, and what has been verified live.
 
 ## Project-Level Config
 
@@ -177,13 +182,16 @@ For CI/CD and scripting:
 
 | Variable | Description |
 |----------|-------------|
-| `CLICKUP_TOKEN` | API token |
+| `CLICKUP_TOKEN` | Personal API token (takes precedence over OAuth env) |
+| `CLICKUP_OAUTH_TOKEN` | Raw OAuth access token |
+| `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET` | BYO app credentials for `auth login` and `auth oauth-token` (`CLICKUP_CLIENT_ID` / `CLICKUP_CLIENT_SECRET` are accepted too) |
+| `CLICKUP_CONFIG` | Explicit config file; disables project/global discovery |
 | `CLICKUP_WORKSPACE` | Default workspace ID |
 
 ## Resolution Order (highest priority wins)
 
 1. `--flag` CLI argument
-2. Environment variable (`CLICKUP_TOKEN`, `CLICKUP_WORKSPACE`)
+2. Environment variable (`CLICKUP_TOKEN`, then `CLICKUP_OAUTH_TOKEN`; `CLICKUP_WORKSPACE` for workspace)
 3. Project config (`.clickup.toml`)
 4. Global config (`~/.config/clickup-cli/config.toml`)
 
