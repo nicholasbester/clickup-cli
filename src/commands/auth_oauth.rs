@@ -25,8 +25,9 @@ pub struct LoginArgs {
     /// BYO app client ID (or CLICKUP_OAUTH_CLIENT_ID)
     #[arg(long)]
     pub client_id: Option<String>,
-    /// BYO app secret (prefer CLICKUP_OAUTH_CLIENT_SECRET to avoid shell history)
-    #[arg(long)]
+    /// BYO app secret (@path / @- read it from a file / stdin; or set
+    /// CLICKUP_OAUTH_CLIENT_SECRET) to keep it out of shell history
+    #[arg(long, value_parser = crate::input::resolve_value_arg)]
     pub client_secret: Option<String>,
     /// Print the URL without opening a browser (callback still needs this machine)
     #[arg(long)]
@@ -90,7 +91,13 @@ pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, Cli
         Err(CliError::IoError(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
             "Invalid config file: not UTF-8 text".to_string()
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            return Err(error(format!(
+                "Cannot read config {}: {}",
+                path.display(),
+                e
+            )))
+        }
     };
     let backup = backup_path(path);
     write_backup(path, &backup)?;
@@ -744,7 +751,9 @@ mod tests {
         if std::fs::read(&path).is_ok() {
             return; // running as root: permissions are not enforced
         }
-        assert!(load_existing_config(&path).is_err());
+        let message = load_existing_config(&path).unwrap_err().to_string();
+        assert!(message.starts_with("Cannot read config "), "{message}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
         assert!(!dir.path().join("config.toml.bak").exists());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("pk_keep"));

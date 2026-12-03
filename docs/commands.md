@@ -62,6 +62,7 @@ clickup-cli auth check     # Validate token (exit code only)
 clickup-cli auth login     # BYO app; set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET
 clickup-cli auth login --no-browser  # Print URL; still waits for loopback callback
 clickup-cli auth login --keyring     # Opt-in OS credential storage
+clickup-cli auth login --client-id ID --client-secret @secret.txt  # Secret from a file (@- = stdin)
 clickup-cli auth status    # Validate identity and report kind/source/workspace
 clickup-cli auth logout    # Clear stored credentials (not server-side revocation)
 clickup-cli auth oauth-token --client-id ID --client-secret SECRET --code CODE   # Exchange a code you already have; prints the token, stores nothing

@@ -677,3 +677,51 @@ async fn explicitly_empty_client_flags_do_not_fall_back_to_env() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[test]
+fn login_client_secret_reads_at_path_and_rejects_an_empty_file() {
+    let dir = TempDir::new().unwrap();
+    let secret = dir.path().join("secret.txt");
+    std::fs::write(&secret, "file-secret\n").unwrap();
+    let at = format!("@{}", secret.display());
+    // Resolved from the file: passes the credential check and reaches the
+    // --dry-run refusal (a literal "@..." would too, so also check it is read).
+    cli(&dir)
+        .args([
+            "--dry-run",
+            "auth",
+            "login",
+            "--no-browser",
+            "--client-id",
+            "id",
+        ])
+        .args(["--client-secret", &at])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("auth login is refused"));
+    let missing = format!("@{}", dir.path().join("missing.txt").display());
+    cli(&dir)
+        .args([
+            "--dry-run",
+            "auth",
+            "login",
+            "--no-browser",
+            "--client-id",
+            "id",
+        ])
+        .args(["--client-secret", &missing])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("auth login is refused").not());
+    let empty = dir.path().join("empty.txt");
+    std::fs::write(&empty, "\n").unwrap();
+    cli(&dir)
+        .args(["auth", "login", "--no-browser", "--client-id", "id"])
+        .arg("--client-secret")
+        .arg(format!("@{}", empty.display()))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "--client-secret must not be empty",
+        ));
+}
