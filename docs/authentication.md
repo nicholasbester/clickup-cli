@@ -29,7 +29,7 @@ clickup-cli auth status
 clickup-cli auth logout
 ```
 
-`--client-id` and `--client-secret` are also supported, but command-line secrets can appear in process listings and shell history; `--client-secret @path` (read from a file) or `--client-secret @-` (stdin) avoids that, as for `auth oauth-token`. App credentials and authorization codes are never saved in config. Login validates the user, fetches authorized workspaces, and prompts for a default if several exist. Pass `--workspace ID` to select one without prompting. Credentials are saved only after these steps succeed.
+`--client-id` and `--client-secret` are also supported, but command-line secrets can appear in process listings and shell history; `--client-secret @path` (read from a file) or `--client-secret @-` (stdin) avoids that, as for `auth oauth-token`. `@-` uses up stdin, so on an account with several workspaces also pass `--workspace ID` (or set `CLICKUP_WORKSPACE`): otherwise the workspace prompt finds stdin closed and login stops with "No workspace selected" after the code has been spent. App credentials and authorization codes are never saved in config. Login validates the user, fetches authorized workspaces, and prompts for a default if several exist. Pass `--workspace ID` to select one without prompting. Credentials are saved only after these steps succeed.
 
 `auth login` is refused up front under `--dry-run` or `--read-only` (and `CLICKUP_DRY_RUN` / `CLICKUP_READ_ONLY`), before it binds the port or opens the browser: the flow ends by spending a single-use authorization code and saving a token, so there is nothing to preview or run read-only.
 

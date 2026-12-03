@@ -150,9 +150,20 @@ fn prompt_token() -> Result<String, CliError> {
 fn prompt_choice(max: usize) -> Result<usize, CliError> {
     eprint!("\nSelect workspace [1-{}]: ", max);
     io::stderr().flush()?;
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    let choice: usize = input
+    read_choice(max, &mut io::stdin().lock())
+}
+
+/// Read a 1-based workspace choice. A closed stdin (EOF, e.g. after
+/// `--client-secret @-` consumed it) is a clear error, not "Invalid selection".
+fn read_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliError> {
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 {
+        return Err(CliError::ClientError {
+            message: "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE".into(),
+            status: 0,
+        });
+    }
+    let choice: usize = line
         .trim()
         .parse()
         .map_err(|_| CliError::ConfigError("Invalid selection".into()))?;
@@ -163,4 +174,25 @@ fn prompt_choice(max: usize) -> Result<usize, CliError> {
         )));
     }
     Ok(choice)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_choice;
+
+    #[test]
+    fn closed_stdin_names_the_non_interactive_options() {
+        let err = read_choice(2, &mut std::io::Cursor::new("")).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.hint().is_none());
+        assert_eq!(
+            err.to_string(),
+            "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE"
+        );
+        assert_eq!(read_choice(2, &mut std::io::Cursor::new("2\n")).unwrap(), 2);
+        assert!(read_choice(2, &mut std::io::Cursor::new("\n"))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid selection"));
+    }
 }

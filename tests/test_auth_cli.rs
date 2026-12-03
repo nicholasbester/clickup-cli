@@ -725,3 +725,34 @@ fn login_client_secret_reads_at_path_and_rejects_an_empty_file() {
             "--client-secret must not be empty",
         ));
 }
+
+#[tokio::test]
+async fn workspace_picker_on_closed_stdin_fails_clearly() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"user":{"username":"fixture"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/team"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"teams":[{"id":"1","name":"A"},{"id":"2","name":"B"}]}),
+        ))
+        .mount(&server)
+        .await;
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_fixture"])
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE",
+        ));
+    assert!(!dir.path().join("config.toml").exists());
+}
