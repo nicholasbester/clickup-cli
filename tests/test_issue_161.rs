@@ -12,9 +12,12 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn test_client(server: &MockServer) -> ClickUpClient {
-    ClickUpClient::new("pk_test_token", 30)
-        .unwrap()
-        .with_base_url(&server.uri())
+    ClickUpClient::new(
+        &clickup_cli::auth_token::AuthToken::personal("pk_test_token"),
+        30,
+    )
+    .unwrap()
+    .with_base_url(&server.uri())
 }
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
@@ -380,9 +383,12 @@ async fn write_timeout_warns_state_unknown() {
         .mount(&server)
         .await;
 
-    let client = ClickUpClient::new("pk_test_token", 1)
-        .unwrap()
-        .with_base_url(&server.uri());
+    let client = ClickUpClient::new(
+        &clickup_cli::auth_token::AuthToken::personal("pk_test_token"),
+        1,
+    )
+    .unwrap()
+    .with_base_url(&server.uri());
     let msg = client
         .post("/v2/list/1/task", &json!({"name": "x"}))
         .await
@@ -407,9 +413,12 @@ async fn upload_timeout_warns_state_unknown() {
         .mount(&server)
         .await;
 
-    let client = ClickUpClient::new("pk_test_token", 1)
-        .unwrap()
-        .with_base_url(&server.uri());
+    let client = ClickUpClient::new(
+        &clickup_cli::auth_token::AuthToken::personal("pk_test_token"),
+        1,
+    )
+    .unwrap()
+    .with_base_url(&server.uri());
     let msg = client
         .upload_file("/v2/task/abc/attachment", &file)
         .await

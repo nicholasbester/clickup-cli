@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- OAuth 2.0 with your own ClickUp app (#7). `auth login` opens ClickUp's consent page, receives the code on a one-shot loopback listener at `http://127.0.0.1:53682/callback` (`--redirect-port`, `--no-browser`, `--login-timeout`), exchanges it and saves the token with `kind = "oauth"`. `--keyring` stores the token in the OS keychain instead of the config file (`keyring` Cargo feature, on by default; build with `--no-default-features` to drop it). `auth status` validates the effective credentials and reports user, kind, source and workspace; `auth logout` clears stored credentials (not the server-side grant). OAuth tokens are sent as `Authorization: Bearer …` on every request, including uploads and MCP; personal tokens are still sent bare. An existing OAuth token can be supplied with `CLICKUP_OAUTH_TOKEN` or `--token … --token-kind oauth`; `CLICKUP_CONFIG` selects an explicit config file. ClickUp's acceptance of the HTTP loopback redirect has not yet been verified live; see `docs/authentication.md`.
+
+### Changed
+- `auth login`, `auth oauth-token` and MCP `clickup_auth_oauth_token` share one code exchange (#7): it sends no `Authorization` header, is never retried, does not follow redirects, caps the response at 64 KiB and reports only the HTTP status on failure, so a provider error body cannot echo the client secret or code. `--read-only` refuses it and `--dry-run` prints it with `client_secret`/`code` redacted. `auth login` itself is refused under `--dry-run`/`--read-only`, before it binds the port or opens the browser.
+
 ## [0.20.0] - 2026-12-02
 
 ### Fixed

@@ -1,5 +1,7 @@
+use crate::auth_token::{AuthToken, TokenKind};
 use crate::client::ClickUpClient;
-use crate::config::Config;
+use crate::config::{Config, TokenStorage};
+use crate::credentials::{clear_token, CredentialStore, SystemKeychain};
 use crate::error::CliError;
 use crate::output::OutputConfig;
 use crate::Cli;
@@ -12,9 +14,11 @@ pub enum AuthCommands {
     /// Quick token validation (exit code only)
     Check,
     /// Exchange an OAuth authorization code for an access token
-    /// (POST /v2/oauth/token). Needs no configured API token. The client
-    /// secret is never printed; pass it as @path or @- to keep it out of
-    /// shell history, or set CLICKUP_CLIENT_SECRET.
+    /// (POST /v2/oauth/token) and print it. Needs no configured API token
+    /// and stores nothing (`auth login` runs the whole browser flow and
+    /// saves the token). The client secret is never printed; pass it as
+    /// @path or @- to keep it out of shell history, or set
+    /// CLICKUP_CLIENT_SECRET.
     #[command(name = "oauth-token")]
     OauthToken {
         /// OAuth app client ID
@@ -28,94 +32,182 @@ pub enum AuthCommands {
         #[arg(long)]
         code: String,
     },
-}
-
-/// Body for POST /v2/oauth/token. All three fields are required by the spec.
-pub(crate) fn oauth_token_body(
-    client_id: &str,
-    client_secret: &str,
-    code: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "code": code,
-    })
+    /// Authorize your own ClickUp OAuth app in a browser and save the token
+    Login(super::auth_oauth::LoginArgs),
+    /// Remove stored credentials from the nearest project and global config
+    Logout,
+    /// Validate credentials and report user, kind, source and workspace (no token)
+    Status,
 }
 
 pub async fn execute(command: AuthCommands, cli: &Cli) -> Result<(), CliError> {
-    if let AuthCommands::OauthToken {
-        client_id,
-        client_secret,
-        code,
-    } = &command
-    {
-        let secret = match client_secret {
-            Some(s) => s.clone(),
-            None => std::env::var("CLICKUP_CLIENT_SECRET")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| CliError::ClientError {
-                    message: "Provide --client-secret (or set CLICKUP_CLIENT_SECRET)".into(),
-                    status: 0,
-                })?,
-        };
-        if client_id.trim().is_empty() || secret.trim().is_empty() || code.trim().is_empty() {
-            return Err(CliError::ClientError {
-                message: "--client-id, --client-secret and --code must not be empty".into(),
-                status: 0,
-            });
-        }
-        // The code exchange is authenticated by the client id/secret, so no
-        // API token is needed (or sent).
-        let client = ClickUpClient::from_cli("", cli)?;
-        let resp = client
-            .post(
-                "/v2/oauth/token",
-                &oauth_token_body(client_id, &secret, code),
-            )
-            .await?;
-        let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
-        output.print_single(&resp, &["access_token"], "access_token");
-        return Ok(());
+    match command {
+        AuthCommands::OauthToken {
+            client_id,
+            client_secret,
+            code,
+        } => return oauth_token(&client_id, client_secret, &code, cli).await,
+        AuthCommands::Login(args) => return super::auth_oauth::login(args, cli).await,
+        AuthCommands::Logout => return logout(),
+        _ => {}
     }
-
-    let token = resolve_token(cli)?;
-    let client = ClickUpClient::from_cli(&token, cli)?;
-
+    let resolved = resolve_credentials(cli.token.as_deref(), cli.token_kind)?;
+    let client = ClickUpClient::from_cli(&resolved.token, cli)?;
+    let resp = client.get("/v2/user").await?;
     match command {
         AuthCommands::Whoami => {
-            let resp = client.get("/v2/user").await?;
             let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
             if let Some(user) = resp.get("user") {
                 output.print_single(user, &["id", "username", "email"], "id");
             }
-            Ok(())
         }
-        AuthCommands::Check => {
-            // Just hit the endpoint — success = exit 0, failure = error propagates
-            client.get("/v2/user").await?;
-            Ok(())
+        AuthCommands::Status => {
+            let workspace = super::workspace::resolve_workspace(cli).ok();
+            let value = serde_json::json!({
+                "authenticated": true,
+                "username": resp.pointer("/user/username").and_then(|v| v.as_str()).unwrap_or("Unknown"),
+                "kind": resolved.token.kind.as_str(),
+                "source": resolved.source,
+                "workspace_id": workspace,
+            });
+            OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet)
+                .print_single(
+                    &value,
+                    &[
+                        "authenticated",
+                        "username",
+                        "kind",
+                        "source",
+                        "workspace_id",
+                    ],
+                    "username",
+                );
         }
-        AuthCommands::OauthToken { .. } => unreachable!("handled above"),
+        _ => {}
     }
+    Ok(())
 }
 
-pub fn resolve_token(cli: &Cli) -> Result<String, CliError> {
-    // 1. --token flag (highest priority)
-    if let Some(token) = &cli.token {
-        return Ok(token.clone());
+/// `auth oauth-token`: exchange a code and print the token (stores nothing).
+async fn oauth_token(
+    client_id: &str,
+    client_secret: Option<String>,
+    code: &str,
+    cli: &Cli,
+) -> Result<(), CliError> {
+    let secret = match client_secret {
+        Some(s) => s,
+        None => std::env::var("CLICKUP_CLIENT_SECRET")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CliError::ClientError {
+                message: "Provide --client-secret (or set CLICKUP_CLIENT_SECRET)".into(),
+                status: 0,
+            })?,
+    };
+    if client_id.trim().is_empty() || secret.trim().is_empty() || code.trim().is_empty() {
+        return Err(CliError::ClientError {
+            message: "--client-id, --client-secret and --code must not be empty".into(),
+            status: 0,
+        });
     }
-    // 2. CLICKUP_TOKEN env var
-    if let Ok(token) = std::env::var("CLICKUP_TOKEN") {
-        if !token.is_empty() {
-            return Ok(token);
+    // The code exchange is authenticated by the client id/secret, so no
+    // API token is needed (or sent).
+    let client = ClickUpClient::unauthenticated_from_cli(cli)?;
+    let resp = client
+        .oauth_token_exchange(client_id, &secret, code)
+        .await?;
+    let output = OutputConfig::from_cli(&cli.output, &cli.fields, cli.no_header, cli.quiet);
+    output.print_single(&resp, &["access_token"], "access_token");
+    Ok(())
+}
+
+pub struct ResolvedCredentials {
+    pub token: AuthToken,
+    pub source: &'static str,
+}
+
+pub fn resolve_token(cli: &Cli) -> Result<AuthToken, CliError> {
+    Ok(resolve_credentials(cli.token.as_deref(), cli.token_kind)?.token)
+}
+
+pub fn resolve_credentials(
+    flag: Option<&str>,
+    kind: Option<TokenKind>,
+) -> Result<ResolvedCredentials, CliError> {
+    resolve_with(
+        flag,
+        kind,
+        env_token("CLICKUP_TOKEN"),
+        env_token("CLICKUP_OAUTH_TOKEN"),
+        Config::load,
+        &SystemKeychain,
+    )
+}
+
+fn env_token(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|s| !s.is_empty())
+}
+
+// Explicit inputs keep precedence tests isolated from process environment and native keychains.
+pub fn resolve_with(
+    flag: Option<&str>,
+    kind: Option<TokenKind>,
+    personal: Option<String>,
+    oauth: Option<String>,
+    config: impl FnOnce() -> Result<Config, CliError>,
+    store: &dyn CredentialStore,
+) -> Result<ResolvedCredentials, CliError> {
+    let (token, source) = if let Some(value) = flag {
+        (
+            AuthToken {
+                kind: kind.unwrap_or_default(),
+                token: value.into(),
+            },
+            "flag",
+        )
+    } else if let Some(value) = personal.filter(|s| !s.is_empty()) {
+        (AuthToken::personal(value), "CLICKUP_TOKEN")
+    } else if let Some(value) = oauth.filter(|s| !s.is_empty()) {
+        (
+            AuthToken {
+                kind: TokenKind::Oauth,
+                token: value,
+            },
+            "CLICKUP_OAUTH_TOKEN",
+        )
+    } else {
+        let config = config()?;
+        let source = if config.auth.storage == TokenStorage::Keychain {
+            "keychain"
+        } else {
+            "file"
+        };
+        (config.auth.load_token(store)?, source)
+    };
+    token.validate()?;
+    Ok(ResolvedCredentials { token, source })
+}
+
+fn logout() -> Result<(), CliError> {
+    let mut paths = vec![Config::config_path()?];
+    if std::env::var_os("CLICKUP_CONFIG").is_none() {
+        if let Some(path) = std::env::current_dir()
+            .ok()
+            .and_then(|p| Config::find_project_config(&p))
+        {
+            if !paths.contains(&path) {
+                paths.insert(0, path);
+            }
         }
     }
-    // 3. Config file
-    let config = Config::load()?;
-    if config.auth.token.is_empty() {
-        return Err(CliError::ConfigError("Not configured".into()));
+    for path in paths {
+        if path.exists() {
+            let mut config = Config::load_from(&path)?;
+            clear_token(&mut config, &path, &SystemKeychain)?;
+            eprintln!("Removed credentials from {}", path.display());
+        }
     }
-    Ok(config.auth.token)
+    eprintln!("Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.");
+    Ok(())
 }

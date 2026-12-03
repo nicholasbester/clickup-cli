@@ -6206,15 +6206,13 @@ async fn dispatch_tool(
                     .map(String::from)
                     .ok_or_else(|| format!("Missing required parameter: {}", key))
             };
-            let body = crate::commands::auth::oauth_token_body(
-                &field("client_id")?,
-                &field("client_secret")?,
-                &field("code")?,
-            );
-            // Authenticated by the client id/secret: send no API token.
+            // Authenticated by the client id/secret: sends no API token.
             let resp = client
-                .without_token()
-                .post("/v2/oauth/token", &body)
+                .oauth_token_exchange(
+                    &field("client_id")?,
+                    &field("client_secret")?,
+                    &field("code")?,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"access_token": resp.get("access_token")}))
@@ -6520,7 +6518,7 @@ async fn dispatch_tool(
 /// global `--token` / `--timeout` flags apply to `mcp serve` like any command.
 pub async fn serve_with_credentials(
     filter: filter::Filter,
-    token: String,
+    token: crate::auth_token::AuthToken,
     timeout: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     serve_with_options(
@@ -6559,7 +6557,7 @@ impl Default for ServeOptions {
 /// Run the MCP server with an already-resolved token and the given options.
 pub async fn serve_with_options(
     filter: filter::Filter,
-    token: String,
+    token: crate::auth_token::AuthToken,
     options: ServeOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = options.timeout;

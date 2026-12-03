@@ -1,3 +1,4 @@
+use crate::auth_token::AuthToken;
 use crate::error::CliError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,23 +160,45 @@ pub const DRY_RUN_UPLOAD_URL_PREFIX: &str = "dry-run://attachment/";
 pub struct ClickUpClient {
     http: reqwest::Client,
     base_url: String,
-    token: String,
+    /// `None` sends no `Authorization` header (`without_token`).
+    token: Option<reqwest::header::HeaderValue>,
     rate_limit_remaining: Arc<AtomicU64>,
     rate_limit_reset: Arc<AtomicU64>,
     read_only: bool,
     dry_run: DryRun,
+    timeout: Duration,
 }
+
+/// Path of ClickUp's OAuth code exchange.
+pub const OAUTH_TOKEN_PATH: &str = "/v2/oauth/token";
+/// Cap on the token-exchange response body (it only carries one token).
+const MAX_OAUTH_TOKEN_RESPONSE: usize = 65536;
 
 impl ClickUpClient {
     /// Build a client honouring the global `--timeout`, `--read-only` and
     /// `--dry-run` flags (env vars already folded in by `Cli::resolve_globals`).
-    pub fn from_cli(token: &str, cli: &crate::Cli) -> Result<Self, CliError> {
-        let client = Self::new(token, cli.timeout)?.with_read_only(cli.read_only);
-        Ok(if cli.dry_run {
+    pub fn from_cli(token: &AuthToken, cli: &crate::Cli) -> Result<Self, CliError> {
+        Ok(Self::new(token, cli.timeout)?.with_cli_modes(cli))
+    }
+
+    /// Like `from_cli`, but sends no `Authorization` header. Only for the
+    /// OAuth code exchange, which the client id/secret authenticate.
+    pub fn unauthenticated_from_cli(cli: &crate::Cli) -> Result<Self, CliError> {
+        Ok(Self::unauthenticated(cli.timeout)?.with_cli_modes(cli))
+    }
+
+    /// A client that sends no `Authorization` header (OAuth code exchange).
+    pub fn unauthenticated(timeout_secs: u64) -> Result<Self, CliError> {
+        Self::build(None, timeout_secs)
+    }
+
+    fn with_cli_modes(self, cli: &crate::Cli) -> Self {
+        let client = self.with_read_only(cli.read_only);
+        if cli.dry_run {
             client.with_dry_run(DryRun::Print)
         } else {
             client
-        })
+        }
     }
 
     /// Refuse every write before it is sent (reads still run).
@@ -257,7 +280,14 @@ impl ClickUpClient {
         }
     }
 
-    pub fn new(token: &str, timeout_secs: u64) -> Result<Self, CliError> {
+    pub fn new(token: &AuthToken, timeout_secs: u64) -> Result<Self, CliError> {
+        Self::build(Some(token.header()?), timeout_secs)
+    }
+
+    fn build(
+        token: Option<reqwest::header::HeaderValue>,
+        timeout_secs: u64,
+    ) -> Result<Self, CliError> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build()
@@ -270,11 +300,12 @@ impl ClickUpClient {
         Ok(Self {
             http,
             base_url,
-            token: token.to_string(),
+            token,
             rate_limit_remaining: Arc::new(AtomicU64::new(100)),
             rate_limit_reset: Arc::new(AtomicU64::new(0)),
             read_only: false,
             dry_run: DryRun::Off,
+            timeout: Duration::from_secs(timeout_secs),
         })
     }
 
@@ -358,9 +389,9 @@ impl ClickUpClient {
                 .http
                 .request(method.clone(), &url)
                 .header("Content-Type", "application/json");
-            // An empty token means an unauthenticated call (`without_token`).
-            if !self.token.is_empty() {
-                req = req.header("Authorization", &self.token);
+            // No token means an unauthenticated call (`without_token`).
+            if let Some(token) = &self.token {
+                req = req.header("Authorization", token);
             }
 
             if let Some(b) = body {
@@ -586,25 +617,22 @@ impl ClickUpClient {
             form = form.text(name.to_string(), value.clone());
         }
 
-        let resp = self
-            .http
-            .post(&url)
-            .header("Authorization", &self.token)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| {
-                let reached = may_have_reached_server(&e);
-                let mut message = format!(
-                    "Upload failed for {}: {}",
-                    redact_query(path),
-                    describe_transport_error(e)
-                );
-                if reached {
-                    message.push_str(WRITE_STATE_UNKNOWN);
-                }
-                CliError::ClientError { message, status: 0 }
-            })?;
+        let mut req = self.http.post(&url);
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", token);
+        }
+        let resp = req.multipart(form).send().await.map_err(|e| {
+            let reached = may_have_reached_server(&e);
+            let mut message = format!(
+                "Upload failed for {}: {}",
+                redact_query(path),
+                describe_transport_error(e)
+            );
+            if reached {
+                message.push_str(WRITE_STATE_UNKNOWN);
+            }
+            CliError::ClientError { message, status: 0 }
+        })?;
 
         let status = resp.status().as_u16();
         self.update_rate_limits(resp.headers());
@@ -636,21 +664,99 @@ impl ClickUpClient {
         })
     }
 
-    /// A copy of this client that sends no `Authorization` header, for the
-    /// OAuth code exchange (`POST /v2/oauth/token`), which is authenticated
-    /// by the client id/secret in its body rather than by a token.
-    pub fn without_token(&self) -> Self {
-        Self {
-            http: self.http.clone(),
-            base_url: self.base_url.clone(),
-            token: String::new(),
-            rate_limit_remaining: Arc::new(AtomicU64::new(100)),
-            rate_limit_reset: Arc::new(AtomicU64::new(0)),
-            // Keep the safety modes: --read-only must still refuse and
-            // --dry-run must still plan this write.
-            read_only: self.read_only,
-            dry_run: self.dry_run.clone(),
+    /// Exchange an OAuth authorization code for an access token
+    /// (`POST /v2/oauth/token`). The one exchange path for `auth login`,
+    /// `auth oauth-token` and MCP `clickup_auth_oauth_token`:
+    ///
+    /// - gated like any write: `--read-only` refuses, `--dry-run` plans it
+    ///   (with `client_secret` and `code` redacted) and returns `{}`;
+    /// - sends no `Authorization` header (the body authenticates it);
+    /// - never retried (a code is single-use) and never follows redirects
+    ///   (a 307/308 would resend the secret to another location);
+    /// - error messages carry only the HTTP status, never the response body,
+    ///   which could echo the submitted secret or code;
+    /// - the response body is capped at 64 KiB.
+    pub async fn oauth_token_exchange(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+    ) -> Result<serde_json::Value, CliError> {
+        let body = serde_json::json!({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+        });
+        let path = OAUTH_TOKEN_PATH;
+        if let Some(synthetic) = self.gate_write(
+            &reqwest::Method::POST,
+            path,
+            || body.clone(),
+            serde_json::json!({}),
+        )? {
+            return Ok(synthetic);
         }
+        let fail = |message: String| CliError::ClientError { message, status: 0 };
+        let http = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|e| fail(format!("Failed to create HTTP client: {}", e)))?;
+        let mut resp = http
+            .post(format!("{}{}", self.base_url, path))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                fail(format!(
+                    "OAuth token exchange failed: {}. The code was not retried; authorize again to get a new one.",
+                    describe_transport_error(e)
+                ))
+            })?;
+        let status = resp.status().as_u16();
+        self.update_rate_limits(resp.headers());
+        if !(200..300).contains(&status) {
+            // Provider error bodies can echo the submitted secret or code.
+            let message = format!(
+                "OAuth token exchange failed (HTTP {}). The code was not retried; authorize again to get a new one.",
+                status
+            );
+            return Err(match status {
+                401 | 403 => CliError::AuthError { message },
+                404 => CliError::NotFound {
+                    message,
+                    resource_id: path.to_string(),
+                },
+                429 => CliError::RateLimited {
+                    message,
+                    retry_after: None,
+                },
+                500..=599 => CliError::ServerError { message },
+                _ => CliError::ClientError { message, status },
+            });
+        }
+        if resp
+            .content_length()
+            .is_some_and(|n| n > MAX_OAUTH_TOKEN_RESPONSE as u64)
+        {
+            return Err(fail("OAuth token response too large".into()));
+        }
+        let mut raw = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            fail(format!(
+                "Could not read OAuth token response: {}",
+                describe_transport_error(e)
+            ))
+        })? {
+            if raw.len() + chunk.len() > MAX_OAUTH_TOKEN_RESPONSE {
+                return Err(fail("OAuth token response too large".into()));
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&raw).map_err(|_| {
+            fail("Invalid OAuth token response (expected JSON with access_token)".into())
+        })
     }
 
     /// Override the base URL. Used in tests to point at a mock server.
