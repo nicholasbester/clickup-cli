@@ -101,12 +101,13 @@ async fn oauth_token(
         message: format!("Provide {}", what),
         status: 0,
     };
-    let client_id = app_credential(client_id, CLIENT_ID_ENV).ok_or_else(|| {
+    let client_id = app_credential(client_id, "--client-id", CLIENT_ID_ENV)?.ok_or_else(|| {
         missing("--client-id (or set CLICKUP_OAUTH_CLIENT_ID / CLICKUP_CLIENT_ID)")
     })?;
-    let secret = app_credential(client_secret, CLIENT_SECRET_ENV).ok_or_else(|| {
-        missing("--client-secret (or set CLICKUP_OAUTH_CLIENT_SECRET / CLICKUP_CLIENT_SECRET)")
-    })?;
+    let secret =
+        app_credential(client_secret, "--client-secret", CLIENT_SECRET_ENV)?.ok_or_else(|| {
+            missing("--client-secret (or set CLICKUP_OAUTH_CLIENT_SECRET / CLICKUP_CLIENT_SECRET)")
+        })?;
     let client_id = client_id.as_str();
     if code.trim().is_empty() {
         return Err(CliError::ClientError {
@@ -294,6 +295,7 @@ fn logout() -> Result<(), CliError> {
             }
         }
     }
+    let mut removed = 0;
     for path in paths {
         if path.exists() {
             let mut config = Config::load_from(&path)?;
@@ -304,7 +306,12 @@ fn logout() -> Result<(), CliError> {
             }
             clear_token(&mut config, &path, &SystemKeychain)?;
             eprintln!("Removed credentials from {}", path.display());
+            removed += 1;
         }
+    }
+    if removed == 0 {
+        eprintln!("No stored credentials found. Environment/flag tokens are unchanged.");
+        return Ok(());
     }
     eprintln!("Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.");
     Ok(())

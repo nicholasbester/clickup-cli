@@ -204,3 +204,27 @@ async fn oauth_revocation_is_an_auth_error_for_requests_and_uploads() {
         2
     );
 }
+
+#[test]
+fn non_default_origin_ignores_path_and_trailing_slash() {
+    use clickup_cli::client::non_default_origin;
+    for same in [
+        "https://api.clickup.com/api",
+        "https://api.clickup.com/api/",
+        "https://API.clickup.com:443/api",
+    ] {
+        assert_eq!(non_default_origin(same), None, "{same}");
+    }
+    assert_eq!(
+        non_default_origin("http://api.clickup.com/api").as_deref(),
+        Some("http://api.clickup.com")
+    );
+    assert_eq!(
+        non_default_origin("http://127.0.0.1:8080/x").as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+    assert_eq!(
+        non_default_origin("not a url").as_deref(),
+        Some("not a url")
+    );
+}

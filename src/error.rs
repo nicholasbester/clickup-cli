@@ -24,6 +24,10 @@ pub enum CliError {
     ConfigError(String),
     #[error("{message}")]
     BranchDetect { message: String, hint: String },
+    /// The OAuth code exchange was answered with a non-2xx status. The code
+    /// is single-use, so the hint is to authorize again, not to retry.
+    #[error("{message}")]
+    OAuthExchange { message: String, status: u16 },
     #[error("{0}")]
     IoError(#[from] std::io::Error),
 }
@@ -39,6 +43,13 @@ impl CliError {
             CliError::ServerError { .. } => 5,
             CliError::ConfigError(_) => 1,
             CliError::BranchDetect { .. } => 1,
+            CliError::OAuthExchange { status, .. } => match status {
+                401 | 403 => 2,
+                404 => 3,
+                429 => 4,
+                500..=599 => 5,
+                _ => 1,
+            },
             CliError::IoError(_) => 1,
         }
     }
@@ -71,6 +82,7 @@ impl CliError {
             CliError::NotFound { .. } => Some(404),
             CliError::RateLimited { .. } => Some(429),
             CliError::ServerError { .. } => Some(500),
+            CliError::OAuthExchange { status, .. } => Some(*status),
             _ => None,
         }
     }
@@ -113,6 +125,9 @@ impl CliError {
                 Some("Run 'clickup-cli setup' for a personal token or 'clickup-cli auth login' for OAuth".into())
             }
             CliError::BranchDetect { hint, .. } => Some(hint.clone()),
+            CliError::OAuthExchange { .. } => Some(
+                "Authorization codes are single-use: run 'clickup-cli auth login' again, or get a new code before repeating 'auth oauth-token'".into(),
+            ),
             _ => None,
         }
     }

@@ -44,7 +44,7 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
     // keychain token. An unreadable config has no usable marker: replace it
     // (setup is how a malformed config gets repaired).
     if path.exists() {
-        config.auth = crate::commands::auth_oauth::load_existing_config(&path).auth;
+        config.auth = crate::commands::auth_oauth::load_existing_config(&path)?.auth;
     }
     crate::credentials::save_token(
         &mut config,

@@ -51,11 +51,23 @@ fn error(message: impl Into<String>) -> CliError {
     }
 }
 
-/// First non-empty value: the flag, then each env var in order.
-pub(crate) fn app_credential(flag: Option<String>, env: &[&str]) -> Option<String> {
-    flag.into_iter()
-        .chain(env.iter().filter_map(|name| std::env::var(name).ok()))
-        .find(|value| !value.trim().is_empty())
+/// The flag's value, else the first non-empty env var. An explicitly empty
+/// flag is a usage error rather than a silent fallback to the environment.
+pub(crate) fn app_credential(
+    flag: Option<String>,
+    flag_name: &str,
+    env: &[&str],
+) -> Result<Option<String>, CliError> {
+    if let Some(value) = flag {
+        if value.trim().is_empty() {
+            return Err(error(format!("{} must not be empty", flag_name)));
+        }
+        return Ok(Some(value));
+    }
+    Ok(env
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty()))
 }
 
 /// Env vars for the OAuth app's client ID / secret, in precedence order.
@@ -64,29 +76,63 @@ pub(crate) const CLIENT_SECRET_ENV: &[&str] =
     &["CLICKUP_OAUTH_CLIENT_SECRET", "CLICKUP_CLIENT_SECRET"];
 
 /// Load the existing config so login/setup can keep its other settings and
-/// see a keychain marker. A missing or unreadable config is treated as
-/// "nothing to keep" (with a warning when a file was there), so a malformed
-/// file can be repaired by logging in again instead of blocking it.
-pub(crate) fn load_existing_config(path: &std::path::Path) -> Config {
+/// see a keychain marker. A missing file means "nothing to keep". A file that
+/// is not valid TOML (or not UTF-8) is copied to `<path>.bak` and then
+/// treated as empty, so a malformed config can be repaired by running setup
+/// or login again. Any other error (permission denied, ...) is returned.
+pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, CliError> {
     if !path.exists() {
-        return Config::default();
+        return Ok(Config::default());
     }
-    match Config::load_from(path) {
-        Ok(config) => config,
-        Err(e) => {
-            eprintln!(
-                "warning: ignoring the unreadable config at {} ({}); it will be replaced",
-                path.display(),
-                e
-            );
-            Config::default()
+    let malformed = match Config::load_from(path) {
+        Ok(config) => return Ok(config),
+        Err(CliError::ConfigError(message)) => message,
+        Err(CliError::IoError(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
+            "Invalid config file: not UTF-8 text".to_string()
         }
-    }
+        Err(e) => return Err(e),
+    };
+    let backup = backup_path(path);
+    write_backup(path, &backup)?;
+    eprintln!(
+        "warning: {}. A copy was saved to {} and the config will be replaced. Any OS keychain entry it referenced is left in place.",
+        malformed,
+        backup.display()
+    );
+    Ok(Config::default())
+}
+
+fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bak");
+    std::path::PathBuf::from(name)
+}
+
+/// Copy `path` to `backup` atomically with owner-only permissions (the file
+/// may hold a token).
+fn write_backup(path: &std::path::Path, backup: &std::path::Path) -> Result<(), CliError> {
+    use std::io::Write;
+    let bytes = std::fs::read(path)?;
+    let parent = backup
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    // NamedTempFile is created 0600 on Unix.
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(backup)
+        .map_err(|e| CliError::IoError(e.error))?;
+    Ok(())
 }
 
 pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
-    let client_id = app_credential(args.client_id.clone(), CLIENT_ID_ENV);
-    let secret = app_credential(args.client_secret.clone(), CLIENT_SECRET_ENV);
+    let client_id = app_credential(args.client_id.clone(), "--client-id", CLIENT_ID_ENV)?;
+    let secret = app_credential(
+        args.client_secret.clone(),
+        "--client-secret",
+        CLIENT_SECRET_ENV,
+    )?;
     let (client_id, secret) = match (client_id, secret) {
         (Some(id), Some(secret)) => (id, secret),
         _ => return Err(error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", args.redirect_port))),
@@ -103,7 +149,7 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
         ));
     }
     let path = Config::config_path()?;
-    let mut config = load_existing_config(&path);
+    let mut config = load_existing_config(&path)?;
     // Probe explicitly selected keychain before requesting consent. No lookup for file users.
     if args.keyring {
         SystemKeychain.get()?;
@@ -209,6 +255,10 @@ fn authorization_url(client_id: &str, redirect: &str, state: &str) -> Result<Url
 
 /// Per-connection limits: a slow or idle socket cannot hold the login.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Connections handled at once; further ones are closed until a slot frees.
+const MAX_CONNECTIONS: usize = 32;
+/// Back-off after a failed accept (e.g. EMFILE) so the loop cannot spin.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 /// Wait for the browser redirect until `timeout`. Every connection is
 /// handled on its own task with its own 5 s / 8 KiB limits, so a stray
@@ -227,14 +277,25 @@ async fn receive_callback(
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     loop {
+        // Reap finished connection tasks so the set only holds live ones.
+        while connections.try_join_next().is_some() {}
         tokio::select! {
             _ = &mut deadline => {
                 return Err(error("OAuth login timed out; no credentials saved. Run clickup-cli auth login to retry."));
             }
             Some(result) = outcome.recv() => return result,
             accepted = listener.accept() => {
-                let Ok((mut stream, peer)) = accepted else { continue };
-                if !peer.ip().is_loopback() {
+                let (mut stream, peer) = match accepted {
+                    Ok(accepted) => accepted,
+                    Err(_) => {
+                        // Persistent errors (EMFILE) would otherwise spin.
+                        tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                        continue;
+                    }
+                };
+                while connections.try_join_next().is_some() {}
+                if !peer.ip().is_loopback() || connections.len() >= MAX_CONNECTIONS {
+                    // Dropping the stream closes it; the browser can retry.
                     continue;
                 }
                 let state = state.to_string();
@@ -296,7 +357,8 @@ fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// The callback's code, or why it failed (tests and single-shot callers).
+/// `classify_callback` flattened to one result: the code, or why this
+/// request did not yield one (used by the parser tests).
 #[cfg(test)]
 fn parse_callback(data: &[u8], state: &str, port: u16) -> Result<String, CliError> {
     classify_callback(data, state, port)?
@@ -616,6 +678,88 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("denied"));
+    }
+
+    #[tokio::test]
+    async fn excess_connections_are_closed_and_slots_are_reused() {
+        let (addr, task) = spawn_listener("expected", Duration::from_secs(10));
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            idle.push(TcpStream::connect(addr).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Over the cap: closed at once rather than queued behind idle sockets.
+        let mut extra = TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut buf))
+            .await
+            .expect("an excess connection must be closed promptly");
+        assert_eq!(read.unwrap_or(0), 0);
+        // Once the idle sockets go away their slots are reaped and reused.
+        drop(idle);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let response = reqwest::get(format!("http://{addr}/callback?code=real&state=expected"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(task.await.unwrap().unwrap(), "real");
+    }
+
+    #[test]
+    fn malformed_config_is_backed_up_privately_before_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "token = 'pk_x' this is [not toml").unwrap();
+        let config = load_existing_config(&path).unwrap();
+        assert!(config.auth.token.is_empty());
+        let backup = dir.path().join("config.toml.bak");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "token = 'pk_x' this is [not toml"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // A missing file is simply empty, with no backup.
+        let missing = dir.path().join("none.toml");
+        assert!(load_existing_config(&missing)
+            .unwrap()
+            .auth
+            .token
+            .is_empty());
+        assert!(!dir.path().join("none.toml.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_config_is_an_error_not_a_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[auth]\ntoken = 'pk_keep'\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            return; // running as root: permissions are not enforced
+        }
+        assert!(load_existing_config(&path).is_err());
+        assert!(!dir.path().join("config.toml.bak").exists());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("pk_keep"));
+    }
+
+    #[test]
+    fn explicitly_empty_app_credentials_are_usage_errors() {
+        let err = app_credential(Some(" ".into()), "--client-id", &[]).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.to_string().contains("--client-id must not be empty"));
+        assert_eq!(
+            app_credential(Some("id".into()), "--client-id", &[]).unwrap(),
+            Some("id".into())
+        );
+        assert_eq!(app_credential(None, "--client-id", &[]).unwrap(), None);
     }
 
     #[test]

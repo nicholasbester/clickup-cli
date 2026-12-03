@@ -172,6 +172,28 @@ pub struct ClickUpClient {
 /// ClickUp's production API base URL (`CLICKUP_API_URL` overrides it).
 pub const DEFAULT_API_BASE_URL: &str = "https://api.clickup.com/api";
 
+/// The scheme://host[:port] of `base_url` when it is not ClickUp's
+/// production API (path and trailing slash ignored), else `None`.
+pub fn non_default_origin(base_url: &str) -> Option<String> {
+    let origin = |u: &url::Url| {
+        (
+            u.scheme().to_string(),
+            u.host_str().map(str::to_ascii_lowercase),
+            u.port_or_known_default(),
+        )
+    };
+    let default = url::Url::parse(DEFAULT_API_BASE_URL).expect("valid default URL");
+    match url::Url::parse(base_url) {
+        Ok(u) if origin(&u) == origin(&default) => None,
+        Ok(u) => Some(match (u.host_str(), u.port()) {
+            (Some(host), Some(port)) => format!("{}://{}:{}", u.scheme(), host, port),
+            (Some(host), None) => format!("{}://{}", u.scheme(), host),
+            _ => base_url.to_string(),
+        }),
+        Err(_) => Some(base_url.to_string()),
+    }
+}
+
 /// Path of ClickUp's OAuth code exchange.
 pub const OAUTH_TOKEN_PATH: &str = "/v2/oauth/token";
 /// Cap on the token-exchange response body (it only carries one token).
@@ -700,14 +722,10 @@ impl ClickUpClient {
             return Ok(synthetic);
         }
         let fail = |message: String| CliError::ClientError { message, status: 0 };
-        if self.base_url != DEFAULT_API_BASE_URL {
-            let host = url::Url::parse(&self.base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(String::from))
-                .unwrap_or_else(|| self.base_url.clone());
+        if let Some(origin) = non_default_origin(&self.base_url) {
             eprintln!(
-                "warning: CLICKUP_API_URL is set: the OAuth client secret and code will be sent to {}, not api.clickup.com",
-                host
+                "warning: the API base URL is {}, not https://api.clickup.com: the OAuth client secret and code will be sent there",
+                origin
             );
         }
         let http = reqwest::Client::builder()
@@ -731,22 +749,12 @@ impl ClickUpClient {
         self.update_rate_limits(resp.headers());
         if !(200..300).contains(&status) {
             // Provider error bodies can echo the submitted secret or code.
-            let message = format!(
-                "OAuth token exchange failed (HTTP {}). The code was not retried; authorize again to get a new one.",
-                status
-            );
-            return Err(match status {
-                401 | 403 => CliError::AuthError { message },
-                404 => CliError::NotFound {
-                    message,
-                    resource_id: path.to_string(),
-                },
-                429 => CliError::RateLimited {
-                    message,
-                    retry_after: None,
-                },
-                500..=599 => CliError::ServerError { message },
-                _ => CliError::ClientError { message, status },
+            return Err(CliError::OAuthExchange {
+                message: format!(
+                    "OAuth token exchange failed (HTTP {}). The code was not retried.",
+                    status
+                ),
+                status,
             });
         }
         if resp

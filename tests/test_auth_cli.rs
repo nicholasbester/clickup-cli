@@ -381,7 +381,7 @@ async fn oauth_token_dry_run_prints_redacted_plan_and_sends_nothing() {
 
 #[tokio::test]
 async fn oauth_token_failure_is_not_retried_and_does_not_echo_the_body() {
-    for status in [400u16, 401, 429, 500, 503] {
+    for status in [400u16, 401, 429, 500, 501, 503] {
         let dir = TempDir::new().unwrap();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -403,6 +403,19 @@ async fn oauth_token_failure_is_not_retried_and_does_not_echo_the_body() {
             .clone();
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains(&format!("HTTP {status}")), "{stderr}");
+        assert!(stderr.contains(&format!("Status:  {status}")), "{stderr}");
+        assert!(stderr.contains("single-use"), "{stderr}");
+        assert!(
+            !stderr.contains("check whether the change was applied"),
+            "{stderr}"
+        );
+        let expected_exit = match status {
+            401 => 2,
+            429 => 4,
+            500..=599 => 5,
+            _ => 1,
+        };
+        assert_eq!(out.status.code(), Some(expected_exit), "{status}");
         assert!(
             !stderr.contains("S3CR3T") && !stderr.contains("C0DE"),
             "{stderr}"
@@ -427,7 +440,11 @@ async fn setup_repairs_a_malformed_config() {
         .args(["setup", "--token", "pk_repaired_fixture"])
         .assert()
         .success()
-        .stderr(predicate::str::contains("unreadable config"));
+        .stderr(predicate::str::contains("config.toml.bak"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("config.toml.bak")).unwrap(),
+        "this is [not toml"
+    );
     let saved = clickup_cli::config::Config::load_from(&config).unwrap();
     assert_eq!(saved.auth.token, "pk_repaired_fixture");
     assert_eq!(saved.defaults.workspace_id.as_deref(), Some("123"));
@@ -443,7 +460,9 @@ fn logout_leaves_files_without_credentials_untouched() {
         .args(["auth", "logout"])
         .assert()
         .success()
-        .stderr(predicate::str::contains("Removed credentials").not());
+        .stderr(predicate::str::contains("Removed credentials").not())
+        .stderr(predicate::str::contains("No stored credentials found"))
+        .stderr(predicate::str::contains("Logged out").not());
     assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
 }
 
@@ -588,8 +607,10 @@ async fn oauth_token_warns_when_the_secret_goes_to_a_non_default_api_host() {
         .args(["--client-secret", "s", "--code", "c"])
         .assert()
         .success()
-        .stderr(predicate::str::contains("warning: CLICKUP_API_URL is set"))
-        .stderr(predicate::str::contains("127.0.0.1"));
+        .stderr(predicate::str::contains(format!(
+            "warning: the API base URL is {}",
+            server.uri()
+        )));
 }
 
 // Without the keyring feature (the CI lean job) the old keychain record cannot
@@ -625,4 +646,34 @@ async fn setup_over_a_keychain_marker_works_without_keychain_support() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("storage = \"keychain\""));
+}
+
+#[tokio::test]
+async fn explicitly_empty_client_flags_do_not_fall_back_to_env() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for flag in ["--client-id", "--client-secret"] {
+        let mut args = vec!["auth", "oauth-token", "--code", "c"];
+        args.extend([flag, ""]);
+        cli(&dir)
+            .env("CLICKUP_API_URL", server.uri())
+            .env("CLICKUP_OAUTH_CLIENT_ID", "env-id")
+            .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
+            .args(&args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!(
+                "{flag} must not be empty"
+            )));
+        cli(&dir)
+            .env("CLICKUP_OAUTH_CLIENT_ID", "env-id")
+            .env("CLICKUP_OAUTH_CLIENT_SECRET", "env-secret")
+            .args(["auth", "login", "--no-browser", flag, ""])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!(
+                "{flag} must not be empty"
+            )));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
