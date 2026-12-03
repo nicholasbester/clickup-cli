@@ -59,7 +59,7 @@ Config saved to ~/.config/clickup-cli/config.toml
 
 ## auth
 
-See [OAuth registration, storage and outstanding live acceptance](../authentication/).
+See [OAuth registration, storage and live verification](../authentication/).
 
 ```bash
 clickup-cli auth whoami    # Show current user

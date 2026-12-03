@@ -152,7 +152,7 @@ clickup-cli completions fish > ~/.config/fish/completions/clickup-cli.fish
 clickup-cli completions powershell > clickup-cli.ps1
 ```
 
-For BYO OAuth, use `clickup-cli auth login`. Read [authentication](../authentication/) for exact redirect registration, optional keychain storage, `--no-default-features` builds, and outstanding live verification.
+For BYO OAuth, use `clickup-cli auth login`. Read [authentication](../authentication/) for exact redirect registration, optional keychain storage, `--no-default-features` builds, and what has been verified live.
 
 ## Project-Level Config
 

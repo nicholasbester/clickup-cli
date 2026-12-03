@@ -378,7 +378,7 @@ This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if
 
 `clickup-cli auth login` supports a BYO ClickUp app using `CLICKUP_OAUTH_CLIENT_ID` and `CLICKUP_OAUTH_CLIENT_SECRET` (`CLICKUP_CLIENT_ID` / `CLICKUP_CLIENT_SECRET` also work; or `--client-id` / `--client-secret`). Register the exact redirect `http://127.0.0.1:53682/callback`; `--redirect-port` changes the port. Use `--no-browser` to print the URL, `--keyring` for opt-in OS storage, `auth status` for the effective identity/kind/source/workspace, and `auth logout` to remove stored credentials. No maintainer secret or proxy is shipped.
 
-**Live loopback acceptance and token-response verification remain outstanding.** See [authentication and storage](docs/authentication.md) for registration, headless/SSH limitations, keyring build features, logout scope and owner acceptance requirements.
+**Verified live against ClickUp:** the `http://127.0.0.1:53682/callback` redirect is accepted and the exchanged token works. See [authentication and storage](docs/authentication.md) for registration, headless/SSH limitations, keyring build features, logout scope and what has been verified live.
 
 ### Token Resolution (highest priority wins)
 
