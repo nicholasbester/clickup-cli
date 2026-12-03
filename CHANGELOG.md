@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-03
+
 ### Added
 - OAuth 2.0 with your own ClickUp app (#7). `auth login` opens ClickUp's consent page, receives the code on a loopback listener (it waits through stray requests until the redirect with this login's `state` arrives) at `http://127.0.0.1:53682/callback` (`--redirect-port`, `--no-browser`, `--login-timeout`), exchanges it and saves the token with `kind = "oauth"`. `--keyring` stores the token in the OS keychain instead of the config file (`keyring` Cargo feature, on by default; build with `--no-default-features` to drop it). `auth status` validates the effective credentials and reports user, kind, source and workspace; `auth logout` clears stored credentials (not the server-side grant). OAuth tokens are sent as `Authorization: Bearer …` on every request, including uploads and MCP; personal tokens are still sent bare. An existing OAuth token can be supplied with `CLICKUP_OAUTH_TOKEN` or `--token … --token-kind oauth`; `CLICKUP_CONFIG` selects an explicit config file. The callback listener keeps waiting through stray requests (wrong state, other paths, preflights, idle sockets) until the right one arrives or `--login-timeout` passes, and compares `state` in constant time. Login reuses `--workspace`, `CLICKUP_WORKSPACE` or a still-authorized saved default before prompting. App credentials come from `--client-id`/`--client-secret` (the secret also as `@path` or `@-`), `CLICKUP_OAUTH_CLIENT_ID`/`CLICKUP_OAUTH_CLIENT_SECRET` or `CLICKUP_CLIENT_ID`/`CLICKUP_CLIENT_SECRET` for both `auth login` and `auth oauth-token`, and a warning names the origin when the API base URL would send the secret somewhere other than https://api.clickup.com. A failed exchange reports ClickUp's real HTTP status with a "codes are single-use, authorize again" hint. `auth logout` says "No stored credentials found" when there was nothing to remove. `status` stays offline: it shows a masked token (prefix/suffix) for flag, environment and file tokens, and says a keychain token is in the keychain without reading it. `setup` and `auth login` back up a config that is not valid TOML to `<config>.bak` and replace it instead of failing (other read errors still fail), and switching from keychain to file storage only warns when the old keychain entry cannot be removed. `auth logout` leaves files without credentials untouched and, when the keychain is unavailable, names the `storage = "keychain"` line to remove. `CLICKUP_CONFIG` also stops the project `.clickup.toml` from supplying the default output mode. `auth logout` and `agent-config init` write local files without `--dry-run`/`--read-only` gating, like `setup`. Verified live against ClickUp: the `http://127.0.0.1:53682/callback` redirect is accepted and the exchanged token works as `Bearer`; see `docs/authentication.md`.
 
@@ -401,7 +403,8 @@ Lower-impact request differences from the spec (#161):
 Release notes for 0.6.7 and earlier are auto-generated from commit history on the
 [GitHub Releases page](https://github.com/nicholasbester/clickup-cli/releases).
 
-[Unreleased]: https://github.com/nicholasbester/clickup-cli/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/nicholasbester/clickup-cli/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/nicholasbester/clickup-cli/compare/v0.17.0...v0.18.0
