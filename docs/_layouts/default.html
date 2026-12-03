@@ -187,6 +187,7 @@ blockquote { border-left:3px solid var(--amber); padding-left:16px; margin:16px 
   <p class="nav-group">Documentation</p>
   <a href="{{ '/' | relative_url }}" {% if page.url == '/' or page.url == '/index.html' %}class="active"{% endif %}>Home</a>
   <a href="{{ '/install/' | relative_url }}" {% if page.url contains 'install' %}class="active"{% endif %}>Installation</a>
+  <a href="{{ '/authentication/' | relative_url }}" {% if page.url contains 'authentication' %}class="active"{% endif %}>Authentication</a>
   <a href="{{ '/commands/' | relative_url }}" {% if page.url contains 'commands' %}class="active"{% endif %}>Commands</a>
   <a href="{{ '/mcp/' | relative_url }}" {% if page.url contains 'mcp' %}class="active"{% endif %}>MCP Server</a>
   <a href="{{ '/changelog/' | relative_url }}" {% if page.url contains 'changelog' %}class="active"{% endif %}>Changelog</a>

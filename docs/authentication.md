@@ -15,7 +15,9 @@ clickup-cli setup --token pk_your_token
 
 ## Bring your own OAuth app
 
-A ClickUp Workspace owner/admin creates an app in **Settings > Apps > Create new app**. Register exactly `http://127.0.0.1:53682/callback`, then supply that app's client ID and secret. The CLI does not bundle a maintainer secret or use a hosted exchange proxy. Prefer secret injection through your shell's secret manager rather than typing a secret into shell history.
+A ClickUp Workspace owner or admin creates the app: avatar > **Settings > Apps**, then under **OAuth apps** click **Create**. Register exactly `http://127.0.0.1:53682/callback` as the redirect URL (ClickUp accepts this loopback URL; verified live), then supply that app's client ID and secret.
+
+If the **OAuth apps** section has no **Create** button, you are not an owner or admin of the workspace you are viewing. Switch to a workspace you own, or create a free one. An app's client ID and secret work in every workspace, so you can still authorize it against your team's workspace at login. The CLI does not bundle a maintainer secret or use a hosted exchange proxy. Prefer secret injection through your shell's secret manager rather than typing a secret into shell history.
 
 ```bash
 # Supply these through your environment; values below are placeholders.

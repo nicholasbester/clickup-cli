@@ -76,7 +76,35 @@ permalink: /
   </div>
   <div class="card">
     <div class="card-title" style="color:var(--coral)">Utilities</div>
-    <div class="card-desc">setup · auth · status · completions · agent-config · mcp</div>
+    <div class="card-desc">setup · auth · status · completions · agent-config · api · mcp</div>
+  </div>
+</div>
+
+<!-- Built for agents -->
+<p class="sec-num">Built for Agents</p>
+<h2>Safe to Hand to an <em>Agent</em></h2>
+<p>Guardrails and escape hatches for agents that act on a real workspace, in the CLI and the MCP server alike.</p>
+
+<div class="cards">
+  <div class="card">
+    <div class="card-title" style="color:var(--amber)">--dry-run</div>
+    <div class="card-desc">Prints each write as one JSON line <code>{method, url, body}</code> and sends nothing. Reads still run so lookups resolve. Tokens and secrets are never printed.</div>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:var(--terra)">--read-only</div>
+    <div class="card-desc">Refuses every write before it is sent. With <code>mcp serve</code>, also limits the server to read-only tools.</div>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:var(--teal)">--output tsv</div>
+    <div class="card-desc">Table columns, tab-separated and untruncated, for piping into other tools. Set a default with <code>CLICKUP_OUTPUT</code>.</div>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:var(--glass)">api</div>
+    <div class="card-desc"><code>api METHOD PATH</code> sends a raw request through the same auth, retry, dry-run and read-only rules, for anything without a dedicated command.</div>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:var(--deep)">OAuth 2.0</div>
+    <div class="card-desc">Log in through your own ClickUp app with <code>auth login</code>, as an alternative to a personal token. <a href="{{ '/authentication/' | relative_url }}">Authentication →</a></div>
   </div>
 </div>
 
@@ -107,11 +135,14 @@ permalink: /
 
 <p>The Homebrew trust step authorizes only the ClickUp CLI formula, not the whole tap. See <a href="https://docs.brew.sh/Tap-Trust">Homebrew's Tap Trust documentation</a>.</p>
 
-<pre><code># Configure
+<pre><code># Configure with a personal API token
 clickup-cli setup --token pk_your_token_here
 
+# ...or log in through your own ClickUp OAuth app
+clickup-cli setup --oauth
+
 # Verify
-clickup-cli auth whoami
+clickup-cli auth status
 
 # Use
 clickup-cli task list --list 12345
