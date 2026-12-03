@@ -222,7 +222,7 @@ pub(crate) fn refuse_under_safety_modes(cli: &Cli) -> Result<(), CliError> {
 }
 
 fn byo_app_error(port: u16) -> CliError {
-    error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", port))
+    error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > OAuth apps > Create (in a workspace they own or administer) and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", port))
 }
 
 /// Client ID and secret from flags and env; for the ID, then the saved
