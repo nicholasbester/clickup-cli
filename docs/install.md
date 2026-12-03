@@ -133,7 +133,7 @@ Config is saved to `~/.config/clickup-cli/config.toml`.
 ```bash
 clickup-cli --version       # Should show: clickup-cli {{ site.version }}
 clickup-cli auth whoami
-clickup-cli status          # Show config, token (masked), workspace
+clickup-cli status          # Offline: config, masked token, auth kind/source, workspace
 ```
 
 ## Shell Completions
@@ -181,7 +181,7 @@ For CI/CD and scripting:
 |----------|-------------|
 | `CLICKUP_TOKEN` | Personal API token (takes precedence over OAuth env) |
 | `CLICKUP_OAUTH_TOKEN` | Raw OAuth access token |
-| `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET` | BYO app credentials for `auth login` |
+| `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_OAUTH_CLIENT_SECRET` | BYO app credentials for `auth login` and `auth oauth-token` (`CLICKUP_CLIENT_ID` / `CLICKUP_CLIENT_SECRET` are accepted too) |
 | `CLICKUP_CONFIG` | Explicit config file; disables project/global discovery |
 | `CLICKUP_WORKSPACE` | Default workspace ID |
 

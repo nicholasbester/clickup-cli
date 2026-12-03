@@ -269,3 +269,94 @@ fn tokens_are_redacted_and_invalid_header_values_are_rejected() {
     assert!(!format!("{:?}", config()).contains("config-fixture"));
     assert!(token(TokenKind::Oauth).header().unwrap().is_sensitive());
 }
+
+// ── Round-1 review (#7) ──────────────────────────────────────────────────
+
+#[test]
+fn switching_to_file_survives_an_unavailable_keychain() {
+    // Headless / --no-default-features: the old keychain record cannot be
+    // removed, but saving a file token must still work.
+    let store = MockStore {
+        fail: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.auth.kind = TokenKind::Oauth;
+    config.auth.storage = TokenStorage::Keychain;
+    config.save_to(&path).unwrap();
+    save_token(
+        &mut config,
+        &path,
+        token(TokenKind::Personal),
+        TokenStorage::File,
+        &store,
+    )
+    .unwrap();
+    let saved = Config::load_from(&path).unwrap();
+    assert_eq!(saved.auth.storage, TokenStorage::File);
+    assert_eq!(saved.auth.kind, TokenKind::Personal);
+    assert_eq!(saved.auth.token, "fixture-secret");
+}
+
+#[test]
+fn logout_with_unavailable_keychain_names_the_manual_escape() {
+    let store = MockStore {
+        fail: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.auth.storage = TokenStorage::Keychain;
+    config.save_to(&path).unwrap();
+    let message = clear_token(&mut config, &path, &store)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains(r#"storage = "keychain""#), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    // Still fail-closed: the marker is kept.
+    assert_eq!(
+        Config::load_from(&path).unwrap().auth.storage,
+        TokenStorage::Keychain
+    );
+}
+
+#[test]
+fn empty_file_token_reports_not_configured() {
+    let store = MockStore::default();
+    let message = AuthConfig::default()
+        .load_token(&store)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(message, "Not configured");
+    assert_eq!(*store.calls.borrow(), 0);
+}
+
+#[test]
+fn status_summary_masks_tokens_and_never_reads_the_keychain() {
+    use clickup_cli::commands::auth::{locate_credentials, mask_token, summarize_credentials};
+    assert_eq!(mask_token("pk_1234567890_ABCDEFGH"), "pk_123...EFGH");
+    assert_eq!(mask_token("short-token"), "****");
+    assert_eq!(mask_token(""), "(not set)");
+    let located = locate_credentials(
+        None,
+        None,
+        Some("pk_1234567890_ABCDEFGH".into()),
+        None,
+        || panic!("env token must win before config is read"),
+    )
+    .unwrap();
+    let summary = summarize_credentials(&located);
+    assert_eq!(summary.token, "pk_123...EFGH");
+    assert_eq!(summary.source, "CLICKUP_TOKEN");
+    let mut keychain = Config::default();
+    keychain.auth.kind = TokenKind::Oauth;
+    keychain.auth.storage = TokenStorage::Keychain;
+    let located = locate_credentials(None, None, None, None, || Ok(keychain)).unwrap();
+    let summary = summarize_credentials(&located);
+    assert!(summary.token.contains("keychain"), "{}", summary.token);
+    assert_eq!(summary.kind, TokenKind::Oauth);
+    assert_eq!(summary.source, "keychain");
+}

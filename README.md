@@ -266,7 +266,7 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | `audit-log` | query |
 | `acl` | update |
 | **Utilities** | |
-| `status` | Show current config, token (masked), workspace |
+| `status` | Offline summary: config path, masked token (keychain token not read), auth kind and source, workspace |
 | `completions` | Generate shell completions (bash, zsh, fish, powershell) |
 | `agent-config` | show, inject — CLI reference for AI agent configs |
 | `mcp` | serve — MCP server for native LLM tool integration |
@@ -376,7 +376,7 @@ This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if
 
 ### OAuth (bring your own app)
 
-`clickup-cli auth login` supports a BYO ClickUp app using `CLICKUP_OAUTH_CLIENT_ID` and `CLICKUP_OAUTH_CLIENT_SECRET` (or `--client-id` / `--client-secret`). Register the exact redirect `http://127.0.0.1:53682/callback`; `--redirect-port` changes the port. Use `--no-browser` to print the URL, `--keyring` for opt-in OS storage, `auth status` for the effective identity/kind/source/workspace, and `auth logout` to remove stored credentials. No maintainer secret or proxy is shipped.
+`clickup-cli auth login` supports a BYO ClickUp app using `CLICKUP_OAUTH_CLIENT_ID` and `CLICKUP_OAUTH_CLIENT_SECRET` (`CLICKUP_CLIENT_ID` / `CLICKUP_CLIENT_SECRET` also work; or `--client-id` / `--client-secret`). Register the exact redirect `http://127.0.0.1:53682/callback`; `--redirect-port` changes the port. Use `--no-browser` to print the URL, `--keyring` for opt-in OS storage, `auth status` for the effective identity/kind/source/workspace, and `auth logout` to remove stored credentials. No maintainer secret or proxy is shipped.
 
 **Live loopback acceptance and token-response verification remain outstanding.** See [authentication and storage](docs/authentication.md) for registration, headless/SSH limitations, keyring build features, logout scope and owner acceptance requirements.
 
@@ -444,7 +444,7 @@ Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clic
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes (`setup`, `agent-config inject`) |
+| `--dry-run` / `CLICKUP_DRY_RUN=1` | Print each write as a JSON line `{method,url,body}` and send nothing; reads still run. Like `--read-only`, it covers ClickUp API requests only, not local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) |
 | `--read-only` / `CLICKUP_READ_ONLY=1` | Refuse every write before it is sent (exit 1); reads and the typed `audit-log query` still run (a raw `api POST` is refused even to the audit-log endpoint) |
 | `api METHOD PATH [--body JSON] [--query K=V]` | Raw request through the same auth/retry/safety layer |
 

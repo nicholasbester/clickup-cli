@@ -169,6 +169,9 @@ pub struct ClickUpClient {
     timeout: Duration,
 }
 
+/// ClickUp's production API base URL (`CLICKUP_API_URL` overrides it).
+pub const DEFAULT_API_BASE_URL: &str = "https://api.clickup.com/api";
+
 /// Path of ClickUp's OAuth code exchange.
 pub const OAUTH_TOKEN_PATH: &str = "/v2/oauth/token";
 /// Cap on the token-exchange response body (it only carries one token).
@@ -295,8 +298,8 @@ impl ClickUpClient {
                 message: format!("Failed to create HTTP client: {}", e),
                 status: 0,
             })?;
-        let base_url = std::env::var("CLICKUP_API_URL")
-            .unwrap_or_else(|_| "https://api.clickup.com/api".to_string());
+        let base_url =
+            std::env::var("CLICKUP_API_URL").unwrap_or_else(|_| DEFAULT_API_BASE_URL.to_string());
         Ok(Self {
             http,
             base_url,
@@ -697,6 +700,16 @@ impl ClickUpClient {
             return Ok(synthetic);
         }
         let fail = |message: String| CliError::ClientError { message, status: 0 };
+        if self.base_url != DEFAULT_API_BASE_URL {
+            let host = url::Url::parse(&self.base_url)
+                .ok()
+                .and_then(|u| u.host_str().map(String::from))
+                .unwrap_or_else(|| self.base_url.clone());
+            eprintln!(
+                "warning: CLICKUP_API_URL is set: the OAuth client secret and code will be sent to {}, not api.clickup.com",
+                host
+            );
+        }
         let http = reqwest::Client::builder()
             .timeout(self.timeout)
             .redirect(reqwest::redirect::Policy::none())

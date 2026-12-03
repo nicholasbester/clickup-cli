@@ -14,7 +14,10 @@ pub struct SetupArgs {
 
 pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
     if cli.token_kind == Some(crate::auth_token::TokenKind::Oauth) {
-        return Err(CliError::ConfigError("setup configures personal tokens; use auth login for OAuth, or CLICKUP_OAUTH_TOKEN for an existing OAuth token".into()));
+        return Err(CliError::ClientError {
+            message: "setup configures personal tokens; use auth login for OAuth, or CLICKUP_OAUTH_TOKEN for an existing OAuth token".into(),
+            status: 0,
+        });
     }
     let token = match args.token.or_else(|| cli.token.clone()) {
         Some(t) => t,
@@ -23,7 +26,7 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
 
     // Validate token by hitting /v2/user
     let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
-    let workspace_id = validate_and_select_workspace(&client, None).await?;
+    let workspace_id = validate_and_select_workspace(&client, None, None).await?;
 
     let mut config = Config {
         auth: AuthConfig {
@@ -37,9 +40,11 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
         git: Default::default(),
     };
     let path = Config::config_path()?;
-    // Retain the previous storage marker long enough to remove a replaced keychain token.
+    // Retain the previous storage marker long enough to remove a replaced
+    // keychain token. An unreadable config has no usable marker: replace it
+    // (setup is how a malformed config gets repaired).
     if path.exists() {
-        config.auth = Config::load_from(&path)?.auth;
+        config.auth = crate::commands::auth_oauth::load_existing_config(&path).auth;
     }
     crate::credentials::save_token(
         &mut config,
@@ -56,6 +61,7 @@ pub async fn execute(args: SetupArgs, cli: &Cli) -> Result<(), CliError> {
 pub(crate) async fn validate_and_select_workspace(
     client: &ClickUpClient,
     preferred: Option<&str>,
+    fallback: Option<&str>,
 ) -> Result<String, CliError> {
     let user_resp = client.get("/v2/user").await?;
     let username = user_resp
@@ -80,9 +86,20 @@ pub(crate) async fn validate_and_select_workspace(
         {
             return Ok(id.to_string());
         }
-        return Err(CliError::ConfigError(
-            "Requested workspace is not authorized for this token".into(),
-        ));
+        return Err(CliError::ClientError {
+            message: format!("Workspace {} is not authorized for this token", id),
+            status: 0,
+        });
+    }
+    // A previously saved default is reused only while it is still authorized.
+    if let Some(id) = fallback {
+        if teams
+            .iter()
+            .any(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
+        {
+            eprintln!("Keeping the configured default workspace {}.", id);
+            return Ok(id.to_string());
+        }
     }
     let workspace_id = match teams.len() {
         0 => {

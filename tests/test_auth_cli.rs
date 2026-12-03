@@ -19,8 +19,28 @@ fn cli(dir: &TempDir) -> Command {
         .env_remove("CLICKUP_WORKSPACE")
         .env_remove("CLICKUP_DRY_RUN")
         .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_CLIENT_SECRET");
+        .env_remove("CLICKUP_CLIENT_SECRET")
+        .env_remove("CLICKUP_CLIENT_ID")
+        .env_remove("CLICKUP_OUTPUT");
     cmd
+}
+
+async fn mock_identity(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"user":{"id":1,"username":"fixture","email":"f@example.test"}}),
+        ))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/team"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"teams":[{"id":"123","name":"Fixture"}]})),
+        )
+        .mount(server)
+        .await;
 }
 
 #[test]
@@ -391,4 +411,218 @@ async fn oauth_token_failure_is_not_retried_and_does_not_echo_the_body() {
         assert_eq!(reqs.len(), 1, "status {status} was retried");
         assert!(reqs[0].headers.get("authorization").is_none());
     }
+}
+
+// ── Round-1 review (#7) ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn setup_repairs_a_malformed_config() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "this is [not toml").unwrap();
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_repaired_fixture"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("unreadable config"));
+    let saved = clickup_cli::config::Config::load_from(&config).unwrap();
+    assert_eq!(saved.auth.token, "pk_repaired_fixture");
+    assert_eq!(saved.defaults.workspace_id.as_deref(), Some("123"));
+}
+
+#[test]
+fn logout_leaves_files_without_credentials_untouched() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("config.toml");
+    let text = "[defaults]\nworkspace_id = \"42\"\n# keep this comment\n";
+    std::fs::write(&config, text).unwrap();
+    cli(&dir)
+        .args(["auth", "logout"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Removed credentials").not());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+}
+
+#[test]
+fn status_masks_the_token_and_does_not_read_the_keychain() {
+    let dir = TempDir::new().unwrap();
+    let full = "pk_1234567890_ABCDEFGH";
+    cli(&dir)
+        .env("CLICKUP_TOKEN", full)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("pk_123...EFGH"))
+        .stdout(predicate::str::contains(full).not())
+        .stdout(predicate::str::contains("Source:    CLICKUP_TOKEN"));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[auth]\nkind = \"oauth\"\nstorage = \"keychain\"\n",
+    )
+    .unwrap();
+    // Offline: a keychain-backed config is described, never read (a read
+    // would fail or prompt in this headless test).
+    cli(&dir)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("in OS keychain; not read"))
+        .stdout(predicate::str::contains("Auth:      oauth"))
+        .stdout(predicate::str::contains("Source:    keychain"));
+}
+
+#[tokio::test]
+async fn explicit_config_disables_project_output_default() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    std::fs::write(
+        dir.path().join(".clickup.toml"),
+        "[defaults]\noutput = \"json\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[auth]\ntoken = \"pk_fixture\"\n",
+    )
+    .unwrap();
+    let whoami = |explicit: bool| {
+        let mut cmd = cli(&dir);
+        cmd.env("CLICKUP_API_URL", server.uri())
+            .env("CLICKUP_TOKEN", "pk_fixture");
+        if !explicit {
+            cmd.env_remove("CLICKUP_CONFIG");
+        }
+        let out = cmd.args(["auth", "whoami"]).assert().success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    // Control: without CLICKUP_CONFIG the project file's output applies.
+    assert!(whoami(false).trim_start().starts_with(['{', '[']));
+    // With CLICKUP_CONFIG the project file is not consulted at all.
+    assert!(!whoami(true).trim_start().starts_with(['{', '[']));
+}
+
+#[tokio::test]
+async fn oauth_app_credentials_come_from_either_env_spelling() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for (id_var, secret_var) in [
+        ("CLICKUP_OAUTH_CLIENT_ID", "CLICKUP_OAUTH_CLIENT_SECRET"),
+        ("CLICKUP_CLIENT_ID", "CLICKUP_CLIENT_SECRET"),
+    ] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/oauth/token"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"client_id":"env-id","client_secret":"env-secret","code":"c"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"t"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        cli(&dir)
+            .env("CLICKUP_API_URL", server.uri())
+            .env(id_var, "env-id")
+            .env(secret_var, "env-secret")
+            .args(["-q", "auth", "oauth-token", "--code", "c"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("t"));
+        server.verify().await;
+        // auth login accepts the same variables: it gets past the
+        // missing-credentials check to the --dry-run refusal.
+        cli(&dir)
+            .env(id_var, "env-id")
+            .env(secret_var, "env-secret")
+            .args(["--dry-run", "auth", "login", "--no-browser"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("auth login is refused"));
+    }
+}
+
+#[test]
+fn empty_token_after_logout_says_not_configured() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[auth]\n").unwrap();
+    cli(&dir)
+        .args(["auth", "check"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Not configured"))
+        .stderr(predicate::str::contains("nonempty").not());
+}
+
+#[test]
+fn login_errors_do_not_suggest_running_setup() {
+    let dir = TempDir::new().unwrap();
+    cli(&dir)
+        .args(["--read-only", "auth", "login", "--no-browser"])
+        .args(["--client-id", "id", "--client-secret", "s"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("auth login is refused"))
+        .stderr(predicate::str::contains("clickup-cli setup").not());
+}
+
+#[tokio::test]
+async fn oauth_token_warns_when_the_secret_goes_to_a_non_default_api_host() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"t"})),
+        )
+        .mount(&server)
+        .await;
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["auth", "oauth-token", "--client-id", "cid"])
+        .args(["--client-secret", "s", "--code", "c"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning: CLICKUP_API_URL is set"))
+        .stderr(predicate::str::contains("127.0.0.1"));
+}
+
+// Without the keyring feature (the CI lean job) the old keychain record cannot
+// be removed; switching to a file token must still succeed. Not run with the
+// feature on, where it would touch the developer's real keychain.
+#[cfg(not(feature = "keyring"))]
+#[tokio::test]
+async fn setup_over_a_keychain_marker_works_without_keychain_support() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[auth]\nkind = \"oauth\"\nstorage = \"keychain\"\n",
+    )
+    .unwrap();
+    cli(&dir)
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_file_fixture"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "could not remove the previous OS keychain credential",
+        ));
+    let saved = clickup_cli::config::Config::load_from(&config).unwrap();
+    assert_eq!(saved.auth.token, "pk_file_fixture");
+    assert_eq!(saved.auth.storage, clickup_cli::config::TokenStorage::File);
+    // logout still fails closed on a keychain marker, naming the manual escape.
+    std::fs::write(&config, "[auth]\nstorage = \"keychain\"\n").unwrap();
+    cli(&dir)
+        .args(["auth", "logout"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("storage = \"keychain\""));
 }

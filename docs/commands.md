@@ -25,8 +25,8 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 | `--token TOKEN` | Override config file token |
 | `--workspace ID` | Override default workspace |
 | `--timeout SECS` | HTTP timeout (default 30) |
-| `--dry-run` | Print each write request as one JSON line `{"method","url","body"}` on stdout and send nothing (also `CLICKUP_DRY_RUN=1`). Reads still run, so lookups (tags, @mentions, members) resolve. Uploads show file name, size and any extra text fields, not bytes. The token is never printed, and secret body fields and query parameters (`client_secret`, `password`, `access_token`, `refresh_token`, `token`, `api_key`, `secret`, `authorization`, case-insensitive, at any depth, and the OAuth `code` on `/v2/oauth/token`) show as `[REDACTED]`. Covers ClickUp API requests only: local file writes (`setup`, `agent-config inject`) still happen. Exit 0 |
-| `--read-only` | Refuse every write (POST/PUT/PATCH/DELETE, uploads) before it is sent, exit 1 (also `CLICKUP_READ_ONLY=1`). Reads and the typed `audit-log query` POST still run; a raw `api POST` is refused even to the audit-log endpoint. Covers ClickUp API requests only: local file writes (`setup`, `agent-config inject`) still happen. With `mcp serve`, also limits tools to the read profile |
+| `--dry-run` | Print each write request as one JSON line `{"method","url","body"}` on stdout and send nothing (also `CLICKUP_DRY_RUN=1`). Reads still run, so lookups (tags, @mentions, members) resolve. Uploads show file name, size and any extra text fields, not bytes. The token is never printed, and secret body fields and query parameters (`client_secret`, `password`, `access_token`, `refresh_token`, `token`, `api_key`, `secret`, `authorization`, case-insensitive, at any depth, and the OAuth `code` on `/v2/oauth/token`) show as `[REDACTED]`. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. Exit 0 |
+| `--read-only` | Refuse every write (POST/PUT/PATCH/DELETE, uploads) before it is sent, exit 1 (also `CLICKUP_READ_ONLY=1`). Reads and the typed `audit-log query` POST still run; a raw `api POST` is refused even to the audit-log endpoint. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. With `mcp serve`, also limits tools to the read profile |
 
 ---
 
@@ -69,7 +69,7 @@ clickup-cli auth oauth-token --client-id ID --client-secret SECRET --code CODE  
 
 `auth oauth-token` exchanges the code from an OAuth redirect for an access token
 (`POST /v2/oauth/token`). It needs no configured API token and sends none. Pass the
-secret as `--client-secret @path` or `@-` (stdin), or set `CLICKUP_CLIENT_SECRET`, to keep
+secret as `--client-secret @path` or `@-` (stdin), or set `CLICKUP_OAUTH_CLIENT_SECRET` / `CLICKUP_CLIENT_SECRET` (the client ID can come from `CLICKUP_OAUTH_CLIENT_ID` / `CLICKUP_CLIENT_ID`), to keep
 it out of shell history; it is never printed. `-q` prints just the token.
 
 ```

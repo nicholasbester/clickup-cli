@@ -21,6 +21,7 @@ A ClickUp Workspace owner/admin creates an app in **Settings > Apps > Create new
 # Supply these through your environment; values below are placeholders.
 export CLICKUP_OAUTH_CLIENT_ID='your-app-id'
 export CLICKUP_OAUTH_CLIENT_SECRET='your-app-secret'
+# CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET are accepted too (the OAUTH_ names win).
 clickup-cli auth login
 clickup-cli auth login --no-browser
 clickup-cli auth login --keyring
@@ -31,6 +32,12 @@ clickup-cli auth logout
 `--client-id` and `--client-secret` are also supported, but command-line secrets can appear in process listings and shell history. App credentials and authorization codes are never saved in config. Login validates the user, fetches authorized workspaces, and prompts for a default if several exist. Pass `--workspace ID` to select one without prompting. Credentials are saved only after these steps succeed.
 
 `auth login` is refused up front under `--dry-run` or `--read-only` (and `CLICKUP_DRY_RUN` / `CLICKUP_READ_ONLY`), before it binds the port or opens the browser: the flow ends by spending a single-use authorization code and saving a token, so there is nothing to preview or run read-only.
+
+Login reads the existing config to keep your other settings; an unreadable config is reported and replaced rather than blocking login (the same applies to `setup`). The default workspace is `--workspace`, then `CLICKUP_WORKSPACE`, then the saved default if this token can still access it; otherwise login prompts when there are several.
+
+The callback listener waits until `--login-timeout` for the request carrying this login's `state`. Other requests (a wrong state, another path, an OPTIONS preflight, an oversized or idle connection, each limited to 5 seconds and 8 KiB) get a 400 or are dropped, and the listener keeps waiting. A redirect with the right state and `error=` ends the login.
+
+If `CLICKUP_API_URL` points anywhere other than `https://api.clickup.com/api`, `auth login` and `auth oauth-token` print a warning naming the host that will receive the client secret.
 
 If you already hold an authorization code (for example from your own redirect handler), `clickup-cli auth oauth-token --client-id ID --client-secret S --code C` exchanges it and prints the access token without saving anything. It is the same exchange `auth login` and the MCP `clickup_auth_oauth_token` tool use: one `POST /v2/oauth/token` with a JSON body and no `Authorization` header, never retried (a code is single-use), never following redirects (a redirect could resend the secret elsewhere), with a 64 KiB response cap and errors that report only the HTTP status (a provider error body could echo the secret or code). `--read-only` refuses it; `--dry-run` prints the request with `client_secret` and `code` redacted and sends nothing.
 
@@ -63,16 +70,18 @@ workspace_id = "12345"
 
 Login writes global config and preserves unrelated settings. An existing project token or flag/environment token may still override it. `CLICKUP_CONFIG=/absolute/path/config.toml` selects one explicit file for reads and writes and disables ancestor/global discovery, useful for isolated environments. Otherwise the global location comes from the OS config directory (`~/Library/Application Support/clickup-cli/config.toml` on macOS, `$XDG_CONFIG_HOME/clickup-cli/config.toml` or `~/.config/clickup-cli/config.toml` on Linux, and the roaming AppData directory on Windows).
 
-`auth status` calls ClickUp and reports the effective identity, token kind, source and configured workspace. It never prints a token. `status` is an offline configuration summary; it does not claim the token is valid. A revoked OAuth token returns an authentication error with re-login guidance.
+`auth status` calls ClickUp and reports the effective identity, token kind, source and configured workspace. It never prints a token. `status` is an offline configuration summary: it shows a masked token (prefix and suffix only) for flag, environment and file tokens, says a keychain token is in the OS keychain without reading it, and does not claim the token is valid. A revoked OAuth token returns an authentication error with re-login guidance.
 
 ## Storage and logout
 
-File storage is plaintext by default. Writes use atomic replacement and private file permissions (0600 on Unix); Windows inherits the destination directory's ACL, so use a private user directory. Keep credential files out of source control and backups you share. Symlinked credential files are not overwritten.
+`--dry-run` and `--read-only` cover ClickUp API requests only. Local file writes and keychain changes still happen: `setup`, `auth logout` (including deleting a keychain entry) and `agent-config init` / `inject`. `auth login` is the exception: it is refused under either flag.
+
+File storage is plaintext by default. Writes use atomic replacement and private file permissions (0600 on Unix); Windows inherits the destination directory's ACL, so use a private user directory. Keep credential files out of source control and backups you share. A symlinked config (for example from a dotfile manager) stays a symlink: its target file is replaced, not the link.
 
 `--keyring` selects the OS keychain (`clickup-cli` service, `default` account). The keychain record includes the token and kind; the file contains only kind/storage metadata. There is one shared keychain account per OS user, not a multi-profile vault. Replacing it affects other configs pointing to that account. Locked/unavailable keychains fail without writing plaintext. Switching that config back to file storage removes its keychain credential.
 
 The `keyring` Cargo feature is compiled by default, but no keychain connection is made unless selected in config or with `--keyring`. Backends are macOS Keychain, Windows Credential Manager, and Linux Secret Service via pure Rust D-Bus/crypto (no libsecret or OpenSSL build dependency). Linux keychain storage still needs a running, unlocked Secret Service. Headless builds can use `cargo build --no-default-features`; `--keyring` then gives an actionable error. Cargo defaults cannot vary by platform, so compilation is default-on everywhere, with storage opt-in everywhere. Native OS/WSL browser and keychain acceptance require separate platform testing.
 
-`auth logout` clears auth fields in the nearest project and global configs (or only `CLICKUP_CONFIG` when set), and deletes a keychain credential when one of those configs selects it. Defaults and git settings remain. It does not search unrelated projects, unset environment variables, remove shell history, or revoke server-side access. Revoke app access in ClickUp Settings > Apps separately. If keychain deletion fails, the storage marker is retained so you can unlock the store and retry. Config save failures after a keychain deletion are reported; retry logout to clear the remaining marker.
+`auth logout` clears auth fields in the nearest project and global configs (or only `CLICKUP_CONFIG` when set), and deletes a keychain credential when one of those configs selects it. Defaults and git settings remain. It does not search unrelated projects, unset environment variables, remove shell history, or revoke server-side access. Revoke app access in ClickUp Settings > Apps separately. If keychain deletion fails, the storage marker is retained so you can unlock the store and retry; the error names the file, and removing `storage = "keychain"` from it gives up on the keychain entry instead. Switching a keychain config to file storage (`setup`, or `auth login` without `--keyring`) only warns if the old keychain entry cannot be removed. `auth logout` skips config files that hold no credentials and leaves them unchanged. Config save failures after a keychain deletion are reported; retry logout to clear the remaining marker.
 
 MCP inherits these credentials for the server process. Per-request/multi-tenant credentials, a maintainer-hosted app, token refresh, and automatic server-side revocation are outside this implementation.

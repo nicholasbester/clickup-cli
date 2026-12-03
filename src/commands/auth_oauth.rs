@@ -42,22 +42,54 @@ pub struct LoginArgs {
     pub login_timeout: u64,
 }
 
+// Login/callback failures are not config problems: exit 1 without the
+// "run setup / auth login" hint that ConfigError carries.
 fn error(message: impl Into<String>) -> CliError {
-    CliError::ConfigError(message.into())
+    CliError::ClientError {
+        message: message.into(),
+        status: 0,
+    }
+}
+
+/// First non-empty value: the flag, then each env var in order.
+pub(crate) fn app_credential(flag: Option<String>, env: &[&str]) -> Option<String> {
+    flag.into_iter()
+        .chain(env.iter().filter_map(|name| std::env::var(name).ok()))
+        .find(|value| !value.trim().is_empty())
+}
+
+/// Env vars for the OAuth app's client ID / secret, in precedence order.
+pub(crate) const CLIENT_ID_ENV: &[&str] = &["CLICKUP_OAUTH_CLIENT_ID", "CLICKUP_CLIENT_ID"];
+pub(crate) const CLIENT_SECRET_ENV: &[&str] =
+    &["CLICKUP_OAUTH_CLIENT_SECRET", "CLICKUP_CLIENT_SECRET"];
+
+/// Load the existing config so login/setup can keep its other settings and
+/// see a keychain marker. A missing or unreadable config is treated as
+/// "nothing to keep" (with a warning when a file was there), so a malformed
+/// file can be repaired by logging in again instead of blocking it.
+pub(crate) fn load_existing_config(path: &std::path::Path) -> Config {
+    if !path.exists() {
+        return Config::default();
+    }
+    match Config::load_from(path) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!(
+                "warning: ignoring the unreadable config at {} ({}); it will be replaced",
+                path.display(),
+                e
+            );
+            Config::default()
+        }
+    }
 }
 
 pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
-    let client_id = args
-        .client_id
-        .clone()
-        .or_else(|| std::env::var("CLICKUP_OAUTH_CLIENT_ID").ok());
-    let secret = args
-        .client_secret
-        .clone()
-        .or_else(|| std::env::var("CLICKUP_OAUTH_CLIENT_SECRET").ok());
+    let client_id = app_credential(args.client_id.clone(), CLIENT_ID_ENV);
+    let secret = app_credential(args.client_secret.clone(), CLIENT_SECRET_ENV);
     let (client_id, secret) = match (client_id, secret) {
-        (Some(id), Some(secret)) if !id.trim().is_empty() && !secret.trim().is_empty() => (id, secret),
-        _ => return Err(error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET, or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", args.redirect_port))),
+        (Some(id), Some(secret)) => (id, secret),
+        _ => return Err(error(format!("Bring your own ClickUp OAuth app: a Workspace owner/admin must open Settings > Apps > Create new app and register http://127.0.0.1:{}/callback (matching --redirect-port). Set CLICKUP_OAUTH_CLIENT_ID and CLICKUP_OAUTH_CLIENT_SECRET (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET also work), or pass --client-id and --client-secret. No maintainer app or secret is bundled. See https://developer.clickup.com/docs/authentication", args.redirect_port))),
     };
     if cli.timeout == 0 {
         return Err(error("OAuth HTTP --timeout must be greater than zero"));
@@ -71,11 +103,7 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
         ));
     }
     let path = Config::config_path()?;
-    let mut config = if path.exists() {
-        Config::load_from(&path)?
-    } else {
-        Config::default()
-    };
+    let mut config = load_existing_config(&path);
     // Probe explicitly selected keychain before requesting consent. No lookup for file users.
     if args.keyring {
         SystemKeychain.get()?;
@@ -104,9 +132,18 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
     )
     .await?;
     let client = ClickUpClient::from_cli(&token, cli)?;
+    // --workspace, then CLICKUP_WORKSPACE, must be authorized; the saved
+    // default is reused only if it still is. Prompt only otherwise.
+    let preferred = cli.workspace.clone().or_else(|| {
+        std::env::var("CLICKUP_WORKSPACE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
+    let fallback = config.defaults.workspace_id.clone();
     finish_login(
         &client,
-        cli.workspace.as_deref(),
+        preferred.as_deref(),
+        fallback.as_deref(),
         &mut config,
         &path,
         token,
@@ -131,9 +168,11 @@ pub async fn login(args: LoginArgs, cli: &Cli) -> Result<(), CliError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_login(
     client: &ClickUpClient,
     preferred: Option<&str>,
+    fallback: Option<&str>,
     config: &mut Config,
     path: &std::path::Path,
     token: AuthToken,
@@ -141,7 +180,7 @@ async fn finish_login(
     store: &dyn CredentialStore,
 ) -> Result<(), CliError> {
     config.defaults.workspace_id =
-        Some(super::setup::validate_and_select_workspace(client, preferred).await?);
+        Some(super::setup::validate_and_select_workspace(client, preferred, fallback).await?);
     save_token(config, path, token, storage, store)
 }
 
@@ -168,30 +207,70 @@ fn authorization_url(client_id: &str, redirect: &str, state: &str) -> Result<Url
     Ok(url)
 }
 
+/// Per-connection limits: a slow or idle socket cannot hold the login.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wait for the browser redirect until `timeout`. Every connection is
+/// handled on its own task with its own 5 s / 8 KiB limits, so a stray
+/// request (wrong path or state, a favicon fetch, an OPTIONS preflight) or
+/// an idle pre-connected socket gets a 400 or is dropped, and the listener
+/// keeps waiting. Only a request carrying the expected `state` ends the wait,
+/// with its code or with its `error=` result.
 async fn receive_callback(
     listener: TcpListener,
     state: &str,
     timeout: Duration,
 ) -> Result<String, CliError> {
     let port = listener.local_addr()?.port();
-    tokio::time::timeout(timeout, async {
-        let (mut stream, peer) = listener.accept().await?;
-        if !peer.ip().is_loopback() { return Err(error("OAuth callback must originate from loopback")); }
-        let result = tokio::time::timeout(Duration::from_secs(5), read_callback(&mut stream, state, port)).await
-            .map_err(|_| error("OAuth callback request timed out"))?;
-        let (status, body) = if result.is_ok() {
-            ("200 OK", "Authorization received. Return to the terminal to finish login. You may close this tab.")
-        } else {
-            ("400 Bad Request", "Authorization callback rejected. Return to the terminal and try login again.")
-        };
-        let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nReferrer-Policy: no-referrer\r\n\r\n{body}", body.len());
-        // A browser disconnect must not turn a verified code into an unbounded wait.
-        let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(reply.as_bytes())).await;
-        result
-    }).await.map_err(|_| error("OAuth login timed out; no credentials saved. Run clickup-cli auth login to retry."))?
+    let (done, mut outcome) = tokio::sync::mpsc::channel::<Result<String, CliError>>(1);
+    let mut connections = tokio::task::JoinSet::new();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => {
+                return Err(error("OAuth login timed out; no credentials saved. Run clickup-cli auth login to retry."));
+            }
+            Some(result) = outcome.recv() => return result,
+            accepted = listener.accept() => {
+                let Ok((mut stream, peer)) = accepted else { continue };
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let state = state.to_string();
+                let done = done.clone();
+                connections.spawn(async move {
+                    let parsed = tokio::time::timeout(
+                        CONNECTION_TIMEOUT,
+                        read_callback(&mut stream, &state, port),
+                    )
+                    .await;
+                    // Timed out or unreadable: drop the socket and keep listening.
+                    let Ok(parsed) = parsed else { return };
+                    let (status, body) = match &parsed {
+                        Ok(Ok(_)) => ("200 OK", "Authorization received. Return to the terminal to finish login. You may close this tab."),
+                        Ok(Err(_)) => ("400 Bad Request", "Authorization failed. Return to the terminal for details."),
+                        Err(_) => ("400 Bad Request", "Not an OAuth callback for this login."),
+                    };
+                    let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nReferrer-Policy: no-referrer\r\n\r\n{body}", body.len());
+                    // A browser disconnect must not turn a verified code into an unbounded wait.
+                    let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(reply.as_bytes())).await;
+                    if let Ok(result) = parsed {
+                        let _ = done.send(result).await;
+                    }
+                });
+            }
+        }
+    }
 }
 
-async fn read_callback(stream: &mut TcpStream, state: &str, port: u16) -> Result<String, CliError> {
+/// Read one request. `Err` rejects this connection only; `Ok` is the login's
+/// outcome (the request carried the expected state).
+async fn read_callback(
+    stream: &mut TcpStream,
+    state: &str,
+    port: u16,
+) -> Result<Result<String, CliError>, CliError> {
     let mut data = Vec::with_capacity(MAX_HEADERS);
     loop {
         let mut chunk = [0u8; 1024];
@@ -207,10 +286,29 @@ async fn read_callback(stream: &mut TcpStream, state: &str, port: u16) -> Result
             break;
         }
     }
-    parse_callback(&data, state, port)
+    classify_callback(&data, state, port)
 }
 
+/// Constant-time comparison, so response timing does not reveal how much of
+/// a guessed state matched.
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The callback's code, or why it failed (tests and single-shot callers).
+#[cfg(test)]
 fn parse_callback(data: &[u8], state: &str, port: u16) -> Result<String, CliError> {
+    classify_callback(data, state, port)?
+}
+
+/// Outer `Err`: not this login's callback (reject and keep listening).
+/// Inner result: the login's outcome (expected state present).
+fn classify_callback(
+    data: &[u8],
+    state: &str,
+    port: u16,
+) -> Result<Result<String, CliError>, CliError> {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut request = httparse::Request::new(&mut headers);
     let parsed = request
@@ -260,21 +358,25 @@ fn parse_callback(data: &[u8], state: &str, port: u16) -> Result<String, CliErro
             return Err(error("Duplicate OAuth callback parameter"));
         }
     }
-    if values.get("state").map(String::as_str) != Some(state) {
+    if !values
+        .get("state")
+        .is_some_and(|value| same_secret(value, state))
+    {
         return Err(error("OAuth state mismatch; no credentials saved"));
     }
+    // From here the request is this login's redirect: its result is final.
     if values.contains_key("error") {
-        return Err(error(
+        return Ok(Err(error(
             "OAuth authorization was denied or failed; no credentials saved",
-        ));
+        )));
     }
-    let code = values
-        .remove("code")
-        .ok_or_else(|| error("OAuth callback has no authorization code"))?;
+    let Some(code) = values.remove("code") else {
+        return Ok(Err(error("OAuth callback has no authorization code")));
+    };
     if code.is_empty() || !code.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(error("Invalid OAuth authorization code"));
+        return Ok(Err(error("Invalid OAuth authorization code")));
     }
-    Ok(code)
+    Ok(Ok(code))
 }
 
 #[derive(Deserialize)]
@@ -366,7 +468,7 @@ mod tests {
             Err("injected entropy failure")
         });
         assert_eq!(calls, 1);
-        assert!(matches!(result, Err(CliError::ConfigError(message))
+        assert!(matches!(result, Err(CliError::ClientError { message, .. })
             if message == "Operating system random source unavailable"));
     }
 
@@ -412,62 +514,133 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn listener_is_one_shot_and_times_out_or_rejects_oversize_requests() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn spawn_listener(
+        state: &'static str,
+        timeout: Duration,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<Result<String, CliError>>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            receive_callback(listener, "state", Duration::from_secs(2)).await
-        });
+        let listener = TcpListener::from_std(listener).unwrap();
+        (
+            addr,
+            tokio::spawn(async move { receive_callback(listener, state, timeout).await }),
+        )
+    }
+
+    #[tokio::test]
+    async fn listener_finishes_on_the_valid_callback_then_closes_and_times_out_otherwise() {
+        let (addr, task) = spawn_listener("state", Duration::from_secs(5));
         let response = reqwest::get(format!("http://{addr}/callback?code=fixture&state=state"))
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
         assert_eq!(task.await.unwrap().unwrap(), "fixture");
         assert!(TcpStream::connect(addr).await.is_err());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        assert!(
-            receive_callback(listener, "state", Duration::from_millis(10))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            receive_callback(listener, "state", Duration::from_secs(2)).await
-        });
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        let _ = stream.write_all(&vec![b'x'; MAX_HEADERS + 1]).await;
+        let (_, task) = spawn_listener("state", Duration::from_millis(20));
         assert!(task
             .await
             .unwrap()
             .unwrap_err()
             .to_string()
-            .contains("too large"));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            receive_callback(listener, "state", Duration::from_millis(20)).await
-        });
-        let _slow_stream = TcpStream::connect(addr).await.unwrap();
-        assert!(task.await.unwrap().is_err());
+            .contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn stray_requests_get_400_and_the_listener_keeps_waiting() {
+        let (addr, task) = spawn_listener("expected", Duration::from_secs(5));
+        let http = reqwest::Client::new();
+        for target in [
+            "/callback?code=fixture&state=wrong",
+            "/favicon.ico",
+            "/callback?code=a&code=b&state=expected",
+        ] {
+            let response = http
+                .get(format!("http://{addr}{target}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 400, "{target}");
+            assert!(!response.text().await.unwrap().contains("fixture"));
+        }
+        let preflight = http
+            .request(reqwest::Method::OPTIONS, format!("http://{addr}/callback"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), 400);
+        // An oversize request is rejected without ending the login.
+        let mut big = TcpStream::connect(addr).await.unwrap();
+        let _ = big.write_all(&vec![b'x'; MAX_HEADERS + 1]).await;
+        assert!(!task.is_finished());
+        let response = http
+            .get(format!("http://{addr}/callback?code=real&state=expected"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(task.await.unwrap().unwrap(), "real");
+    }
+
+    #[tokio::test]
+    async fn idle_preconnected_socket_does_not_block_the_real_callback() {
+        let (addr, task) = spawn_listener("expected", Duration::from_secs(5));
+        // A browser speculative preconnect: open, then send nothing.
+        let _idle = TcpStream::connect(addr).await.unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            reqwest::get(format!("http://{addr}/callback?code=real&state=expected")),
+        )
+        .await
+        .expect("idle socket blocked the callback")
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(task.await.unwrap().unwrap(), "real");
+    }
+
+    #[tokio::test]
+    async fn error_with_valid_state_ends_the_login_without_a_code() {
+        let (addr, task) = spawn_listener("expected", Duration::from_secs(5));
+        let response = reqwest::get(format!(
+            "http://{addr}/callback?error=access_denied&state=expected"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 400);
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("denied"));
+    }
+
+    #[test]
+    fn state_comparison_is_exact() {
+        assert!(same_secret("abc", "abc"));
+        assert!(!same_secret("abc", "abd"));
+        assert!(!same_secret("abc", "ab"));
+        assert!(!same_secret("", "a"));
     }
 
     #[tokio::test]
     async fn rejected_callback_never_returns_a_code() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            receive_callback(listener, "expected", Duration::from_secs(2)).await
-        });
+        let (addr, task) = spawn_listener("expected", Duration::from_millis(500));
         let response = reqwest::get(format!("http://{addr}/callback?code=fixture&state=wrong"))
             .await
             .unwrap();
         assert_eq!(response.status(), 400);
         assert!(!response.text().await.unwrap().contains("fixture"));
-        assert!(task.await.unwrap().is_err());
+        // The wrong-state code is never returned; the login times out.
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("timed out"));
     }
 
     #[tokio::test]
@@ -614,6 +787,7 @@ mod tests {
         finish_login(
             &client,
             None,
+            None,
             &mut config,
             &path,
             token,
@@ -685,6 +859,7 @@ mod tests {
             assert!(finish_login(
                 &client,
                 preferred,
+                None,
                 &mut config,
                 &path,
                 token,
@@ -695,5 +870,41 @@ mod tests {
             .is_err());
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
+    }
+
+    #[tokio::test]
+    async fn saved_default_workspace_is_kept_only_while_authorized() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/user"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"user":{"username":"fixture"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/team"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"teams":[{"id":"111","name":"A"},{"id":"222","name":"B"}]}),
+            ))
+            .mount(&server)
+            .await;
+        let token = AuthToken {
+            kind: TokenKind::Oauth,
+            token: "fixture".into(),
+        };
+        let client = ClickUpClient::new(&token, 2)
+            .unwrap()
+            .with_base_url(&server.uri());
+        // Two workspaces would prompt; an authorized saved default avoids that.
+        let pick = |preferred, fallback| {
+            super::super::setup::validate_and_select_workspace(&client, preferred, fallback)
+        };
+        assert_eq!(pick(None, Some("222")).await.unwrap(), "222");
+        // An explicit choice wins over the saved default.
+        assert_eq!(pick(Some("111"), Some("222")).await.unwrap(), "111");
+        // An explicit but unauthorized choice is an error, not a prompt.
+        assert!(pick(Some("999"), Some("222")).await.is_err());
     }
 }

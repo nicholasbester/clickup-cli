@@ -21,11 +21,12 @@ pub enum AuthCommands {
     /// CLICKUP_CLIENT_SECRET.
     #[command(name = "oauth-token")]
     OauthToken {
-        /// OAuth app client ID
+        /// OAuth app client ID (falls back to CLICKUP_OAUTH_CLIENT_ID, then
+        /// CLICKUP_CLIENT_ID)
         #[arg(long)]
-        client_id: String,
+        client_id: Option<String>,
         /// OAuth app client secret (@path / @- read it from a file / stdin;
-        /// falls back to the CLICKUP_CLIENT_SECRET env var)
+        /// falls back to CLICKUP_OAUTH_CLIENT_SECRET, then CLICKUP_CLIENT_SECRET)
         #[arg(long, value_parser = crate::input::resolve_value_arg)]
         client_secret: Option<String>,
         /// Authorization code from the OAuth redirect URL
@@ -46,7 +47,7 @@ pub async fn execute(command: AuthCommands, cli: &Cli) -> Result<(), CliError> {
             client_id,
             client_secret,
             code,
-        } => return oauth_token(&client_id, client_secret, &code, cli).await,
+        } => return oauth_token(client_id, client_secret, &code, cli).await,
         AuthCommands::Login(args) => return super::auth_oauth::login(args, cli).await,
         AuthCommands::Logout => return logout(),
         _ => {}
@@ -90,24 +91,26 @@ pub async fn execute(command: AuthCommands, cli: &Cli) -> Result<(), CliError> {
 
 /// `auth oauth-token`: exchange a code and print the token (stores nothing).
 async fn oauth_token(
-    client_id: &str,
+    client_id: Option<String>,
     client_secret: Option<String>,
     code: &str,
     cli: &Cli,
 ) -> Result<(), CliError> {
-    let secret = match client_secret {
-        Some(s) => s,
-        None => std::env::var("CLICKUP_CLIENT_SECRET")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| CliError::ClientError {
-                message: "Provide --client-secret (or set CLICKUP_CLIENT_SECRET)".into(),
-                status: 0,
-            })?,
+    use super::auth_oauth::{app_credential, CLIENT_ID_ENV, CLIENT_SECRET_ENV};
+    let missing = |what: &str| CliError::ClientError {
+        message: format!("Provide {}", what),
+        status: 0,
     };
-    if client_id.trim().is_empty() || secret.trim().is_empty() || code.trim().is_empty() {
+    let client_id = app_credential(client_id, CLIENT_ID_ENV).ok_or_else(|| {
+        missing("--client-id (or set CLICKUP_OAUTH_CLIENT_ID / CLICKUP_CLIENT_ID)")
+    })?;
+    let secret = app_credential(client_secret, CLIENT_SECRET_ENV).ok_or_else(|| {
+        missing("--client-secret (or set CLICKUP_OAUTH_CLIENT_SECRET / CLICKUP_CLIENT_SECRET)")
+    })?;
+    let client_id = client_id.as_str();
+    if code.trim().is_empty() {
         return Err(CliError::ClientError {
-            message: "--client-id, --client-secret and --code must not be empty".into(),
+            message: "--code must not be empty".into(),
             status: 0,
         });
     }
@@ -158,8 +161,44 @@ pub fn resolve_with(
     config: impl FnOnce() -> Result<Config, CliError>,
     store: &dyn CredentialStore,
 ) -> Result<ResolvedCredentials, CliError> {
-    let (token, source) = if let Some(value) = flag {
-        (
+    let (token, source) = match locate_credentials(flag, kind, personal, oauth, config)? {
+        LocatedCredentials::Token(token, source) => (token, source),
+        LocatedCredentials::Config(config) => {
+            let source = config_source(&config);
+            (config.auth.load_token(store)?, source)
+        }
+    };
+    token.validate()?;
+    Ok(ResolvedCredentials { token, source })
+}
+
+/// Where the effective credentials come from, without reading the keychain.
+pub enum LocatedCredentials {
+    /// A token from --token or the environment, with its source name.
+    Token(AuthToken, &'static str),
+    /// The active config file (its token may live in the keychain).
+    Config(Config),
+}
+
+fn config_source(config: &Config) -> &'static str {
+    if config.auth.storage == TokenStorage::Keychain {
+        "keychain"
+    } else {
+        "file"
+    }
+}
+
+/// Apply the token precedence (flag > CLICKUP_TOKEN > CLICKUP_OAUTH_TOKEN >
+/// config) without touching the keychain; `status` uses it to stay offline.
+pub fn locate_credentials(
+    flag: Option<&str>,
+    kind: Option<TokenKind>,
+    personal: Option<String>,
+    oauth: Option<String>,
+    config: impl FnOnce() -> Result<Config, CliError>,
+) -> Result<LocatedCredentials, CliError> {
+    Ok(if let Some(value) = flag {
+        LocatedCredentials::Token(
             AuthToken {
                 kind: kind.unwrap_or_default(),
                 token: value.into(),
@@ -167,9 +206,9 @@ pub fn resolve_with(
             "flag",
         )
     } else if let Some(value) = personal.filter(|s| !s.is_empty()) {
-        (AuthToken::personal(value), "CLICKUP_TOKEN")
+        LocatedCredentials::Token(AuthToken::personal(value), "CLICKUP_TOKEN")
     } else if let Some(value) = oauth.filter(|s| !s.is_empty()) {
-        (
+        LocatedCredentials::Token(
             AuthToken {
                 kind: TokenKind::Oauth,
                 token: value,
@@ -177,16 +216,70 @@ pub fn resolve_with(
             "CLICKUP_OAUTH_TOKEN",
         )
     } else {
-        let config = config()?;
-        let source = if config.auth.storage == TokenStorage::Keychain {
-            "keychain"
-        } else {
-            "file"
-        };
-        (config.auth.load_token(store)?, source)
-    };
-    token.validate()?;
-    Ok(ResolvedCredentials { token, source })
+        LocatedCredentials::Config(config()?)
+    })
+}
+
+/// `locate_credentials` with the process environment and config discovery.
+pub fn locate_effective_credentials(
+    flag: Option<&str>,
+    kind: Option<TokenKind>,
+) -> Result<LocatedCredentials, CliError> {
+    locate_credentials(
+        flag,
+        kind,
+        env_token("CLICKUP_TOKEN"),
+        env_token("CLICKUP_OAUTH_TOKEN"),
+        Config::load,
+    )
+}
+
+/// What `status` reports for the effective credentials (never the keychain
+/// value, never the full token).
+pub struct CredentialSummary {
+    /// Masked token, or a note such as "(in OS keychain; not read)".
+    pub token: String,
+    pub kind: TokenKind,
+    pub source: &'static str,
+}
+
+/// Show only a short prefix and suffix; short values are fully hidden.
+pub fn mask_token(token: &str) -> String {
+    if token.is_empty() {
+        return "(not set)".into();
+    }
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() < 16 {
+        return "****".into();
+    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{}...{}", head, tail)
+}
+
+pub fn summarize_credentials(located: &LocatedCredentials) -> CredentialSummary {
+    match located {
+        LocatedCredentials::Token(token, source) => CredentialSummary {
+            token: mask_token(&token.token),
+            kind: token.kind,
+            source,
+        },
+        LocatedCredentials::Config(config) => CredentialSummary {
+            token: if config.auth.storage == TokenStorage::Keychain {
+                "(in OS keychain; not read)".into()
+            } else {
+                mask_token(&config.auth.token)
+            },
+            kind: config.auth.kind,
+            source: config_source(config),
+        },
+    }
+}
+
+fn has_stored_credentials(config: &Config) -> bool {
+    !config.auth.token.is_empty()
+        || config.auth.storage == TokenStorage::Keychain
+        || !config.auth.kind.is_personal()
 }
 
 fn logout() -> Result<(), CliError> {
@@ -204,6 +297,11 @@ fn logout() -> Result<(), CliError> {
     for path in paths {
         if path.exists() {
             let mut config = Config::load_from(&path)?;
+            // Leave files without credentials (e.g. a defaults-only project
+            // .clickup.toml) byte-for-byte untouched.
+            if !has_stored_credentials(&config) {
+                continue;
+            }
             clear_token(&mut config, &path, &SystemKeychain)?;
             eprintln!("Removed credentials from {}", path.display());
         }

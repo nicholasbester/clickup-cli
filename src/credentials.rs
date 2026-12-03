@@ -101,10 +101,17 @@ fn delete_entry(entry: &keyring::Entry) -> Result<(), CliError> {
 impl AuthConfig {
     pub fn load_token(&self, store: &dyn CredentialStore) -> Result<AuthToken, CliError> {
         let token = match self.storage {
-            TokenStorage::File => AuthToken {
-                kind: self.kind,
-                token: self.token.clone(),
-            },
+            TokenStorage::File => {
+                if self.token.is_empty() {
+                    // e.g. after `auth logout`: say so plainly rather than
+                    // reporting an invalid (empty) token.
+                    return Err(CliError::ConfigError("Not configured".into()));
+                }
+                AuthToken {
+                    kind: self.kind,
+                    token: self.token.clone(),
+                }
+            }
             TokenStorage::Keychain => {
                 if !self.token.is_empty() {
                     return Err(CliError::ConfigError(
@@ -133,7 +140,9 @@ impl AuthConfig {
 }
 
 /// Save the record and config as a recoverable pair; never fall back to plaintext.
-/// Existing keychain entries are removed when switching to file storage.
+/// Existing keychain entries are removed when switching to file storage; that
+/// removal is best-effort (a warning), so an unavailable keychain (headless,
+/// `--no-default-features`) cannot block saving a file token.
 pub fn save_token(
     config: &mut Config,
     path: &Path,
@@ -142,16 +151,25 @@ pub fn save_token(
     store: &dyn CredentialStore,
 ) -> Result<(), CliError> {
     token.validate()?;
-    let needs_keychain =
+    let mut needs_keychain =
         storage == TokenStorage::Keychain || config.auth.storage == TokenStorage::Keychain;
-    let previous = if needs_keychain { store.get()? } else { None };
+    let mut previous = None;
     if storage == TokenStorage::Keychain {
+        previous = store.get()?;
         store.set(
             &serde_json::to_string(&token)
                 .map_err(|_| CliError::ConfigError("Cannot encode credential".into()))?,
         )?;
     } else if needs_keychain {
-        store.delete()?;
+        previous = store.get().ok().flatten();
+        if let Err(error) = store.delete() {
+            eprintln!(
+                "warning: could not remove the previous OS keychain credential ({}); continuing with file storage. Remove the 'clickup-cli' keychain entry manually if it is no longer wanted.",
+                error
+            );
+            // Nothing was deleted, so there is nothing to roll back.
+            needs_keychain = false;
+        }
     }
     let old = std::mem::replace(
         &mut config.auth,
@@ -188,7 +206,14 @@ pub fn clear_token(
 ) -> Result<(), CliError> {
     // Delete before removing the marker: a keychain failure remains discoverable.
     if config.auth.storage == TokenStorage::Keychain {
-        store.delete()?;
+        store.delete().map_err(|error| {
+            CliError::ConfigError(format!(
+                "Could not delete the OS keychain credential ({}). The keychain marker in {} was kept so you can unlock the keychain and retry. To give up on the keychain entry instead, remove `storage = \"keychain\"` from {} (the entry itself then stays in the keychain).",
+                error,
+                path.display(),
+                path.display()
+            ))
+        })?;
     }
     config.auth = AuthConfig::default();
     config.save_to(path)

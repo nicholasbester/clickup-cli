@@ -159,9 +159,14 @@ pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
 /// global config. Unreadable configs are skipped here; commands that need
 /// the config report those errors themselves.
 fn config_output() -> Option<(String, std::path::PathBuf)> {
-    let project = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| config::Config::find_project_config(&cwd));
+    // CLICKUP_CONFIG selects one file and disables project discovery.
+    let project = if std::env::var_os("CLICKUP_CONFIG").is_some() {
+        None
+    } else {
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| config::Config::find_project_config(&cwd))
+    };
     let global = config::Config::config_path().ok();
     project.into_iter().chain(global).find_map(|path| {
         let cfg = config::Config::load_from(&path).ok()?;
