@@ -131,6 +131,16 @@ mod unix {
     /// Signals whose default action ends the process. With ISIG off, the
     /// keyboard cannot send them, but `kill`, a closed terminal (SIGHUP) or a
     /// supervisor can; without a handler the shell would be left raw.
+    ///
+    /// Known, accepted gaps:
+    /// - An external SIGTSTP (`kill -TSTP`; Ctrl-Z cannot send it with ISIG
+    ///   off) stops the process with the terminal still raw. Job-control
+    ///   shells restore their own terminal settings when a job stops.
+    /// - A handler that loaded `SAVED_FD` just before uninstall() cleared it
+    ///   may call tcsetattr after the tty file is closed. If that fd number
+    ///   was reused for another terminal in those few instructions, it gets
+    ///   the saved settings; for anything else the call fails harmlessly. The
+    ///   process is about to end from the re-raised signal either way.
     const SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGINT];
 
     /// State shared with the signal handler.
@@ -160,6 +170,19 @@ mod unix {
     extern "C" fn restore_and_reraise(signal: libc::c_int) {
         let fd = SAVED_FD.load(Ordering::Acquire);
         if fd < 0 {
+            // Entered just as uninstall() released the state: the terminal is
+            // already restored, but the signal must still end the process.
+            // This handler is only ever installed over SIG_DFL, so resetting
+            // to SIG_DFL and re-raising is exactly the default behaviour.
+            // SAFETY: sigaction and raise are async-signal-safe; a zeroed
+            // sigaction with SIG_DFL is a valid argument.
+            unsafe {
+                let mut default: libc::sigaction = std::mem::zeroed();
+                default.sa_sigaction = libc::SIG_DFL;
+                libc::sigemptyset(&mut default.sa_mask);
+                libc::sigaction(signal, &default, std::ptr::null_mut());
+                libc::raise(signal);
+            }
             return;
         }
         // SAFETY: see the invariants on SharedCell; fd >= 0 means TERMIOS
