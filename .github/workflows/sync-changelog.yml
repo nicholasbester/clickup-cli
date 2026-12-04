@@ -10,36 +10,57 @@ on:
 permissions:
   contents: write
 
+# One sync at a time, so two runs never race each other's push.
+concurrency:
+  group: sync-docs
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rebuild docs/changelog.md
+      # The docs are regenerated from the current tip of main on every
+      # attempt. If main moves between the checkout and the push (another
+      # merge landed), the push is rejected; we then fetch, reset to the new
+      # tip, regenerate and try again, instead of failing or rebasing a
+      # generated commit onto changed sources.
+      - name: Regenerate, commit and push (retrying if main moved)
         run: |
-          {
-            echo '---'
-            echo 'layout: default'
-            echo 'title: Changelog'
-            echo "description: Release notes for clickup-cli — every version's additions, changes, and fixes."
-            echo 'permalink: /changelog/'
-            echo '---'
-            echo
-            cat CHANGELOG.md
-          } > docs/changelog.md
+          regenerate() {
+            {
+              echo '---'
+              echo 'layout: default'
+              echo 'title: Changelog'
+              echo "description: Release notes for clickup-cli — every version's additions, changes, and fixes."
+              echo 'permalink: /changelog/'
+              echo '---'
+              echo
+              cat CHANGELOG.md
+            } > docs/changelog.md
+            VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/^version = "\(.*\)"/\1/')
+            sed -i "s/^version:.*/version: ${VERSION}/" docs/_config.yml
+          }
 
-      - name: Update docs/_config.yml version from Cargo.toml
-        run: |
-          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/^version = "\(.*\)"/\1/')
-          sed -i "s/^version:.*/version: ${VERSION}/" docs/_config.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Commit if changed
-        run: |
-          if [ -n "$(git status --porcelain docs/)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --depth=1 origin main
+            git reset --hard FETCH_HEAD
+            regenerate
+            if [ -z "$(git status --porcelain docs/)" ]; then
+              echo "docs already in sync"
+              exit 0
+            fi
             git add docs/changelog.md docs/_config.yml
             git commit -m "docs: sync changelog and site version from repo root"
-            git push
-          fi
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "::warning::push attempt ${attempt} rejected (main moved); retrying"
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not push the docs sync after 5 attempts"
+          exit 1

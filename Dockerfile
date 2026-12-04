@@ -24,7 +24,8 @@ COPY src/ src/
 # The crate ships two identical binaries, `clickup-cli` and `clkup`
 # (renamed from `clickup` in #41); build one and install it below under
 # the historical image command name `clickup`.
-RUN cargo build --release --bin clickup-cli
+# --locked: build exactly the dependency versions in Cargo.lock.
+RUN cargo build --release --locked --bin clickup-cli
 
 # Runtime stage
 FROM debian:trixie-slim
@@ -38,6 +39,13 @@ COPY --from=builder /app/target/release/clickup-cli /usr/local/bin/clickup
 # historical entrypoint name.
 RUN ln /usr/local/bin/clickup /usr/local/bin/clickup-cli \
     && ln /usr/local/bin/clickup /usr/local/bin/clkup
+
+# Run as an unprivileged user. Its home holds the global config
+# (~/.config/clickup-cli/) if `setup` is run inside the container, and is
+# the working directory, so relative paths stay inside it.
+RUN useradd --create-home --uid 10001 --user-group --shell /usr/sbin/nologin clickup
+USER clickup
+WORKDIR /home/clickup
 
 ENTRYPOINT ["clickup"]
 CMD ["mcp", "serve"]

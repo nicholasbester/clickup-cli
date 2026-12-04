@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Release hardening (#179). Releases publish a `SHA256SUMS` file, and the npm installer verifies the downloaded archive against it before extracting (a missing entry or mismatch fails the install). The npm installer picks the musl build on x86_64 musl systems such as Alpine, instead of the glibc build that could not start. The Homebrew formula now declares the correct licence, Apache-2.0 (it said BUSL-1.1). The release workflow is read-only by default: only the release job can write to the repository, and only the npm job can mint the npm publish token; crates.io, npm and Homebrew publishing run as separate jobs. Every third-party GitHub Action is pinned to a commit SHA. Release, CI and Docker builds use `--locked`, and a release fails early if the tag does not match the `Cargo.toml` version. The AUR workflow passes the tag through environment variables instead of interpolating it into shell, accepts only `vX.Y.Z` tags, and skips prereleases. The Docker image runs as an unprivileged `clickup` user (uid 10001) with `/home/clickup` as its working directory. The docs-sync workflow retries its push when `main` has moved.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

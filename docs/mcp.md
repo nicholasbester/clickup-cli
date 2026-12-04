@@ -80,9 +80,11 @@ docker build -t clickup-cli .
 
 # Run MCP server (stdio)
 docker run -i --rm \
-  -v ~/.config/clickup-cli:/root/.config/clickup-cli \
+  -v ~/.config/clickup-cli:/home/clickup/.config/clickup-cli:ro \
   clickup-cli mcp serve
 ```
+
+The image runs as the unprivileged user `clickup` (uid 10001), whose home is `/home/clickup`. On Linux a mounted config must be readable by that uid (a `chmod 600` file owned by your user is not); the environment variables below avoid the mount altogether.
 
 Or configure with environment variable:
 

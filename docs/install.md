@@ -22,6 +22,8 @@ If you're upgrading, run `s/clickup /clickup-cli /` in your MCP configs (`.mcp.j
 npm install -g @nick.bester/clickup-cli
 ```
 
+The postinstall step downloads the release archive for your platform and checks it against the release's `SHA256SUMS` before extracting it; a mismatch aborts the install. On x86_64 musl systems (Alpine) it picks the musl build automatically.
+
 ## Homebrew (macOS or Linux)
 
 ```bash
@@ -65,6 +67,8 @@ curl -L https://github.com/nicholasbester/clickup-cli/releases/latest/download/c
 mv clickup-cli clkup /usr/local/bin/
 clickup-cli --version       # Should show: clickup-cli {{ site.version }}
 ```
+
+Every release also publishes `SHA256SUMS` for its archives. To verify a manual download: `curl -LO .../SHA256SUMS` from the same release, then `sha256sum --ignore-missing -c SHA256SUMS`.
 
 Or inside a Dockerfile:
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const { execFileSync } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
@@ -12,15 +13,42 @@ const PLATFORM_MAP = {
   "darwin-arm64": "clickup-macos-arm64",
   "darwin-x64": "clickup-macos-x86_64",
   "linux-x64": "clickup-linux-x86_64",
+  "linux-x64-musl": "clickup-linux-x86_64-musl",
   "linux-arm64": "clickup-linux-arm64",
   "win32-x64": "clickup-windows-x86_64",
 };
 
-function getPlatformKey() {
-  return `${process.platform}-${process.arch}`;
+// True on a musl libc system (Alpine and friends), where the glibc build
+// cannot start. Node's diagnostic report carries the glibc runtime version
+// only when Node itself runs on glibc; fall back to looking for the musl
+// dynamic loader if the report is unavailable.
+function isMusl() {
+  if (process.platform !== "linux") return false;
+  try {
+    const report = process.report && process.report.getReport();
+    if (report && report.header) {
+      return !report.header.glibcVersionRuntime;
+    }
+  } catch {
+    // fall through to the filesystem check
+  }
+  try {
+    return fs.readdirSync("/lib").some((f) => /^ld-musl-.*\.so\.1$/.test(f));
+  } catch {
+    return false;
+  }
 }
 
-function getDownloadUrl() {
+function getPlatformKey() {
+  const key = `${process.platform}-${process.arch}`;
+  // Only x86_64 has a musl build; other musl targets fall through to the
+  // unsupported-platform message below rather than a binary that won't run.
+  if (process.platform === "linux" && isMusl()) return `${key}-musl`;
+  return key;
+}
+
+// The release asset name for this platform, e.g. clickup-linux-x86_64.tar.gz.
+function getAssetName() {
   const key = getPlatformKey();
   const name = PLATFORM_MAP[key];
   if (!name) {
@@ -29,7 +57,37 @@ function getDownloadUrl() {
     process.exit(1);
   }
   const ext = process.platform === "win32" ? "zip" : "tar.gz";
-  return `https://github.com/${REPO}/releases/download/v${VERSION}/${name}.${ext}`;
+  return `${name}.${ext}`;
+}
+
+function releaseUrl(file) {
+  return `https://github.com/${REPO}/releases/download/v${VERSION}/${file}`;
+}
+
+// Find the expected SHA-256 for `asset` in a `sha256sum`-format SHA256SUMS
+// file ("<64 hex>  <name>", optionally "*<name>" for binary mode). Returns
+// the lowercase hex digest, or null if the asset is not listed.
+function expectedSha256(sumsText, asset) {
+  for (const line of sumsText.split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64}) [ *](.+)$/.exec(line.trim());
+    if (m && m[2] === asset) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+// Throws unless `buffer` hashes to the digest SHA256SUMS lists for `asset`.
+// Fails closed: a missing or unparsable entry is an error, never a skip.
+function verifySha256(buffer, sumsText, asset) {
+  const expected = expectedSha256(sumsText, asset);
+  if (!expected) {
+    throw new Error(`SHA256SUMS has no entry for ${asset}`);
+  }
+  const actual = crypto.createHash("sha256").update(buffer).digest("hex");
+  if (actual !== expected) {
+    throw new Error(
+      `checksum mismatch for ${asset}: expected ${expected}, got ${actual}`
+    );
+  }
 }
 
 function download(url, redirects = 0) {
@@ -164,8 +222,8 @@ async function main() {
     return;
   }
 
-  const url = getDownloadUrl();
-  console.log(`Downloading clickup-cli v${VERSION}...`);
+  const asset = getAssetName();
+  console.log(`Downloading clickup-cli v${VERSION} (${asset})...`);
 
   const tmpFile = path.join(
     vendorDir,
@@ -173,7 +231,11 @@ async function main() {
   );
 
   try {
-    const buffer = await downloadWithRetry(url);
+    const buffer = await downloadWithRetry(releaseUrl(asset));
+    // Verify against the release's SHA256SUMS before anything is written or
+    // extracted; a mismatch aborts the install.
+    const sums = (await downloadWithRetry(releaseUrl("SHA256SUMS"))).toString("utf8");
+    verifySha256(buffer, sums, asset);
     fs.mkdirSync(vendorDir, { recursive: true });
     fs.writeFileSync(tmpFile, buffer);
 
@@ -216,4 +278,9 @@ async function main() {
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+} else {
+  // Exported for npm/test/install.test.js; postinstall runs main() above.
+  module.exports = { expectedSha256, verifySha256, getPlatformKey, PLATFORM_MAP };
+}
