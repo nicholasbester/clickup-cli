@@ -24,7 +24,7 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --locked
       - name: Auth without OS keyring support
-        run: cargo test --no-default-features --lib --test test_auth_cli --test test_auth_storage --test test_config
+        run: cargo test --locked --no-default-features --lib --test test_auth_cli --test test_auth_storage --test test_config
 
   lint:
     runs-on: ubuntu-latest
@@ -35,7 +35,7 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: npm installer unit tests
         run: node --test npm/test/install.test.js
 
@@ -52,4 +52,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      - run: cargo build
+      - run: cargo build --locked

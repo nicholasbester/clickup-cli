@@ -18,14 +18,31 @@ const PLATFORM_MAP = {
   "win32-x64": "clickup-windows-x86_64",
 };
 
+// Every archive a release publishes, by the name used in SHA256SUMS and in
+// checksums.json.
+const ASSETS = Object.values(PLATFORM_MAP).map(
+  (name) => `${name}.${name.includes("windows") ? "zip" : "tar.gz"}`
+);
+
 // True on a musl libc system (Alpine and friends), where the glibc build
 // cannot start. Node's diagnostic report carries the glibc runtime version
 // only when Node itself runs on glibc; fall back to looking for the musl
-// dynamic loader if the report is unavailable.
-function isMusl() {
-  if (process.platform !== "linux") return false;
+// dynamic loader if the report is unavailable. `env` is injectable for
+// tests: { platform, getReport, readdir }.
+function isMusl(env = {}) {
+  const platform = env.platform || process.platform;
+  if (platform !== "linux") return false;
+  const getReport =
+    env.getReport ||
+    (() => {
+      if (!process.report) return null;
+      // Skip the network section: on some hosts it does slow DNS lookups.
+      process.report.excludeNetwork = true;
+      return process.report.getReport();
+    });
+  const readdir = env.readdir || fs.readdirSync;
   try {
-    const report = process.report && process.report.getReport();
+    const report = getReport();
     if (report && report.header) {
       return !report.header.glibcVersionRuntime;
     }
@@ -33,17 +50,27 @@ function isMusl() {
     // fall through to the filesystem check
   }
   try {
-    return fs.readdirSync("/lib").some((f) => /^ld-musl-.*\.so\.1$/.test(f));
+    return readdir("/lib").some((f) => /^ld-musl-.*\.so\.1$/.test(f));
   } catch {
     return false;
   }
 }
 
-function getPlatformKey() {
-  const key = `${process.platform}-${process.arch}`;
-  // Only x86_64 has a musl build; other musl targets fall through to the
-  // unsupported-platform message below rather than a binary that won't run.
-  if (process.platform === "linux" && isMusl()) return `${key}-musl`;
+// `${platform}-${arch}`, with `-musl` appended on x86_64 musl systems, the
+// only musl target with its own build. Other musl systems (arm64 Alpine)
+// keep the glibc build, which runs there with gcompat / libc6-compat, as
+// before; `warn` is told so.
+function getPlatformKey(env = {}, warn = console.warn) {
+  const platform = env.platform || process.platform;
+  const arch = env.arch || process.arch;
+  const key = `${platform}-${arch}`;
+  if (platform === "linux" && isMusl(env)) {
+    if (PLATFORM_MAP[`${key}-musl`]) return `${key}-musl`;
+    warn(
+      `clickup-cli: no musl build for ${arch}; installing the glibc build, ` +
+        "which needs gcompat (apk add gcompat) to run on musl systems."
+    );
+  }
   return key;
 }
 
@@ -64,23 +91,43 @@ function releaseUrl(file) {
   return `https://github.com/${REPO}/releases/download/v${VERSION}/${file}`;
 }
 
-// Find the expected SHA-256 for `asset` in a `sha256sum`-format SHA256SUMS
-// file ("<64 hex>  <name>", optionally "*<name>" for binary mode). Returns
-// the lowercase hex digest, or null if the asset is not listed.
-function expectedSha256(sumsText, asset) {
+// Parse a `sha256sum`-format SHA256SUMS file ("<64 hex>  <name>", or
+// "<64 hex> *<name>" in binary mode) into { name: lowercase hex }.
+function parseSha256Sums(sumsText) {
+  const out = {};
   for (const line of sumsText.split(/\r?\n/)) {
     const m = /^([0-9a-fA-F]{64}) [ *](.+)$/.exec(line.trim());
-    if (m && m[2] === asset) return m[1].toLowerCase();
+    if (m) out[m[2]] = m[1].toLowerCase();
   }
-  return null;
+  return out;
 }
 
-// Throws unless `buffer` hashes to the digest SHA256SUMS lists for `asset`.
-// Fails closed: a missing or unparsable entry is an error, never a skip.
-function verifySha256(buffer, sumsText, asset) {
-  const expected = expectedSha256(sumsText, asset);
-  if (!expected) {
-    throw new Error(`SHA256SUMS has no entry for ${asset}`);
+// Read the checksums shipped inside this npm package (checksums.json,
+// written at publish time from the release's SHA256SUMS). They are covered
+// by npm's own package integrity and provenance, so a replaced release
+// asset can't pass. Fails closed when the file is missing or malformed.
+function loadChecksums(file = path.join(__dirname, "checksums.json")) {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`cannot read the package's checksums.json (${err.message})`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("checksums.json is not an object");
+  }
+  return parsed;
+}
+
+// Throws unless `buffer` hashes to the digest `checksums` lists for
+// `asset`. Fails closed: a missing or malformed entry is an error, never a
+// skip.
+function verifySha256(buffer, checksums, asset) {
+  const expected = Object.prototype.hasOwnProperty.call(checksums, asset)
+    ? checksums[asset]
+    : null;
+  if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) {
+    throw new Error(`checksums.json has no valid entry for ${asset}`);
   }
   const actual = crypto.createHash("sha256").update(buffer).digest("hex");
   if (actual !== expected) {
@@ -232,10 +279,9 @@ async function main() {
 
   try {
     const buffer = await downloadWithRetry(releaseUrl(asset));
-    // Verify against the release's SHA256SUMS before anything is written or
-    // extracted; a mismatch aborts the install.
-    const sums = (await downloadWithRetry(releaseUrl("SHA256SUMS"))).toString("utf8");
-    verifySha256(buffer, sums, asset);
+    // Verify against the hashes shipped in this package before anything is
+    // written or extracted; a mismatch aborts the install.
+    verifySha256(buffer, loadChecksums(), asset);
     fs.mkdirSync(vendorDir, { recursive: true });
     fs.writeFileSync(tmpFile, buffer);
 
@@ -281,6 +327,15 @@ async function main() {
 if (require.main === module) {
   main();
 } else {
-  // Exported for npm/test/install.test.js; postinstall runs main() above.
-  module.exports = { expectedSha256, verifySha256, getPlatformKey, PLATFORM_MAP };
+  // Exported for npm/test/install.test.js and npm/write-checksums.js;
+  // postinstall runs main() above.
+  module.exports = {
+    ASSETS,
+    PLATFORM_MAP,
+    getPlatformKey,
+    isMusl,
+    loadChecksums,
+    parseSha256Sums,
+    verifySha256,
+  };
 }

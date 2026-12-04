@@ -48,12 +48,14 @@ jobs:
           else
             TAG="${RUN_BRANCH}"
           fi
-          if printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'; then
+          # [[ =~ ]] matches the whole value; grep would accept any one
+          # line of a multi-line workflow_dispatch input.
+          if [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
             echo "::notice::${TAG} is a prerelease; not publishing to AUR"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::not a release tag (expected vX.Y.Z)"
             exit 1
           fi

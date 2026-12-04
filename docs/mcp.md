@@ -78,13 +78,15 @@ Run the MCP server as a Docker container:
 # Build
 docker build -t clickup-cli .
 
-# Run MCP server (stdio)
+# Run MCP server (stdio) with your existing config file
 docker run -i --rm \
-  -v ~/.config/clickup-cli:/home/clickup/.config/clickup-cli:ro \
+  --user "$(id -u):$(id -g)" \
+  -e CLICKUP_CONFIG=/config/config.toml \
+  -v ~/.config/clickup-cli/config.toml:/config/config.toml:ro \
   clickup-cli mcp serve
 ```
 
-The image runs as the unprivileged user `clickup` (uid 10001), whose home is `/home/clickup`. On Linux a mounted config must be readable by that uid (a `chmod 600` file owned by your user is not); the environment variables below avoid the mount altogether.
+The image runs as the unprivileged user `clickup` (uid 10001) with `/home/clickup` as its home and working directory. Running it with your own uid (`--user`) lets it read your `chmod 600` config, and `CLICKUP_CONFIG` points it at the mounted file. Before this image ran as root, the documented mount target was `/root/.config/clickup-cli`; that path is no longer read, and a config that is not readable shows up as "Not configured". On macOS the config is at `~/Library/Application Support/clickup-cli/config.toml`.
 
 Or configure with environment variable:
 

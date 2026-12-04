@@ -43,7 +43,10 @@ RUN ln /usr/local/bin/clickup /usr/local/bin/clickup-cli \
 # Run as an unprivileged user. Its home holds the global config
 # (~/.config/clickup-cli/) if `setup` is run inside the container, and is
 # the working directory, so relative paths stay inside it.
-RUN useradd --create-home --uid 10001 --user-group --shell /usr/sbin/nologin clickup
+# The home is 0755 so the image also works with `--user "$(id -u):$(id -g)"`
+# (docs/mcp.md), where another uid needs to enter the working directory.
+RUN useradd --create-home --uid 10001 --user-group --shell /usr/sbin/nologin clickup \
+    && chmod 0755 /home/clickup
 USER clickup
 WORKDIR /home/clickup
 

@@ -56,7 +56,9 @@ For my own reference — this section is internal. Contributors don't cut releas
 
 `docs/_config.yml` (Jekyll `version`) and `docs/changelog.md` update themselves via the sync-changelog workflow after the push lands.
 
-Prereleases: use `X.Y.Z-rc1` style. Workflow guards skip crates.io / npm / Homebrew publish on any tag containing a hyphen, so RC tags are safe for dry-running CI gates.
+Prereleases: use `X.Y.Z-rc1` style. Workflow guards skip crates.io / npm / Homebrew / AUR publish on any tag containing a hyphen, so RC tags are safe for dry-running CI gates. The release workflow checks the tag against `Cargo.toml`: a `vX.Y.Z` tag must equal its version exactly, and a `vX.Y.Z-rcN` tag needs `Cargo.toml` at `X.Y.Z` (or `X.Y.Z-rcN`).
+
+If a release run fails: crates.io publishes first, and nothing else is published unless it succeeds. Release assets are never overwritten (`overwrite_files: false`), and the run checks the published assets against `SHA256SUMS` before npm and Homebrew record any hash. If that check fails after a partial run, delete the GitHub release (not the tag) and re-run the workflow.
 
 ## Code of conduct
 
