@@ -72,11 +72,14 @@ Every release also publishes `SHA256SUMS` for its archives. To verify a download
 
 ```sh
 base=https://github.com/nicholasbester/clickup-cli/releases/latest/download
-curl -LO "$base/clickup-linux-x86_64-musl.tar.gz"
-curl -LO "$base/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar xzf clickup-linux-x86_64-musl.tar.gz
+asset=clickup-linux-x86_64-musl.tar.gz
+curl -fLO "$base/$asset"
+curl -fLO "$base/SHA256SUMS"
+grep " $asset\$" SHA256SUMS | sha256sum -c -      # macOS: shasum -a 256 -c -
+tar xzf "$asset"
 ```
+
+Releases before `SHA256SUMS` was introduced don't have the file.
 
 `SHA256SUMS` comes from the same release as the archive, so it catches a corrupted or truncated download, not a release whose assets were replaced. The npm package is stronger: its hashes are shipped inside the package itself.
 

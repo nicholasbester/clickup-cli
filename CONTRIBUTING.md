@@ -58,7 +58,7 @@ For my own reference — this section is internal. Contributors don't cut releas
 
 Prereleases: use `X.Y.Z-rc1` style. Workflow guards skip crates.io / npm / Homebrew / AUR publish on any tag containing a hyphen, so RC tags are safe for dry-running CI gates. The release workflow checks the tag against `Cargo.toml`: a `vX.Y.Z` tag must equal its version exactly, and a `vX.Y.Z-rcN` tag needs `Cargo.toml` at `X.Y.Z` (or `X.Y.Z-rcN`).
 
-If a release run fails: crates.io publishes first, and nothing else is published unless it succeeds. Release assets are never overwritten (`overwrite_files: false`), and the run checks the published assets against `SHA256SUMS` before npm and Homebrew record any hash. If that check fails after a partial run, delete the GitHub release (not the tag) and re-run the workflow.
+If a release run fails: crates.io publishes first, and nothing else is published unless it succeeds. Release assets are never overwritten (`overwrite_files: false`), and the run checks the published assets against `SHA256SUMS` before npm and Homebrew record any hash. If that check fails after a partial run, delete the GitHub release (not the tag) and re-run the workflow. That is only safe while npm and Homebrew have not published the version: once they have, their recorded hashes must keep matching the release, so never delete or replace that release; fix forward with a new patch version. (If npm already has the version, the npm job checks that its recorded hashes still match the release and fails loudly if not.)
 
 ## Code of conduct
 

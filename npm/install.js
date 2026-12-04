@@ -278,10 +278,13 @@ async function main() {
   );
 
   try {
+    // Load the hashes first, so a package without them fails before any
+    // download (e.g. `npm install ./npm` from a source checkout).
+    const checksums = loadChecksums();
     const buffer = await downloadWithRetry(releaseUrl(asset));
     // Verify against the hashes shipped in this package before anything is
     // written or extracted; a mismatch aborts the install.
-    verifySha256(buffer, loadChecksums(), asset);
+    verifySha256(buffer, checksums, asset);
     fs.mkdirSync(vendorDir, { recursive: true });
     fs.writeFileSync(tmpFile, buffer);
 

@@ -228,8 +228,8 @@ jobs:
           sha256sum -c SHA256SUMS
 
   publish-npm:
-    # After the release: the npm postinstall downloads the archive and
-    # SHA256SUMS from it.
+    # After the release: the package records the release's hashes, and its
+    # postinstall downloads the archive from the release.
     needs: release
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
@@ -283,9 +283,21 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           cd npm
+          # Never publish a package that can't verify its downloads.
+          test -s checksums.json
           npm version "${VERSION}" --no-git-tag-version --allow-same-version
           if npm view "@nick.bester/clickup-cli@${VERSION}" version >/dev/null 2>&1; then
             echo "::notice::npm: version ${VERSION} already exists, skipping"
+            # The published package must still agree with the release: if
+            # the release was recreated after npm published, every install
+            # of this version would fail its checksum check.
+            mkdir -p "${RUNNER_TEMP}/published-npm"
+            npm pack "@nick.bester/clickup-cli@${VERSION}" --pack-destination "${RUNNER_TEMP}/published-npm" >/dev/null
+            tar -xzf "${RUNNER_TEMP}"/published-npm/*.tgz -C "${RUNNER_TEMP}/published-npm" package/checksums.json
+            if ! cmp -s checksums.json "${RUNNER_TEMP}/published-npm/package/checksums.json"; then
+              echo "::error::npm ${VERSION} was published with different checksums than this release's assets; installs of ${VERSION} will fail. Publish a new patch version."
+              exit 1
+            fi
           else
             # --provenance attaches a build attestation; required by npm's
             # trusted-publishing flow.
@@ -397,5 +409,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/clickup-cli.rb
+          # A re-run keeps the release assets, so the formula can be
+          # byte-identical; that is success, not "nothing to commit".
+          if git diff --cached --quiet; then
+            echo "::notice::Homebrew formula already up to date for ${VERSION}"
+            exit 0
+          fi
           git commit -m "Update clickup-cli to ${VERSION}"
           git push
