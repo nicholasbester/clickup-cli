@@ -293,7 +293,10 @@ jobs:
             # of this version would fail its checksum check.
             mkdir -p "${RUNNER_TEMP}/published-npm"
             npm pack "@nick.bester/clickup-cli@${VERSION}" --pack-destination "${RUNNER_TEMP}/published-npm" >/dev/null
-            tar -xzf "${RUNNER_TEMP}"/published-npm/*.tgz -C "${RUNNER_TEMP}/published-npm" package/checksums.json
+            if ! tar -xzf "${RUNNER_TEMP}"/published-npm/*.tgz -C "${RUNNER_TEMP}/published-npm" package/checksums.json; then
+              echo "::error::the published npm ${VERSION} has no checksums.json, so it can't be checked against this release"
+              exit 1
+            fi
             if ! cmp -s checksums.json "${RUNNER_TEMP}/published-npm/package/checksums.json"; then
               echo "::error::npm ${VERSION} was published with different checksums than this release's assets; installs of ${VERSION} will fail. Publish a new patch version."
               exit 1
