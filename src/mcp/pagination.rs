@@ -39,7 +39,9 @@
 //!       "page_direction": "before",      // body style only, echoes caller input
 //!       "has_more": true,
 //!       "returned": 42,
-//!       "all": false
+//!       "all": false,
+//!       "truncated": false               // true when `limit` dropped items or
+//!                                        // `all` stopped at the 100-page cap
 //!     }
 //!   }
 //!   ```
@@ -50,6 +52,7 @@
 //! [`start_id_dispatch`] / [`body_pagination_dispatch`] to run the fetch loop.
 
 use crate::client::{encode_query_value, ClickUpClient};
+use crate::commands::pagination::RepeatGuard;
 use crate::output::compact_items;
 use serde_json::{json, Value};
 
@@ -225,6 +228,9 @@ where
     #[allow(unused_assignments)]
     let mut last_page = false;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    // Stopped by the MAX_PAGES guard while the server still had more.
+    let mut capped = false;
 
     loop {
         let path = build_path(current_page);
@@ -237,29 +243,32 @@ where
             .and_then(|v| v.as_bool())
             .unwrap_or(items.is_empty());
 
-        collected.extend(items);
         pages_fetched += 1;
+        // A page of only already-seen IDs means the server is repeating
+        // itself (e.g. ignoring `page=`): treat it as the end.
+        if guard.is_repeat(&items) {
+            last_page = true;
+            break;
+        }
+        collected.extend(items);
 
         // Stop conditions: page-only mode (no `all`), reached `last_page`,
         // exceeded `limit`, or hit the page-cap guard.
-        if !args.all {
+        if !args.all || last_page {
             break;
         }
-        if last_page || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = true;
+            break;
         }
         current_page += 1;
     }
 
     // Honour caller-provided `limit` after collection.
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -287,6 +296,7 @@ where
             "has_more": has_more,
             "returned": returned,
             "all": args.all,
+            "truncated": truncated,
         }
     }))
 }
@@ -315,6 +325,8 @@ where
     #[allow(unused_assignments)]
     let mut next_cursor: Option<String> = None;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
 
     loop {
         let encoded = cursor.as_deref().map(encode_query_value);
@@ -329,26 +341,27 @@ where
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        collected.extend(items);
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            next_cursor = None;
+            break;
+        }
+        collected.extend(items);
 
-        if !args.all {
+        if !args.all || next_cursor.is_none() {
             break;
         }
-        if next_cursor.is_none() || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = true;
+            break;
         }
         cursor = next_cursor.clone();
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -368,6 +381,7 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
+    pagination.insert("truncated".into(), json!(truncated));
     if let Some(c) = next_cursor {
         pagination.insert("next_cursor".into(), json!(c));
     }
@@ -420,6 +434,8 @@ where
     // and there might still be more on the server. Drives `has_more`.
     let mut reached_end = false;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
 
     loop {
         let encoded = current_start_id.as_deref().map(encode_query_value);
@@ -445,8 +461,12 @@ where
             next_boundary = None;
         }
 
-        collected.extend(items);
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            reached_end = true;
+            break;
+        }
+        collected.extend(items);
 
         // A short or empty page means the server has no more results — record
         // that so the pagination envelope can report `has_more: false` even
@@ -455,16 +475,15 @@ where
             reached_end = true;
         }
 
-        if !args.all {
+        if !args.all || reached_end {
             break;
         }
-        if reached_end || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = next_boundary.is_some();
+            break;
         }
 
         // Advance to next page. If we somehow have no boundary (e.g. last item
@@ -479,9 +498,7 @@ where
         }
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -502,6 +519,7 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
+    pagination.insert("truncated".into(), json!(truncated));
     if let Some((d, i)) = next_boundary {
         pagination.insert("next_start".into(), json!(d));
         pagination.insert("next_start_id".into(), json!(i));
@@ -553,6 +571,8 @@ where
     #[allow(unused_assignments)]
     let mut next_boundary: Option<i64> = None;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
 
     loop {
         // Build the body fresh each iteration: the base body, plus a
@@ -585,23 +605,26 @@ where
         // into the collected vec.
         next_boundary = items.last().and_then(&next_timestamp);
 
-        collected.extend(items);
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            reached_end = true;
+            break;
+        }
+        collected.extend(items);
 
         if count == 0 {
             reached_end = true;
         }
 
-        if !args.all {
+        if !args.all || reached_end {
             break;
         }
-        if reached_end || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = next_boundary.is_some();
+            break;
         }
 
         // Advance: walk in caller's chosen direction by updating
@@ -616,9 +639,7 @@ where
         }
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -635,6 +656,7 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
+    pagination.insert("truncated".into(), json!(truncated));
     if let Some(t) = next_boundary {
         pagination.insert("next_page_timestamp".into(), json!(t));
     }
@@ -645,6 +667,24 @@ where
         "items": compact_arr,
         "pagination": Value::Object(pagination),
     }))
+}
+
+/// Whether `collected` already holds at least `limit` items.
+fn limit_reached(limit: Option<usize>, collected: &[Value]) -> bool {
+    limit.is_some_and(|l| collected.len() >= l)
+}
+
+/// Apply the caller's `limit`; true when it dropped items, which the
+/// envelope reports as `truncated` (separate from `has_more`, which only
+/// reflects server state).
+fn apply_limit(limit: Option<usize>, collected: &mut Vec<Value>) -> bool {
+    match limit {
+        Some(l) if collected.len() > l => {
+            collected.truncate(l);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Extract an array from a JSON response, trying multiple candidate keys in
@@ -1303,5 +1343,88 @@ mod tests {
     fn extract_array_returns_none_when_no_match() {
         let resp = json!({"foo": "bar"});
         assert!(extract_array(&resp, &["data", "tasks"]).is_none());
+    }
+
+    /// Endless page-style endpoint: one new task per page, never last.
+    struct EndlessPages;
+
+    impl wiremock::Respond for EndlessPages {
+        fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+            let page = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "page")
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "tasks": [{"id": format!("t{page}")}],
+                "last_page": false,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn page_dispatch_cap_sets_truncated_and_has_more() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/list/L1/task"))
+            .respond_with(EndlessPages)
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = PageArgs::from_args(&json!({"all": true}));
+        let result = page_dispatch(&args, &client, "tasks", &["id"], |p| {
+            format!("/v2/list/L1/task?page={}", p)
+        })
+        .await
+        .unwrap();
+        let p = &result["pagination"];
+        assert_eq!(result["items"].as_array().unwrap().len(), MAX_PAGES);
+        assert_eq!(p["has_more"], json!(true));
+        assert_eq!(p["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn page_dispatch_stops_on_repeated_page() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/team/T/taskTemplate"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "templates": [{"id": "a"}, {"id": "b"}],
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = PageArgs::from_args(&json!({"all": true}));
+        let result = page_dispatch(&args, &client, "templates", &["id"], |p| {
+            format!("/v2/team/T/taskTemplate?page={}", p)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["items"].as_array().unwrap().len(), 2);
+        assert_eq!(result["pagination"]["has_more"], json!(false));
+        assert_eq!(result["pagination"]["truncated"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn cursor_dispatch_limit_sets_truncated() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v3/x"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"id": "1"}, {"id": "2"}],
+                "next_cursor": null,
+            })))
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = CursorArgs::from_args(&json!({"limit": 1}));
+        let result = cursor_dispatch(&args, &client, &["data"], &["id"], |_| "/v3/x".into())
+            .await
+            .unwrap();
+        assert_eq!(result["pagination"]["has_more"], json!(false));
+        assert_eq!(result["pagination"]["truncated"], json!(true));
     }
 }

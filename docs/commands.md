@@ -17,11 +17,14 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 | `--fields LIST` | Comma-separated field names to display |
 | `--no-header` | Omit table header row |
 | `-q` / `--quiet` | Print IDs only, one per line |
-| `--all` | Auto-walk every page; applies to every paginated list command (hard-capped at 100 pages) |
-| `--limit N` | Cap total items returned (enforced after walking, so `--all --limit 500` returns ≤500 across N pages) |
-| `--page N` | Manual page selection (v2 page-style: `task list`, `task search`, `view tasks`, `template list`) |
-| `--cursor X` | Manual cursor (v3 cursor-style: `doc list`, all `chat *` list commands) |
+| `--all` | Auto-walk every page; applies to every paginated list command (hard-capped at 100 pages; hitting the cap prints a stderr warning with the flag to resume from). The walk also stops, with a warning, when a page adds no new IDs |
+| `--limit N` | Cap total items returned (enforced after walking, so `--all --limit 500` returns ≤500 across N pages). Applies to every list command, paginated or not |
+| `--page N` | Manual page selection (v2 page-style: `task list`, `task search`, `view tasks`, `template list`). An error (exit 1) on any other command |
+| `--cursor X` | Manual cursor (v3 cursor-style: `doc list`, `attachment entity-list`, all `chat *` list commands). An error (exit 1) on any other command |
 | `--start MS` + `--start-id ID` | Manual boundary pair, local to `comment list` / `comment replies` (not a global flag) |
+
+Paginated output never hides truncation, and stdout keeps its shape (a plain list in every output mode). When a single page (no `--all`) is not the last one, stderr gets `note: more results exist; next page: --page N` (or `--cursor X`, or `--start MS --start-id ID` for comments) `(or --all)`; the note is skipped once `--limit` is reached. The `next_cursor` a v3 list returns is surfaced this way.
+
 | `--token TOKEN` | Override config file token |
 | `--workspace ID` | Override default workspace |
 | `--timeout SECS` | HTTP timeout (default 30) |

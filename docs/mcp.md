@@ -287,7 +287,8 @@ The contract is **opt-in and non-breaking**:
       "page_direction": "before",      // body-style only, echoes caller input
       "has_more": true,
       "returned": 42,
-      "all": false
+      "all": false,
+      "truncated": false              // true when `limit` dropped items or the 100-page cap stopped `all`
     }
   }
   ```
@@ -298,11 +299,13 @@ With `all=true` the server walks pages until natural termination:
 - **start-id-style**: the returned page is shorter than ClickUp's documented page size (25).
 - **body-style**: the server returns an empty response.
 
-…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints.
+…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints, and the walk also ends when a page contains only IDs already returned (a server ignoring the page parameter).
 
 `has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` / `next_page_timestamp` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need.
 
-The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically.
+`truncated` is the separate signal that the returned items are not everything the request reached: it is `true` when `limit` dropped items, or when `all=true` stopped at the 100-page cap while the server still had more (then `has_more` is also `true`). A `limit: 1` call on a 3-item last page returns `has_more: false, truncated: true`.
+
+The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically, and truncation (the page cap, a repeated page, or more pages after a single one) is reported on stderr.
 
 ## How It Works
 

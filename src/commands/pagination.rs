@@ -22,15 +22,28 @@
 //! `--limit` is enforced **after** walking, so `--all --limit 500` returns
 //! up to 500 items across N pages rather than truncating the first page to
 //! 500. A hard cap of 100 pages prevents runaway loops.
+//!
+//! ## Truncation is never silent (#173)
+//!
+//! Stdout keeps its shape (a bare list in every output mode), so the walkers
+//! report incomplete results on **stderr**:
+//! - `warning: stopped after 100 pages ...` when `--all` hits the page cap
+//!   while the server still has more, with the flags to resume from;
+//! - `warning: page N repeated earlier results ...` when a page adds no new
+//!   IDs (a server ignoring the page parameter), which also ends the walk;
+//! - `note: more results exist ...` when a single page (no `--all`) is not
+//!   the last one, naming the `--page` / `--cursor` / `--start` value for the
+//!   next page.
 
 use crate::client::{encode_query_value, ClickUpClient};
 use crate::error::CliError;
-use crate::Cli;
+use crate::{Cli, Commands};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Hard cap on how many pages a single `--all` invocation will fetch.
 /// Guards against runaway loops on misbehaving cursor endpoints.
-const MAX_PAGES: usize = 100;
+pub const MAX_PAGES: usize = 100;
 
 /// Extract an array from a JSON response, trying multiple candidate keys
 /// in order. Returns `None` if no candidate key holds an array, falling
@@ -45,6 +58,67 @@ fn extract_array(resp: &Value, keys: &[&str]) -> Option<Vec<Value>> {
         return Some(arr.clone());
     }
     None
+}
+
+/// Safety net against a server that keeps returning the same page (for
+/// example one that ignores `page=`): remembers every item ID seen and
+/// reports a page whose items are *all* already seen. A page with an item
+/// lacking an `id` is never treated as a repeat, so ID-less endpoints walk
+/// exactly as before. Shared with `crate::mcp::pagination`.
+#[derive(Default)]
+pub struct RepeatGuard {
+    seen: HashSet<String>,
+}
+
+impl RepeatGuard {
+    /// Record `items` and return true when the page is non-empty and every
+    /// item's `id` was already seen on an earlier page.
+    pub fn is_repeat(&mut self, items: &[Value]) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        let ids: Option<Vec<String>> = items
+            .iter()
+            .map(|item| match item.get("id") {
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect();
+        let Some(ids) = ids else {
+            return false;
+        };
+        let repeat = ids.iter().all(|id| self.seen.contains(id));
+        self.seen.extend(ids);
+        repeat
+    }
+}
+
+fn warn_cap(resume: &str) {
+    eprintln!(
+        "warning: stopped after {} pages (the --all cap); more results exist. Resume with {}",
+        MAX_PAGES, resume
+    );
+}
+
+fn warn_repeat(page_no: usize) {
+    eprintln!(
+        "warning: page {} repeated earlier results (no new IDs); stopping the walk",
+        page_no
+    );
+}
+
+/// Apply `--limit` and report whether it was reached. The caller asked for
+/// at most that many items, so a "more results" note would only be noise
+/// (and a resume cursor would skip any dropped items).
+fn apply_limit(cli: &Cli, collected: &mut Vec<Value>) -> bool {
+    match cli.limit {
+        Some(limit) if collected.len() >= limit => {
+            collected.truncate(limit);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Page-based walker for v2 endpoints (`?page=N`, response carries
@@ -63,33 +137,49 @@ where
     let mut collected: Vec<Value> = Vec::new();
     let mut current_page = start_page;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    // Whether the server reported more pages after the last one we kept,
+    // and whether it said so explicitly (`last_page`) or we inferred it from
+    // a non-empty page (task templates send no `last_page`).
+    let mut more: bool;
+    let mut more_known: bool;
 
     loop {
         let resp = client.get(&build_path(current_page)).await?;
         let items = extract_array(&resp, &[items_key, "data"]).unwrap_or_default();
-        let last_page = resp
-            .get("last_page")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(items.is_empty());
-        collected.extend(items);
+        let reported = resp.get("last_page").and_then(|v| v.as_bool());
+        more_known = reported.is_some();
+        let last_page = reported.unwrap_or(items.is_empty());
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            warn_repeat(pages_fetched);
+            more = false;
+            break;
+        }
+        collected.extend(items);
+        more = !last_page;
 
-        if !cli.all {
+        if !cli.all || last_page {
             break;
         }
-        if last_page || pages_fetched >= MAX_PAGES {
+        if cli.limit.is_some_and(|limit| collected.len() >= limit) {
             break;
         }
-        if let Some(limit) = cli.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            warn_cap(&format!("--page {} --all", current_page + 1));
+            more = false;
+            break;
         }
         current_page += 1;
     }
 
-    if let Some(limit) = cli.limit {
-        collected.truncate(limit);
+    let limit_hit = apply_limit(cli, &mut collected);
+    if more && !limit_hit {
+        eprintln!(
+            "note: more results {}; next page: --page {} (or --all)",
+            if more_known { "exist" } else { "may exist" },
+            current_page + 1
+        );
     }
     Ok(collected)
 }
@@ -99,6 +189,9 @@ where
 /// URL given an optional cursor. `items_keys` is the priority list of
 /// candidate response keys (e.g. `&["data", "channels"]`). The cursor handed
 /// to `build_path` is already query-encoded, so callers concatenate it as-is.
+///
+/// The server's `next_cursor` is reported on stderr (never on stdout, which
+/// stays a bare list) whenever the walk stops with more results left.
 pub async fn walk_cursor<F>(
     cli: &Cli,
     client: &ClickUpClient,
@@ -111,35 +204,50 @@ where
     let mut cursor = cli.cursor.clone();
     let mut collected: Vec<Value> = Vec::new();
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut next_cursor: Option<String>;
 
     loop {
         let encoded = cursor.as_deref().map(encode_query_value);
         let resp = client.get(&build_path(encoded.as_deref())).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
-        let next_cursor: Option<String> = resp
+        next_cursor = resp
             .get("next_cursor")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from);
-        collected.extend(items);
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            warn_repeat(pages_fetched);
+            next_cursor = None;
+            break;
+        }
+        collected.extend(items);
 
-        if !cli.all {
+        if !cli.all || next_cursor.is_none() {
             break;
         }
-        if next_cursor.is_none() || pages_fetched >= MAX_PAGES {
+        if cli.limit.is_some_and(|limit| collected.len() >= limit) {
             break;
         }
-        if let Some(limit) = cli.limit {
-            if collected.len() >= limit {
-                break;
+        if pages_fetched >= MAX_PAGES {
+            if let Some(c) = &next_cursor {
+                warn_cap(&format!("--cursor {} --all", c));
             }
+            next_cursor = None;
+            break;
         }
-        cursor = next_cursor;
+        cursor = next_cursor.clone();
     }
 
-    if let Some(limit) = cli.limit {
-        collected.truncate(limit);
+    let limit_hit = apply_limit(cli, &mut collected);
+    if let Some(c) = next_cursor {
+        if !limit_hit {
+            eprintln!(
+                "note: more results exist; next page: --cursor {} (or --all)",
+                c
+            );
+        }
     }
     Ok(collected)
 }
@@ -168,6 +276,10 @@ where
     let mut current_start_id = start_id;
     let mut collected: Vec<Value> = Vec::new();
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    // Boundary of the page after the last one fetched, kept only while a
+    // full page suggests the server may have more.
+    let mut resume: Option<(i64, String)>;
 
     loop {
         let resp = client
@@ -196,31 +308,45 @@ where
             }
         });
 
-        collected.extend(items);
         pages_fetched += 1;
+        if guard.is_repeat(&items) {
+            warn_repeat(pages_fetched);
+            resume = None;
+            break;
+        }
+        collected.extend(items);
+        resume = if count < PAGE_HINT {
+            None
+        } else {
+            next_boundary
+        };
 
         if !cli.all {
             break;
         }
-        if count < PAGE_HINT || pages_fetched >= MAX_PAGES {
+        let Some((d, i)) = resume.clone() else {
+            break;
+        };
+        if cli.limit.is_some_and(|limit| collected.len() >= limit) {
             break;
         }
-        if let Some(limit) = cli.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            warn_cap(&format!("--start {} --start-id {} --all", d, i));
+            resume = None;
+            break;
         }
-        match next_boundary {
-            Some((d, i)) => {
-                current_start = Some(d);
-                current_start_id = Some(i);
-            }
-            None => break,
-        }
+        current_start = Some(d);
+        current_start_id = Some(i);
     }
 
-    if let Some(limit) = cli.limit {
-        collected.truncate(limit);
+    let limit_hit = apply_limit(cli, &mut collected);
+    if let Some((d, i)) = resume {
+        if !limit_hit {
+            eprintln!(
+                "note: more results may exist (full page); next page: --start {} --start-id {} (or --all)",
+                d, i
+            );
+        }
     }
     Ok(collected)
 }
@@ -251,6 +377,7 @@ where
     let mut current_timestamp = start_timestamp;
     let mut collected: Vec<Value> = Vec::new();
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
 
     loop {
         let mut body = base_body();
@@ -264,29 +391,92 @@ where
 
         let resp = client.post_read(path, &body).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
-        let count = items.len();
         let next = items.last().and_then(&next_timestamp);
-        collected.extend(items);
         pages_fetched += 1;
-
-        if !cli.all {
+        if guard.is_repeat(&items) {
+            warn_repeat(pages_fetched);
             break;
         }
-        if count == 0 || next.is_none() || pages_fetched >= MAX_PAGES {
+        let empty = items.is_empty();
+        collected.extend(items);
+
+        if !cli.all || empty {
             break;
         }
-        if let Some(limit) = cli.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        let Some(t) = next else {
+            break;
+        };
+        if cli.limit.is_some_and(|limit| collected.len() >= limit) {
+            break;
         }
-        current_timestamp = next;
+        if pages_fetched >= MAX_PAGES {
+            warn_cap(&format!("--page-timestamp {} --all", t));
+            break;
+        }
+        current_timestamp = Some(t);
     }
 
-    if let Some(limit) = cli.limit {
-        collected.truncate(limit);
-    }
+    apply_limit(cli, &mut collected);
     Ok(collected)
+}
+
+/// Reject `--page` / `--cursor` on a command that does not paginate that
+/// way, instead of silently ignoring them (#173). `--all` needs no check (a
+/// non-paginated list is already complete) and `--limit` is applied to every
+/// list by `OutputConfig::print_items`.
+pub fn check_pagination_flags(cli: &Cli, command: &Commands) -> Result<(), CliError> {
+    use crate::commands::{
+        attachment::AttachmentCommands, chat::ChatCommands, doc::DocCommands, task::TaskCommands,
+        template::TemplateCommands, view::ViewCommands,
+    };
+    let page_ok = matches!(
+        command,
+        Commands::Task {
+            command: TaskCommands::List { .. } | TaskCommands::Search { .. }
+        } | Commands::View {
+            command: ViewCommands::Tasks { .. }
+        } | Commands::Template {
+            command: TemplateCommands::List { .. }
+        }
+    );
+    let cursor_ok = matches!(
+        command,
+        Commands::Doc {
+            command: DocCommands::List { .. }
+        } | Commands::Attachment {
+            command: AttachmentCommands::EntityList { .. }
+        } | Commands::Chat {
+            command: ChatCommands::ChannelList { .. }
+                | ChatCommands::ChannelFollowers { .. }
+                | ChatCommands::ChannelMembers { .. }
+                | ChatCommands::MessageList { .. }
+                | ChatCommands::ReactionList { .. }
+                | ChatCommands::ReplyList { .. }
+                | ChatCommands::TaggedUsers { .. }
+        }
+    );
+    let reject = |flag: &str, which: &str| CliError::ClientError {
+        message: format!(
+            "{} does not apply to this command: it only works on {}",
+            flag, which
+        ),
+        status: 0,
+    };
+    if cli.page.is_some() && !page_ok {
+        return Err(reject(
+            "--page",
+            "page-style lists (task list, task search, view tasks, template list)",
+        ));
+    }
+    if cli.cursor.is_some() && !cursor_ok {
+        return Err(reject(
+            "--cursor",
+            "cursor-style lists (doc list, attachment entity-list, chat channel-list, \
+             channel-followers, channel-members, message-list, reaction-list, reply-list, \
+             tagged-users)",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -320,5 +510,18 @@ mod tests {
     fn extract_array_returns_none_when_no_match() {
         let resp = json!({"foo": "bar"});
         assert!(extract_array(&resp, &["data", "tasks"]).is_none());
+    }
+
+    #[test]
+    fn repeat_guard_flags_only_fully_repeated_pages() {
+        let mut g = RepeatGuard::default();
+        assert!(!g.is_repeat(&[json!({"id": "a"}), json!({"id": 2})]));
+        // Partial overlap is not a repeat.
+        assert!(!g.is_repeat(&[json!({"id": "a"}), json!({"id": "b"})]));
+        assert!(g.is_repeat(&[json!({"id": "b"}), json!({"id": 2})]));
+        // Empty pages and ID-less items are never repeats.
+        assert!(!g.is_repeat(&[]));
+        assert!(!g.is_repeat(&[json!({"name": "x"})]));
+        assert!(!g.is_repeat(&[json!({"name": "x"})]));
     }
 }

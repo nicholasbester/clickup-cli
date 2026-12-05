@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Pagination no longer hides truncation (#173). `--all` stopping at the 100-page cap prints a stderr warning naming the `--page`/`--cursor`/`--start --start-id`/`--page-timestamp` value to resume from; a single page that is not the last prints a stderr note with the next `--page`/`--cursor`/`--start` value (so a v3 list's `next_cursor` is no longer discarded); every walker, CLI and MCP, stops with a warning when a page adds no new IDs (for example `template list --all` against a server that ignores `page=`). Stdout keeps its shape. MCP pagination envelopes gain `truncated`, true when `limit` dropped items or the page cap stopped `all=true`; `has_more` still reports only server state. `--limit` now caps every list command, including non-paginated ones such as `member list`, and `--page` / `--cursor` on a command that does not paginate that way fail with exit 1 instead of being ignored.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.
