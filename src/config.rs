@@ -94,9 +94,11 @@ impl Config {
     pub fn config_path() -> Result<PathBuf, CliError> {
         if let Some(path) = std::env::var_os("CLICKUP_CONFIG") {
             if path.is_empty() {
-                return Err(CliError::ConfigError(
-                    "CLICKUP_CONFIG must not be empty".into(),
-                ));
+                return Err(CliError::ConfigFile {
+                    message: "CLICKUP_CONFIG must not be empty".into(),
+                    hint: "Unset CLICKUP_CONFIG or point it at a config file".into(),
+                    malformed: false,
+                });
             }
             return Ok(PathBuf::from(path));
         }
@@ -106,10 +108,14 @@ impl Config {
     }
 
     /// Walk from `start` up to filesystem root, returning the nearest `.clickup.toml`.
+    /// A symlink counts even when its target is missing, so a dangling link
+    /// is reported (by `load_if_exists`) instead of being skipped silently.
     pub fn find_project_config(start: &std::path::Path) -> Option<PathBuf> {
         start.ancestors().find_map(|dir| {
             let candidate = dir.join(".clickup.toml");
-            candidate.is_file().then_some(candidate)
+            let found = candidate.is_file()
+                || std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink());
+            found.then_some(candidate)
         })
     }
 

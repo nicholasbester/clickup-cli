@@ -590,3 +590,77 @@ fn mcp_serve_without_a_config_still_starts() {
         .unwrap();
     assert!(o.status.success(), "{}", out(&o).1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_project_symlink_is_reported_not_skipped() {
+    let dir = TempDir::new().unwrap();
+    let global = global_config_path(dir.path());
+    std::fs::write(
+        &global,
+        "[auth]\ntoken = \"pk_global_fixture\"\n[defaults]\nworkspace_id = \"111\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("gone.toml"),
+        dir.path().join(".clickup.toml"),
+    )
+    .unwrap();
+    let o = clickup(dir.path())
+        .env_remove("CLICKUP_CONFIG")
+        .arg("status")
+        .output()
+        .unwrap();
+    let (stdout, _) = out(&o);
+    assert!(o.status.success());
+    assert!(
+        stdout.contains("Error:     Config ")
+            && stdout.contains(".clickup.toml is a symlink whose target does not exist"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Workspace: 111"), "{stdout}");
+}
+
+#[tokio::test]
+async fn setup_refuses_a_dangling_config_symlink_before_any_request() {
+    let dir = TempDir::new().unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("gone.toml"), dir.path().join("config.toml"))
+        .unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(dir.path().join("config.toml")).unwrap();
+    let server = MockServer::start().await;
+    mock_identity(&server).await;
+    let o = clickup(dir.path())
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_new_fixture"])
+        .output()
+        .unwrap();
+    let (_, stderr) = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Hint:    Fix or remove "), "{stderr}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(!dir.path().join("config.toml.bak").exists());
+}
+
+#[test]
+fn an_empty_clickup_config_has_its_own_hint() {
+    let dir = TempDir::new().unwrap();
+    let o = clickup(dir.path())
+        .env("CLICKUP_CONFIG", "")
+        .env("CLICKUP_TOKEN", "pk_env_fixture")
+        .args(["workspace", "seats"])
+        .output()
+        .unwrap();
+    let (_, stderr) = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("CLICKUP_CONFIG must not be empty"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Hint:    Unset CLICKUP_CONFIG or point it at a config file"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("clickup-cli setup"), "{stderr}");
+}

@@ -382,6 +382,9 @@ pub(crate) async fn run_login(
         }
     );
     eprintln!("Flag/environment tokens and ancestor .clickup.toml credentials may override this login. Use clickup-cli auth status to check the effective identity.");
+    crate::commands::setup::project_override_notice(
+        config.defaults.workspace_id.as_deref().unwrap_or_default(),
+    );
     Ok(())
 }
 

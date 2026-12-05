@@ -100,18 +100,19 @@ pub(crate) async fn setup_with(
         None => prompt_token()?,
     };
 
-    // Validate token by hitting /v2/user
-    let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
-    let preferred = preferred_workspace(cli);
-    let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
-
     let path = Config::config_path()?;
     // Change only the token and workspace: every other setting (output,
     // [git], the remembered OAuth client ID) is kept. The old [auth] stays
     // until save_token, so a replaced keychain token can be removed. A
     // malformed config is backed up and replaced (setup is how one gets
-    // repaired); an unreadable one is an error.
+    // repaired); an unreadable one is an error. Loaded before any network
+    // call, so an unusable config fails first.
     let mut config = crate::commands::auth_oauth::load_existing_config(&path)?;
+
+    // Validate token by hitting /v2/user
+    let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
+    let preferred = preferred_workspace(cli);
+    let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
     config.defaults.workspace_id = Some(workspace_id.clone());
     crate::credentials::save_token(
         &mut config,
@@ -126,9 +127,10 @@ pub(crate) async fn setup_with(
     Ok(())
 }
 
-/// After `setup` saves the global config, say so when the nearest project
-/// `.clickup.toml` overrides the saved token or workspace in this directory.
-fn project_override_notice(saved_workspace: &str) {
+/// After `setup` or `auth login` saves the global config, say so when the
+/// nearest project `.clickup.toml` overrides the saved token or workspace in
+/// this directory.
+pub(crate) fn project_override_notice(saved_workspace: &str) {
     let Some(project) = Config::project_path() else {
         return;
     };
