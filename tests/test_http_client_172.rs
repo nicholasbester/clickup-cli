@@ -177,6 +177,8 @@ async fn rate_limit_reset_beyond_cap_fails_without_waiting() {
     }
     assert!(err.hint().unwrap().contains("Retry after"));
     assert!(err.to_string().contains("not retried"), "{err}");
+    // The delay is given once, by the Display suffix.
+    assert_eq!(err.to_string().matches(" seconds").count(), 1, "{err}");
 }
 
 #[tokio::test]
@@ -664,15 +666,72 @@ async fn get_is_retried_after_body_read_failure() {
 }
 
 #[tokio::test]
-async fn write_body_read_failure_is_not_retried_and_warns() {
+async fn write_body_read_failure_is_not_retried_and_says_applied() {
     let (url, count) = partial_body_server(None);
     let err = fast_client(&url, 30)
         .post("/v2/list/1/task", &json!({"name": "x"}))
         .await
         .unwrap_err();
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_ne!(err.status(), Some(200), "{err:?}");
-    assert!(err.to_string().contains("not retried"), "{err}");
+    // The real 2xx status, not 0: ClickUp accepted the write.
+    assert_eq!(err.status(), Some(200), "{err:?}");
+    let msg = err.to_string();
+    assert!(msg.contains("accepted the request"), "{msg}");
+    assert!(msg.contains("(HTTP 200)"), "{msg}");
+    assert!(msg.contains("the change was applied"), "{msg}");
+}
+
+// Even a stalled body (timeout) on a write is reported as applied, not as a
+// timeout to retry.
+#[tokio::test]
+async fn write_body_read_timeout_says_applied() {
+    let (url, count) = partial_body_server(Some(Duration::from_secs(3)));
+    let err = fast_client(&url, 1)
+        .post("/v2/list/1/task", &json!({"name": "x"}))
+        .await
+        .unwrap_err();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(err.status(), Some(200), "{err:?}");
+    assert!(err.to_string().contains("the change was applied"), "{err}");
+}
+
+// A transport error has no HTTP status: no "Status: 0" line.
+#[test]
+fn transport_error_prints_no_status_zero() {
+    let (url, _count) = hang_up_server();
+    let dir = TempDir::new().unwrap();
+    let out = Command::cargo_bin("clickup-cli")
+        .unwrap()
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
+        .env("CLICKUP_API_URL", &url)
+        .env("CLICKUP_TOKEN", "pk_test")
+        .env("CLICKUP_WORKSPACE", "9001")
+        .env("CLICKUP_GIT_DETECT", "0")
+        .env_remove("CLICKUP_OUTPUT")
+        .args(["api", "POST", "/v2/list/1/task", "--body", "{}"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Request failed"), "{stderr}");
+    assert!(!stderr.contains("Status:"), "{stderr}");
+}
+
+// The status goes before the write-state warning, not after it.
+#[test]
+fn write_server_error_display_puts_status_before_warning() {
+    let err = CliError::ServerError {
+        message: "Bad gateway (the request was not retried: ClickUp may already have applied this change, so check its current state before repeating it)".into(),
+        status: Some(502),
+    };
+    assert!(
+        err.to_string()
+            .starts_with("Bad gateway (HTTP 502) (the request was not retried"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

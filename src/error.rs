@@ -22,7 +22,7 @@ pub enum CliError {
     /// A 5xx response (`status` is the real code), or no usable response
     /// such as a request timeout (`status` is `None`). `Display` (used by MCP
     /// tool errors) appends the status when known.
-    #[error("{message}{}", status_suffix(.status))]
+    #[error("{}", server_display(.message, .status))]
     ServerError {
         message: String,
         status: Option<u16>,
@@ -45,8 +45,17 @@ fn retry_suffix(retry_after: &Option<u64>) -> String {
         .unwrap_or_default()
 }
 
-fn status_suffix(status: &Option<u16>) -> String {
-    status.map(|s| format!(" (HTTP {})", s)).unwrap_or_default()
+/// `message (HTTP 502)`; when the message ends with the write-state warning,
+/// the status goes before it: `message (HTTP 502) (the request was not ...)`.
+fn server_display(message: &str, status: &Option<u16>) -> String {
+    let Some(status) = status else {
+        return message.to_string();
+    };
+    let warning = crate::client::WRITE_STATE_UNKNOWN;
+    match message.strip_suffix(warning) {
+        Some(head) => format!("{} (HTTP {}){}", head, status, warning),
+        None => format!("{} (HTTP {})", message, status),
+    }
 }
 
 impl CliError {
@@ -97,7 +106,7 @@ impl CliError {
             eprintln!("{}", serde_json::to_string_pretty(&json).unwrap());
         } else {
             eprintln!("Error: {}", self.message());
-            if let Some(status) = self.status() {
+            if let Some(status) = self.status().filter(|s| *s != 0) {
                 eprintln!("  Status:  {}", status);
             }
             if let Some(hint) = self.hint() {

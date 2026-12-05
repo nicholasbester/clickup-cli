@@ -24,7 +24,7 @@ pub(crate) fn encode_path_segment(s: &str) -> String {
 }
 
 /// Appended to errors from writes whose outcome is unknown (5xx or timeout).
-const WRITE_STATE_UNKNOWN: &str = " (the request was not retried: ClickUp may already have applied this change, so check its current state before repeating it)";
+pub(crate) const WRITE_STATE_UNKNOWN: &str = " (the request was not retried: ClickUp may already have applied this change, so check its current state before repeating it)";
 
 /// Whether a request can be replayed after a 5xx without risking a
 /// duplicated side effect.
@@ -556,7 +556,20 @@ impl ClickUpClient {
             }
             return match resp.text().await {
                 Ok(body_text) => Step::Done(Self::parse_success_body(&body_text, status)),
-                Err(e) => self.transport_step(e, "Reading the response", path, replayable, state),
+                Err(e) if replayable => {
+                    self.transport_step(e, "Reading the response", path, replayable, state)
+                }
+                // A write ClickUp answered with 2xx was applied: never retry
+                // it, and say so plainly.
+                Err(e) => Step::Done(Err(CliError::ClientError {
+                    message: format!(
+                        "ClickUp accepted the request to {} (HTTP {}) but the response body could not be read ({}); the change was applied, so do not repeat it",
+                        redact_query(path),
+                        status,
+                        describe_transport_error(e)
+                    ),
+                    status,
+                })),
             };
         }
 
@@ -586,9 +599,10 @@ impl ClickUpClient {
             },
             429 => CliError::RateLimited {
                 message: match wait {
-                    Some(w) if beyond_cap => format!(
-                        "{} (the rate limit resets in {} seconds, more than the {}-second wait limit; not retried)",
-                        message, w, MAX_RATE_LIMIT_WAIT_SECS
+                    // Display appends the delay (" (retry after N seconds)").
+                    _ if beyond_cap => format!(
+                        "{} (the rate-limit reset is beyond the {}-second wait limit; not retried)",
+                        message, MAX_RATE_LIMIT_WAIT_SECS
                     ),
                     _ => message,
                 },
