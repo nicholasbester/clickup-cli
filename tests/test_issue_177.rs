@@ -672,9 +672,7 @@ fn init_mcp_repoints_a_native_entry_with_global_flags_before_mcp_serve() {
 fn init_mcp_new_file_respects_the_umask() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();
-    let bin = common::bin_path("clickup-cli");
-    let mut sh = std::process::Command::new("/bin/sh");
-    common::isolate(&mut sh, dir.path());
+    let (mut sh, bin) = common::shell_in("/bin/sh", dir.path());
     let out = sh
         .arg("-c")
         .arg("umask 027 && exec \"$0\" agent-config init --mcp")

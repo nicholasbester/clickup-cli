@@ -1,15 +1,21 @@
 //! Shared helpers for integration tests that spawn the `clickup-cli` or
 //! `clkup` binary (#196).
 //!
-//! Every spawned binary must start from the same isolated environment, so a
-//! developer's real config or exported `CLICKUP_*` variables can never leak
-//! into a test:
+//! Every spawned binary starts from the same isolated environment, so
+//! exported `CLICKUP_*` or `GIT_*` variables and the checkout's own config
+//! do not leak into a test:
 //!
-//! - `HOME`, `XDG_CONFIG_HOME` and `APPDATA` point into a temp dir, so the
-//!   global config path resolves inside it;
+//! - `HOME`, `XDG_CONFIG_HOME` and `APPDATA` point into a temp dir, so on
+//!   Unix the global config path resolves inside it. On Windows
+//!   `dirs::config_dir()` uses a known-folder API that ignores `APPDATA`, so
+//!   a test that needs the global config there must set `CLICKUP_CONFIG`
+//!   (or be `#[cfg(unix)]`);
 //! - the working directory is that temp dir, so no project `.clickup.toml`
-//!   (and no git branch) from the checkout is picked up;
-//! - every `CLICKUP_*` variable is removed, including `CLICKUP_CONFIG`.
+//!   (and no git branch) from the checkout is picked up. Project discovery
+//!   still walks the temp dir's ancestors: a `.clickup.toml` above the
+//!   system temp dir would be found, which `test_env_isolation_196` reports;
+//! - every `CLICKUP_*` variable is removed, including `CLICKUP_CONFIG`, as
+//!   are the `GIT_*` variables that redirect git to another repository.
 //!
 //! Tests then add back exactly what they need (`CLICKUP_API_URL`,
 //! `CLICKUP_TOKEN`, ...). Use [`clickup`] when the test does not care about
@@ -51,8 +57,23 @@ pub const CLICKUP_ENV_VARS: &[&str] = &[
     "CLICKUP_WORKSPACE",
 ];
 
+/// `GIT_*` variables that point git at another repository or index (set,
+/// for example, when tests run from a git hook). Left in place they make
+/// branch detection read that repository instead of the test's.
+pub const GIT_ENV_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
 /// Path of a built binary of this package (`clickup-cli` or `clkup`).
-pub fn bin_path(bin: &str) -> PathBuf {
+/// Private: tests spawn through the isolating constructors below.
+fn bin_path(bin: &str) -> PathBuf {
     match bin {
         "clickup-cli" => PathBuf::from(env!("CARGO_BIN_EXE_clickup-cli")),
         "clkup" => PathBuf::from(env!("CARGO_BIN_EXE_clkup")),
@@ -66,7 +87,7 @@ pub fn isolate(cmd: &mut std::process::Command, dir: &Path) {
         .env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir.join("xdg"))
         .env("APPDATA", dir.join("xdg"));
-    for var in CLICKUP_ENV_VARS {
+    for var in CLICKUP_ENV_VARS.iter().chain(GIT_ENV_VARS) {
         cmd.env_remove(var);
     }
     for (key, _) in std::env::vars_os() {
@@ -74,6 +95,26 @@ pub fn isolate(cmd: &mut std::process::Command, dir: &Path) {
             cmd.env_remove(key);
         }
     }
+}
+
+/// `git` with the `GIT_*` redirection variables removed, run in `dir`
+/// (for tests that build a repository to exercise branch detection).
+pub fn git_in(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir);
+    for var in GIT_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
+/// `shell` (e.g. `sh`, `pwsh`) isolated in `dir`, plus the path of the
+/// `clickup-cli` binary for the shell to run; the binary inherits the
+/// shell's isolated environment.
+pub fn shell_in(shell: &str, dir: &Path) -> (std::process::Command, PathBuf) {
+    let mut cmd = std::process::Command::new(shell);
+    isolate(&mut cmd, dir);
+    (cmd, bin_path("clickup-cli"))
 }
 
 /// A `std::process::Command` for `bin`, isolated in `dir`.

@@ -6,22 +6,13 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-/// Test files allowed to spawn the binary without `tests/common`. Keep this
-/// empty unless a file truly cannot use the shared helper, and say why.
+/// Test files (paths relative to `tests/`) allowed to spawn the binary
+/// without `tests/common`. Keep this empty unless a file truly cannot use
+/// the shared helper, and say why.
 const ALLOWLIST: &[&str] = &[];
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    files.sort();
-    files
 }
 
 fn rust_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -38,10 +29,24 @@ fn rust_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn no_test_spawns_the_binary_outside_tests_common() {
     // Built with concat! so this file does not match its own needles.
-    let needles = [concat!("cargo", "_bin"), concat!("CARGO_BIN", "_EXE")];
+    let needles = [
+        concat!("cargo", "_bin"),
+        concat!("CARGO_BIN", "_EXE"),
+        concat!("bin", "_path"),
+        concat!("target/debug/", "clickup"),
+        concat!("target\\debug\\", "clickup"),
+    ];
+    let tests = manifest_dir().join("tests");
+    let mut files = Vec::new();
+    rust_files_recursive(&tests, &mut files);
+    files.sort();
     let mut offenders = Vec::new();
-    for file in rust_files(&manifest_dir().join("tests")) {
-        let name = file.file_name().unwrap().to_string_lossy().to_string();
+    for file in files {
+        let rel = file.strip_prefix(&tests).unwrap();
+        if rel.starts_with("common") {
+            continue;
+        }
+        let name = rel.to_string_lossy().replace('\\', "/");
         if ALLOWLIST.contains(&name.as_str()) {
             continue;
         }
@@ -55,7 +60,7 @@ fn no_test_spawns_the_binary_outside_tests_common() {
     assert!(
         offenders.is_empty(),
         "spawn the binary through tests/common (common::clickup, \
-         common::clickup_in, common::std_command_in or common::isolate), \
+         common::clickup_in, common::std_command_in, common::shell_in), \
          not directly:\n{}",
         offenders.join("\n")
     );
@@ -88,12 +93,13 @@ fn every_clickup_env_var_the_cli_reads_is_cleared() {
 fn isolate_removes_clickup_vars_and_redirects_home() {
     let dir = tempfile::TempDir::new().unwrap();
     let mut cmd = std::process::Command::new("unused");
-    for var in common::CLICKUP_ENV_VARS {
+    let all = || common::CLICKUP_ENV_VARS.iter().chain(common::GIT_ENV_VARS);
+    for var in all() {
         cmd.env(var, "leaked");
     }
     common::isolate(&mut cmd, dir.path());
     let envs: Vec<_> = cmd.get_envs().collect();
-    for var in common::CLICKUP_ENV_VARS {
+    for var in all() {
         let value = envs
             .iter()
             .find(|(k, _)| *k == std::ffi::OsStr::new(var))
@@ -133,5 +139,25 @@ fn isolated_binary_sees_no_ambient_config() {
         config.starts_with(&dir) || config.starts_with(&real),
         "{}",
         config.display()
+    );
+}
+
+/// Project discovery walks every ancestor of the working directory, and the
+/// helper cannot stop that: a `.clickup.toml` above the system temp dir would
+/// silently configure every isolated test.
+#[test]
+fn no_clickup_toml_above_the_temp_root() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let found: Vec<_> = dir
+        .path()
+        .ancestors()
+        .skip(1)
+        .map(|a| a.join(".clickup.toml"))
+        .filter(|p| p.exists() || std::fs::symlink_metadata(p).is_ok())
+        .collect();
+    assert!(
+        found.is_empty(),
+        "a .clickup.toml above the temp dir would leak into every isolated \
+         test; remove it or set TMPDIR elsewhere: {found:?}"
     );
 }

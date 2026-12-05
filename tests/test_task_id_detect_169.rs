@@ -20,9 +20,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn git_init_with_branch(dir: &Path, branch: &str) {
     let run = |args: &[&str]| {
-        std::process::Command::new("git")
+        common::git_in(dir)
             .args(args)
-            .current_dir(dir)
             .output()
             .expect("git command failed")
     };
