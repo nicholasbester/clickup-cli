@@ -68,6 +68,8 @@ Only one workspace found — setting as default.
 Config saved to ~/.config/clickup-cli/config.toml
 ```
 
+The path printed is the global config for your OS: `~/Library/Application Support/clickup-cli/config.toml` (macOS), `~/.config/clickup-cli/config.toml` (Linux, or `$XDG_CONFIG_HOME/clickup-cli/config.toml`), `%APPDATA%\clickup-cli\config.toml` (Windows).
+
 ---
 
 ## auth
@@ -245,8 +247,9 @@ clickup-cli task remove-tag <ID> <TAG_NAME>
 clickup-cli task time-in-status <ID>...    # custom ids OK; bulk mode cannot mix custom and regular ids; durations in minutes; -q prints status names (single task) or task ids (bulk)
 clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STATUS_ID]... \
   [--move-custom-fields] [--custom-field FIELD_ID]...
-clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
-clickup-cli task replace-estimates <ID> --assignee USER_ID --time MS
+clickup-cli task set-estimate [--id ID] --time MS                      # v2 task-level estimate
+clickup-cli task set-estimate [--id ID] --time MS --assignee USER_ID|unassigned  # v3 per-user estimate
+clickup-cli task replace-estimates [--id ID] --estimate USER_ID:MS [--estimate USER_ID:MS]...  # replaces every per-user estimate (Business+)
 
 # Legacy task time tracking (prefer the `time` commands for new work)
 clickup-cli task time-list [ID]                                    # one row per interval
@@ -432,7 +435,7 @@ clickup-cli time delete <ID>
 clickup-cli time tags
 clickup-cli time add-tags --entry-id ID --tag NAME [--tag NAME...] [--tag-fg HEX] [--tag-bg HEX]
 clickup-cli time remove-tags --entry-id ID --tag NAME
-clickup-cli time rename-tag --name OLD --new-name NEW
+clickup-cli time rename-tag --name OLD --new-name NEW --tag-bg HEX --tag-fg HEX   # ClickUp requires both colours
 
 # History
 clickup-cli time history <ID>
@@ -651,8 +654,12 @@ This command is verified against ClickUp's published v3 spec with a mock server,
 ## acl (Enterprise, v3)
 
 ```bash
-clickup-cli acl update <OBJECT_TYPE> <OBJECT_ID> [--private] [--grant-user ID --permission LEVEL] [--revoke-user ID] [--body JSON]
+clickup-cli acl update <OBJECT_TYPE> <OBJECT_ID> [--private true|false] \
+  [--grant-user USER_ID[:LEVEL]]... [--grant-group GROUP_ID[:LEVEL]]... \
+  [--revoke-user USER_ID]... [--revoke-group GROUP_ID]... [--body JSON]
 ```
+
+`LEVEL` is `read` (the default), `comment`, `edit` or `create` (or the numbers 1, 3, 4, 5). `--private` takes a value: `true` makes the object private, `false` removes the flag. `--revoke-user`/`--revoke-group` remove access. `--body JSON` sends a raw body and overrides the other flags.
 
 ---
 
@@ -754,6 +761,8 @@ Config:    ~/.config/clickup-cli/config.toml
 Token:     pk_abc...wxyz
 Workspace: 1234567
 ```
+
+`Config:` shows the real path for your OS: `~/Library/Application Support/clickup-cli/config.toml` on macOS, `~/.config/clickup-cli/config.toml` on Linux, `%APPDATA%\clickup-cli\config.toml` on Windows.
 
 `Config:` is the file whose credentials are in effect. `Project:` names the nearest `.clickup.toml` when it is not that file: it holds no token, but its workspace, output and `[git]` settings still apply over the global config. A config that exists but cannot be read or parsed is shown on an `Error:` line with a `Hint:` (`setup` is suggested only for a malformed global config; otherwise fix or remove the named file). The token and workspace that would have come from the config then read `(unknown: config unreadable, see Error)` instead of `(not configured)`; a token from `--token` or the environment is still shown masked, and `--workspace` / `CLICKUP_WORKSPACE` still shows.
 

@@ -6,8 +6,8 @@ Only the latest release line receives security fixes. Older minor versions are n
 
 | Version | Supported |
 | --- | --- |
-| 0.8.x   | ✅ |
-| < 0.8   | ❌ |
+| 0.21.x  | ✅ |
+| < 0.21  | ❌ |
 
 ## Reporting a vulnerability
 
@@ -25,7 +25,7 @@ If GitHub's private channel isn't an option, reach out via the email on my GitHu
 
 In scope:
 
-- Vulnerabilities in `clickup` CLI binary or the MCP server shipped with it
+- Vulnerabilities in the `clickup-cli` binary (and its `clkup` alias) or the MCP server shipped with it
 - Credential leakage, token logging, insecure defaults
 - Issues in the release pipeline that could let a third party inject code into published artifacts (crates.io, npm, AUR, Homebrew, GitHub Releases)
 
