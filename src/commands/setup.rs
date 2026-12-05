@@ -1,7 +1,7 @@
 use crate::client::ClickUpClient;
 use crate::commands::auth_oauth::{run_login, LoginOptions};
 use crate::commands::prompt::{Prompter, TerminalPrompter};
-use crate::config::{AuthConfig, Config, DefaultsConfig};
+use crate::config::Config;
 use crate::error::CliError;
 use crate::Cli;
 use clap::Args;
@@ -100,32 +100,23 @@ pub(crate) async fn setup_with(
         None => prompt_token()?,
     };
 
+    let path = Config::config_path()?;
+    // Change only the token and workspace: every other setting (output,
+    // [git], the remembered OAuth client ID) is kept. The old [auth] stays
+    // until save_token, so a replaced keychain token can be removed. A
+    // malformed config is backed up and replaced (setup is how one gets
+    // repaired), but only after the token is validated; an unreadable one is
+    // an error, reported before any network call.
+    let existing = crate::commands::auth_oauth::read_existing_config(&path)?;
+    let mut config = existing.config;
+
     // Validate token by hitting /v2/user
     let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
     let preferred = preferred_workspace(cli);
     let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
-
-    let mut config = Config {
-        auth: AuthConfig {
-            token: token.clone(),
-            ..Default::default()
-        },
-        defaults: DefaultsConfig {
-            workspace_id: Some(workspace_id),
-            output: None,
-        },
-        git: Default::default(),
-        oauth: Default::default(),
-    };
-    let path = Config::config_path()?;
-    // Retain the previous storage marker long enough to remove a replaced
-    // keychain token. An unreadable config has no usable marker: replace it
-    // (setup is how a malformed config gets repaired).
-    if path.exists() {
-        let existing = crate::commands::auth_oauth::load_existing_config(&path)?;
-        config.auth = existing.auth;
-        // The remembered OAuth client ID is not a credential; keep it.
-        config.oauth = existing.oauth;
+    config.defaults.workspace_id = Some(workspace_id.clone());
+    if let Some(message) = &existing.malformed {
+        crate::commands::auth_oauth::replace_malformed(&path, message)?;
     }
     crate::credentials::save_token(
         &mut config,
@@ -136,7 +127,41 @@ pub(crate) async fn setup_with(
     )?;
 
     eprintln!("Config saved to {}", path.display());
+    project_override_notice(&workspace_id);
     Ok(())
+}
+
+/// After `setup` or `auth login` saves the global config, say so when the
+/// nearest project `.clickup.toml` overrides the saved token or workspace in
+/// this directory.
+pub(crate) fn project_override_notice(saved_workspace: &str) {
+    let Some(project) = Config::project_path() else {
+        return;
+    };
+    match Config::load_if_exists(&project) {
+        Ok(Some(config)) => {
+            if config.has_credentials() {
+                eprintln!(
+                    "note: {} has its own token, which overrides the one just saved when run from here",
+                    project.display()
+                );
+            }
+            if let Some(ws) = config
+                .defaults
+                .workspace_id
+                .filter(|ws| !ws.trim().is_empty() && ws != saved_workspace)
+            {
+                eprintln!(
+                    "note: {} sets workspace_id = {}, which overrides the saved workspace {} when run from here",
+                    project.display(),
+                    ws,
+                    saved_workspace
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: {} (it applies when run from here)", e),
+    }
 }
 
 /// `--workspace`, then a non-empty `CLICKUP_WORKSPACE`: the workspace the

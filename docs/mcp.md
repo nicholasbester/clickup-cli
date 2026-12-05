@@ -78,11 +78,15 @@ Run the MCP server as a Docker container:
 # Build
 docker build -t clickup-cli .
 
-# Run MCP server (stdio)
+# Run MCP server (stdio) with your existing config file
 docker run -i --rm \
-  -v ~/.config/clickup-cli:/root/.config/clickup-cli \
+  --user "$(id -u):$(id -g)" \
+  -e CLICKUP_CONFIG=/config/config.toml \
+  -v ~/.config/clickup-cli/config.toml:/config/config.toml:ro \
   clickup-cli mcp serve
 ```
+
+The image runs as the unprivileged user `clickup` (uid 10001) with `/home/clickup` as its home and working directory. Running it with your own uid (`--user`) lets it read your `chmod 600` config, and `CLICKUP_CONFIG` points it at the mounted file. Before this image ran as root, the documented mount target was `/root/.config/clickup-cli`; that path is no longer read, and a config that is not readable shows up as "Not configured". On macOS the config is at `~/Library/Application Support/clickup-cli/config.toml`.
 
 Or configure with environment variable:
 
@@ -316,7 +320,7 @@ The CLI side mirrors this contract on every paginated command via the matching f
 
 ## How It Works
 
-The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values.
+The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values. Timestamps come back as RFC 3339 with the server machine's local offset (e.g. `2026-03-10T04:00:00+05:30`, `Z` for UTC; a bare `YYYY-MM-DD` only when ClickUp marks the value date-only), so convert them back to Unix ms before passing a time to a tool.
 
 ```
 LLM ↔ JSON-RPC (stdio) ↔ clickup-cli mcp serve ↔ ClickUp API
