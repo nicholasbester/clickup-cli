@@ -1639,7 +1639,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_task_time_in_status",
-            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns an object mapping status names to total-time and since-timestamp values (all times in milliseconds).",
+            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns current_status and status_history entries; total_time.by_minute is a duration in minutes and total_time.since is a Unix timestamp in milliseconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -5483,9 +5483,16 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/time_entries/current", team_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let data = resp.get("data").cloned().unwrap_or(resp);
+            // No running timer is `{"data": null}` or no `data` key: return
+            // an empty list, not a row of "-" placeholders (#170).
+            let items: Vec<Value> = resp
+                .get("data")
+                .filter(|d| !d.is_null())
+                .cloned()
+                .into_iter()
+                .collect();
             Ok(compact_items(
-                &[data],
+                &items,
                 &["id", "task", "duration", "start", "billable"],
             ))
         }
