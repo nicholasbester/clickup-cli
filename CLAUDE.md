@@ -69,7 +69,7 @@ clickup-cli <resource> <action> [ID] [flags]
 ### Utilities
 - `status` — offline summary: config path, masked token (a keychain token is not read), auth kind and source, workspace
 - `completions` — generate shell completions (bash, zsh, fish, powershell)
-- `agent-config` — show or inject CLI reference (auto-detects CLAUDE.md, agent.md, .cursorrules, etc.); `init --mcp` adds the `clickup-cli` server to `.mcp.json` (sorted keys, standard formatting), keeping other servers and an existing `clickup-cli` entry's args/env (only `command` is updated), and refuses (exit 1, nothing written) a `.mcp.json` that is unreadable, not UTF-8/JSON, not an object with an object `mcpServers`, read-only, or a dangling symlink
+- `agent-config` — show or inject CLI reference (auto-detects CLAUDE.md, agent.md, .cursorrules, etc.); `init --mcp` adds the `clickup-cli` server to `.mcp.json` (sorted keys, standard formatting), keeping other servers and a direct `clickup-cli`/`clkup` entry's args/env (only `command` is updated; docker/npx/shell wrappers and remote `url` entries are left untouched), replacing the file by rename, and refuses (exit 1, nothing written) a `.mcp.json` that is unreadable, not UTF-8/JSON, not an object with an object `mcpServers`, read-only, or a dangling symlink
 - `api` — raw request: `api METHOD PATH [--body JSON|@file|@-] [--query K=V]...` (PATH starts with `/v2/` or `/api/v3/`)
 - `mcp serve` — start MCP server (JSON-RPC over stdio, 156 tools, 100% API coverage)
 

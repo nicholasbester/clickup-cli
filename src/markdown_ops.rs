@@ -720,9 +720,10 @@ fn op_is_code_context(ops: &[Value], i: usize) -> bool {
     false
 }
 
-/// True when `text` has an `@` at a word boundary followed by a letter or
-/// digit: the start of a `@Name`, `@id` or `<@id>` text mention. An email
-/// address (`a@b.com`) does not count.
+/// True when `text` has an `@` at a word boundary followed by anything but
+/// whitespace or another `@`: the start of a `@Name`, `@_bob`, `@id` or
+/// `<@id>` text mention. An email address (`a@b.com`) does not count, as
+/// its `@` follows a letter.
 fn text_has_mention_candidate(text: &str) -> bool {
     let mut prev: Option<char> = None;
     for (i, c) in text.char_indices() {
@@ -731,7 +732,7 @@ fn text_has_mention_candidate(text: &str) -> bool {
             && text[i + 1..]
                 .chars()
                 .next()
-                .is_some_and(|n| n.is_alphanumeric())
+                .is_some_and(|n| !n.is_whitespace() && n != '@')
         {
             return true;
         }

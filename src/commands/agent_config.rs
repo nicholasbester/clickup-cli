@@ -47,8 +47,33 @@ enum McpEntryOutcome {
     /// An entry existed; only its `command` was updated, everything else
     /// (args such as `--profile read`, env, ...) was kept.
     KeptExisting,
+    /// An entry existed but does not run clickup-cli directly (a docker,
+    /// npx or shell wrapper, or a remote `url` server); it was left exactly
+    /// as it was and the file is not rewritten.
+    LeftUnchanged,
     /// An entry existed but was not a JSON object; it was replaced.
     Replaced,
+}
+
+/// True when an existing `clickup-cli` entry runs the binary directly:
+/// its `command` basename (minus any `.exe`) is `clickup-cli` or `clkup`
+/// and its `args` start with `mcp serve`. Only such an entry gets its
+/// `command` repointed; wrappers and remote servers are left alone.
+fn is_native_clickup_entry(entry: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(command) = entry.get("command").and_then(|c| c.as_str()) else {
+        return false;
+    };
+    let base = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lower = base.to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if base != "clickup-cli" && base != "clkup" {
+        return false;
+    }
+    let args = entry.get("args").and_then(|a| a.as_array());
+    matches!(
+        args.map(|a| a.iter().take(2).map(|v| v.as_str()).collect::<Vec<_>>()),
+        Some(ref v) if v.as_slice() == [Some("mcp"), Some("serve")]
+    )
 }
 
 /// Add the clickup-cli server entry to the contents of an existing
@@ -91,10 +116,11 @@ fn merge_mcp_config(
                 .to_string()
         })?;
     let outcome = match servers.get_mut("clickup-cli") {
-        Some(serde_json::Value::Object(entry)) => {
+        Some(serde_json::Value::Object(entry)) if is_native_clickup_entry(entry) => {
             entry.insert("command".to_string(), serde_json::json!(command));
             McpEntryOutcome::KeptExisting
         }
+        Some(serde_json::Value::Object(_)) => McpEntryOutcome::LeftUnchanged,
         other => {
             let outcome = if other.is_some() {
                 McpEntryOutcome::Replaced
@@ -173,8 +199,9 @@ fn plan_mcp_json(command: &str) -> Result<McpPlan, CliError> {
             )));
         }
     };
+    let (merged, outcome) = merge_mcp_config(existing.as_deref(), command).map_err(mcp_refusal)?;
     let permissions = match &existing {
-        Some(_) => {
+        Some(_) if outcome != McpEntryOutcome::LeftUnchanged => {
             // Respect a read-only file: the rename below would otherwise
             // replace it regardless of its own permissions.
             std::fs::OpenOptions::new()
@@ -188,9 +215,8 @@ fn plan_mcp_json(command: &str) -> Result<McpPlan, CliError> {
                 })?;
             std::fs::metadata(&target).ok().map(|m| m.permissions())
         }
-        None => None,
+        _ => None,
     };
-    let (merged, outcome) = merge_mcp_config(existing.as_deref(), command).map_err(mcp_refusal)?;
     let formatted = serde_json::to_string_pretty(&merged).unwrap_or_else(|_| merged.to_string());
     Ok(McpPlan {
         target,
@@ -202,24 +228,69 @@ fn plan_mcp_json(command: &str) -> Result<McpPlan, CliError> {
 
 /// Write the planned `.mcp.json` as a temp file next to the target, then
 /// rename it into place, so a failed write never leaves a truncated file.
+/// The temp file is created exclusively (and 0600 on unix) so it can never
+/// follow or clobber something already at that name.
 fn write_mcp_json(plan: &McpPlan) -> Result<(), CliError> {
+    use std::io::Write;
     let file_name = plan
         .target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| ".mcp.json".to_string());
-    let tmp =
-        plan.target
-            .with_file_name(format!(".{}.clickup-tmp-{}", file_name, std::process::id()));
+    let mut created: Option<PathBuf> = None;
     let result = (|| -> std::io::Result<()> {
-        std::fs::write(&tmp, &plan.contents)?;
-        if let Some(p) = &plan.permissions {
-            std::fs::set_permissions(&tmp, p.clone())?;
+        let mut last_err = None;
+        let mut file = None;
+        for attempt in 0..5 {
+            let tmp = plan.target.with_file_name(format!(
+                ".{}.clickup-tmp-{}-{}",
+                file_name,
+                std::process::id(),
+                attempt
+            ));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&tmp) {
+                Ok(f) => {
+                    file = Some(f);
+                    created = Some(tmp);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        let (Some(mut file), Some(tmp)) = (file, created.clone()) else {
+            return Err(last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file exists")
+            }));
+        };
+        file.write_all(plan.contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        match &plan.permissions {
+            Some(p) => std::fs::set_permissions(&tmp, p.clone())?,
+            // A new .mcp.json holds no secrets: make it readable like a
+            // normally created file rather than 0600.
+            #[cfg(unix)]
+            None => {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?
+            }
+            #[cfg(not(unix))]
+            None => {}
         }
         std::fs::rename(&tmp, &plan.target)
     })();
     if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
+        if let Some(tmp) = &created {
+            let _ = std::fs::remove_file(tmp);
+        }
         return Err(mcp_refusal(format!(
             ".mcp.json could not be written ({e}). It was left unchanged and .clickup.toml \
              was not created."
@@ -303,8 +374,16 @@ pub async fn execute(command: AgentConfigCommands, cli: &Cli) -> Result<(), CliE
                     .and_then(|p| p.to_str().map(String::from))
                     .unwrap_or_else(|| "clickup-cli".to_string());
                 let plan = plan_mcp_json(&clickup_bin)?;
-                write_mcp_json(&plan)?;
+                // A wrapper or remote entry is left alone and nothing else
+                // changes, so the file is not rewritten at all.
+                if plan.outcome != Some(McpEntryOutcome::LeftUnchanged) {
+                    write_mcp_json(&plan)?;
+                }
                 match plan.outcome {
+                    Some(McpEntryOutcome::LeftUnchanged) => eprintln!(
+                        "MCP config not changed: .mcp.json (existing clickup-cli entry left \
+                         unchanged (not a direct clickup-cli command))"
+                    ),
                     None => eprintln!("MCP config created: .mcp.json"),
                     Some(McpEntryOutcome::Added) => {
                         eprintln!("MCP config updated: .mcp.json (clickup-cli server added)")

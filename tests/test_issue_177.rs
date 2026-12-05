@@ -539,3 +539,119 @@ async fn mcp_dry_run_keeps_the_mention_warning() {
     let requests = server.received_requests().await.unwrap();
     assert!(!requests.iter().any(|r| r.method.as_str() == "POST"));
 }
+
+// ---------- round 3: wrapper/remote entries, temp file, mention candidates ----------
+
+fn assert_entry_left_unchanged(original: &str) {
+    let dir = TempDir::new().unwrap();
+    let mcp_path = dir.path().join(".mcp.json");
+    std::fs::write(&mcp_path, original).unwrap();
+
+    let out = init_mcp(dir.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "existing clickup-cli entry left unchanged (not a direct clickup-cli command)"
+        ),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&mcp_path).unwrap(), original);
+}
+
+#[test]
+fn init_mcp_leaves_a_docker_wrapper_entry_untouched() {
+    assert_entry_left_unchanged(
+        r#"{"mcpServers": {"clickup-cli": {"command": "docker", "args": ["run", "-i", "--rm", "clickup-cli:latest", "mcp", "serve"]}}}"#,
+    );
+}
+
+#[test]
+fn init_mcp_leaves_npx_and_sh_wrapper_entries_untouched() {
+    assert_entry_left_unchanged(
+        r#"{"mcpServers": {"clickup-cli": {"command": "npx", "args": ["-y", "clickup-cli", "mcp", "serve"]}}}"#,
+    );
+    assert_entry_left_unchanged(
+        r#"{"mcpServers": {"clickup-cli": {"command": "sh", "args": ["-c", "clickup-cli mcp serve --profile read"]}}}"#,
+    );
+}
+
+#[test]
+fn init_mcp_leaves_a_remote_http_entry_untouched() {
+    assert_entry_left_unchanged(
+        r#"{"mcpServers": {"clickup-cli": {"type": "http", "url": "https://mcp.example.com/clickup"}}}"#,
+    );
+}
+
+#[test]
+fn init_mcp_repoints_a_native_windows_exe_entry() {
+    let dir = TempDir::new().unwrap();
+    let mcp_path = dir.path().join(".mcp.json");
+    std::fs::write(
+        &mcp_path,
+        r#"{"mcpServers": {"clickup-cli": {"command": "C:\\tools\\CLKUP.EXE", "args": ["mcp", "serve", "--read-only"]}}}"#,
+    )
+    .unwrap();
+
+    let out = init_mcp(dir.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("command updated"), "stderr: {stderr}");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+    let entry = &v["mcpServers"]["clickup-cli"];
+    assert_ne!(entry["command"], json!("C:\\tools\\CLKUP.EXE"), "{v}");
+    assert_eq!(entry["args"], json!(["mcp", "serve", "--read-only"]), "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn init_mcp_keeps_file_mode_and_leaves_no_temp_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let mcp_path = dir.path().join(".mcp.json");
+    std::fs::write(&mcp_path, "{}").unwrap();
+    std::fs::set_permissions(&mcp_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let out = init_mcp(dir.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    let mode = std::fs::metadata(&mcp_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("clickup-tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[tokio::test]
+async fn mention_warning_for_punctuated_and_emoji_names() {
+    for text in ["hi @_bob", "hi @.dev", "hi @-ada", "hi @\u{1F642}Ada"] {
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        mount_failing_team(&server, 403).await;
+        mount_ok(&server, "POST", "/v2/task/t1/comment").await;
+
+        let out = clickup(dir.path(), &server)
+            .args(["comment", "create", "--task", "t1", "--text", text])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}: {stderr}");
+        assert!(stderr.contains("notify nobody"), "{text}: {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn no_mention_warning_for_lone_and_doubled_at_signs() {
+    assert_no_warning(&[
+        "comment",
+        "create",
+        "--task",
+        "t1",
+        "--text",
+        "meet @ 5pm, ping @@ later",
+    ])
+    .await;
+}
