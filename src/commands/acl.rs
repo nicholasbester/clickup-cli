@@ -127,6 +127,12 @@ pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
                 }
                 serde_json::Value::Object(b)
             };
+            if request_body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(super::no_changes(
+                    "acl update",
+                    "--private, --grant-user, --grant-group, --revoke-user, --revoke-group, --body",
+                ));
+            }
 
             let resp = client
                 .patch(

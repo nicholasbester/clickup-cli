@@ -67,6 +67,63 @@ fn server_display(message: &str, status: &Option<u16>) -> String {
 }
 
 impl CliError {
+    /// The same error (same variant, so the same exit code and status) with
+    /// its message rewritten by `f`.
+    pub fn map_message(self, f: impl FnOnce(String) -> String) -> CliError {
+        match self {
+            CliError::ClientError { message, status } => CliError::ClientError {
+                message: f(message),
+                status,
+            },
+            CliError::AuthError { message } => CliError::AuthError {
+                message: f(message),
+            },
+            CliError::Forbidden { message } => CliError::Forbidden {
+                message: f(message),
+            },
+            CliError::NotFound {
+                message,
+                resource_id,
+            } => CliError::NotFound {
+                message: f(message),
+                resource_id,
+            },
+            CliError::RateLimited {
+                message,
+                retry_after,
+            } => CliError::RateLimited {
+                message: f(message),
+                retry_after,
+            },
+            CliError::ServerError { message, status } => CliError::ServerError {
+                message: f(message),
+                status,
+            },
+            CliError::ConfigError(message) => CliError::ConfigError(f(message)),
+            CliError::BranchDetect { message, hint } => CliError::BranchDetect {
+                message: f(message),
+                hint,
+            },
+            CliError::ConfigFile {
+                message,
+                hint,
+                malformed,
+            } => CliError::ConfigFile {
+                message: f(message),
+                hint,
+                malformed,
+            },
+            CliError::OAuthExchange { message, status } => CliError::OAuthExchange {
+                message: f(message),
+                status,
+            },
+            CliError::IoError(e) => CliError::ClientError {
+                message: f(e.to_string()),
+                status: 0,
+            },
+        }
+    }
+
     /// The message without the status / retry suffix that `Display` adds;
     /// the CLI prints those as separate lines or JSON fields.
     pub fn message(&self) -> String {

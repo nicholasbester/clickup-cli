@@ -15,8 +15,9 @@ pub enum WebhookCommands {
         /// Endpoint URL
         #[arg(long)]
         endpoint: String,
-        /// Event(s) to subscribe to (can be repeated)
-        #[arg(long = "event")]
+        /// Event(s) to subscribe to (repeatable; at least one is required,
+        /// use `*` for every event)
+        #[arg(long = "event", required = true)]
         events: Vec<String>,
         /// Scope to a specific space ID (numeric)
         #[arg(long)]
@@ -87,6 +88,14 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
             task,
         } => {
             let ws_id = resolve_workspace(cli)?;
+            if events.iter().any(|e| e.trim().is_empty()) {
+                return Err(CliError::ClientError {
+                    message: "--event must name an event (use * for every event); got an empty \
+                              value"
+                        .into(),
+                    status: 0,
+                });
+            }
             let mut body = serde_json::json!({
                 "endpoint": endpoint,
                 "events": events,

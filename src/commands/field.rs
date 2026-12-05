@@ -45,6 +45,28 @@ pub enum FieldCommands {
 
 const FIELD_FIELDS: &[&str] = &["id", "name", "type", "required"];
 
+/// Custom-field types whose value is a string.
+const TEXT_FIELD_TYPES: &[&str] = &["text", "short_text", "email", "phone", "url"];
+
+/// Whether `field_id` on the task at `task_path` is a text-type field,
+/// read from the task's `custom_fields`. A failed read answers false, so
+/// the value is sent as before and the write reports any real error.
+pub(crate) async fn is_text_field(client: &ClickUpClient, task_path: &str, field_id: &str) -> bool {
+    let Ok(task) = client.get(task_path).await else {
+        return false;
+    };
+    task.get("custom_fields")
+        .and_then(|f| f.as_array())
+        .and_then(|fields| {
+            fields
+                .iter()
+                .find(|f| f.get("id").and_then(|i| i.as_str()) == Some(field_id))
+        })
+        .and_then(|f| f.get("type"))
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| TEXT_FIELD_TYPES.contains(&t))
+}
+
 /// ClickUp custom-field IDs are UUIDs; task IDs never are (short
 /// alphanumeric or `PREFIX-42` custom IDs). When the two positionals arrive
 /// in the natural API order (task first) instead of the CLI's
@@ -121,10 +143,18 @@ pub async fn execute(command: FieldCommands, cli: &Cli) -> Result<(), CliError> 
             let (field_id, task_id) = maybe_unswap(field_id, task_id);
             let task = git::require_task(cli, task_id.as_deref(), true)?;
             // Try to parse value as JSON first, fallback to string
-            let parsed_value: serde_json::Value =
-                serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
-            let body = serde_json::json!({ "value": parsed_value });
+            let mut parsed_value: serde_json::Value =
+                serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value.clone()));
             let q = crate::commands::workspace::custom_task_query(cli, &task)?;
+            // A number- or boolean-looking value for a text-type field is
+            // sent as the raw text typed (#176): `--value 12345` on a
+            // short_text field must not become the number 12345.
+            if (parsed_value.is_number() || parsed_value.is_boolean())
+                && is_text_field(&client, &format!("/v2/task/{}{}", task.id, q), &field_id).await
+            {
+                parsed_value = serde_json::Value::String(value);
+            }
+            let body = serde_json::json!({ "value": parsed_value });
             let resp = client
                 .post(
                     &format!("/v2/task/{}/field/{}{}", task.id, field_id, q),
