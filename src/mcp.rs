@@ -4309,7 +4309,12 @@ async fn dispatch_tool(
             let url = uploaded
                 .get("url")
                 .and_then(|u| u.as_str())
-                .ok_or("Upload succeeded but the response contained no attachment URL")?
+                .ok_or_else(|| {
+                    format!(
+                        "The image was uploaded to task {} but ClickUp returned no attachment URL; check the task's attachments before retrying, or the image will be attached twice",
+                        task_id
+                    )
+                })?
                 .to_string();
             let alt = args
                 .get("alt")

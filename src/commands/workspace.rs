@@ -124,7 +124,7 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
         WorkspaceCommands::Plan => {
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/plan", ws_id)).await?;
-            if cli.output == "json" {
+            if crate::output::is_json_mode(&cli.output) {
                 crate::output::print_json(&resp);
             } else {
                 let plan_name = resp

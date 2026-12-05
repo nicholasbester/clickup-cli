@@ -24,7 +24,7 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 | `--start MS` + `--start-id ID` | Manual boundary pair, local to `comment list` / `comment replies` (not a global flag) |
 | `--token TOKEN` | Override config file token |
 | `--workspace ID` | Override default workspace |
-| `--timeout SECS` | HTTP timeout (default 30) |
+| `--timeout SECS` | HTTP timeout in seconds for each attempt (default 30, minimum 1; `0` is rejected). A timed-out read is retried once |
 | `--dry-run` | Print each write request as one JSON line `{"method","url","body"}` on stdout and send nothing (also `CLICKUP_DRY_RUN=1`). Reads still run, so lookups (tags, @mentions, members) resolve. Uploads show file name, size and any extra text fields, not bytes. The token is never printed, and secret body fields and query parameters (`client_secret`, `password`, `access_token`, `refresh_token`, `token`, `api_key`, `secret`, `authorization`, case-insensitive, at any depth, and the OAuth `code` on `/v2/oauth/token`) show as `[REDACTED]`. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. Exit 0 |
 | `--read-only` | Refuse every write (POST/PUT/PATCH/DELETE, uploads) before it is sent, exit 1 (also `CLICKUP_READ_ONLY=1`). Reads and the typed `audit-log query` POST still run; a raw `api POST` is refused even to the audit-log endpoint. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. With `mcp serve`, also limits tools to the read profile |
 
@@ -766,6 +766,8 @@ clickup-cli mcp serve
 | 2 | Auth/permission error (401, 403) |
 | 3 | Not found (404) |
 | 4 | Rate limited (429) |
-| 5 | Server error (5xx) |
+| 5 | Server error (5xx) or request timeout (except a write already answered with a 2xx: exit 1, change applied) |
+
+Retries: a GET (and the read-only `audit-log query` POST) is retried up to 3 times with 1/2/4-second backoff after a 5xx or a transport error (refused or dropped connection, or a response body cut off mid-read); a timeout is retried only once, because `--timeout` applies to each attempt. A write is never replayed after a 5xx or once the request may have reached ClickUp; it is retried only when the connection could not be opened (nothing was sent). A 429 is retried once for every method, uploads included, after waiting for `X-RateLimit-Reset` plus one second (1 second without the header); if the reset is more than 60 seconds away (a few seconds of clock-skew slack allowed) the command fails at once with exit 4 and a `Retry after N seconds` hint. A request timeout exits 5; the error status line shows the real 5xx code. Exception: a write ClickUp already answered with a 2xx whose response body then fails or times out exits 1 and says the change was applied (do not repeat it). Under `--output json` or `json-compact`, errors are printed to stderr as JSON with `message`, `exit_code`, `hint` and, when known, `status`.
 
 [← Home](.)  ·  [Installation →](install)  ·  [MCP Server →](mcp)

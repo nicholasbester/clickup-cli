@@ -1146,6 +1146,8 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
                 if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
@@ -1220,6 +1222,8 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
                 if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
