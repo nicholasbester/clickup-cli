@@ -2241,7 +2241,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_audit_log_query",
-            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime; plus timestamp/createdAt/date when the event carries its time there). Verified against ClickUp's published v3 spec with mocks, not a live Enterprise workspace; the spec documents no response schema, so the event array is read from data, events, auditLogs, audit_logs, logs or a bare array. Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction until the server returns an empty page or limit is reached; each page's pageTimestamp is the previous page's oldest (before) or newest (after) event time, and rows repeated across pages are dropped. When limit cuts items, `next_page_timestamp` resumes right after the last item returned.",
+            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime; plus timestamp/createdAt/date when the event carries its time there). Verified against ClickUp's published v3 spec with mocks, not a live Enterprise workspace; the spec documents no response schema, so the event array is read from data, events, auditLogs, audit_logs, logs or a bare array. Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction until the server returns an empty or short last page or limit is reached. Each page is sorted into walk order (newest first for before or no direction, oldest first for after), rows already returned are dropped (by id, else whole value), and the next pageTimestamp is the last row's time; `next_page_timestamp` is always the time of the last item returned, so resuming skips nothing. A full page with no readable event time stops with has_more and truncated true and a `note`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -5991,8 +5991,9 @@ async fn dispatch_tool(
                 .transpose()?;
             // The spec types both as string[]: numbers become strings and a
             // single value is wrapped.
-            let user_ids = crate::commands::audit_log::string_list(args.get("user_id"));
-            let user_emails = crate::commands::audit_log::string_list(args.get("user_email"));
+            let user_ids = crate::commands::audit_log::string_list(args.get("user_id"), "user_id")?;
+            let user_emails =
+                crate::commands::audit_log::string_list(args.get("user_email"), "user_email")?;
             let start_time = args.get("start_time").and_then(|v| v.as_i64());
             let end_time = args.get("end_time").and_then(|v| v.as_i64());
 
@@ -6002,10 +6003,16 @@ async fn dispatch_tool(
                 .as_deref()
                 .map(crate::commands::audit_log::normalize_page_direction)
                 .transpose()?;
-            if bargs.page_rows.is_some_and(|n| n < 1) {
-                return Err("page_rows must be at least 1".to_string());
+            match args.get("page_rows") {
+                None | Some(Value::Null) => {}
+                Some(v) if v.as_i64().is_some_and(|n| n >= 1) => {}
+                Some(v) => {
+                    return Err(format!(
+                        "page_rows must be an integer of at least 1, got {}",
+                        v
+                    ))
+                }
             }
-            let direction = bargs.page_direction.clone();
             let path = format!("/v3/workspaces/{}/auditlogs", team_id);
 
             pagination::body_pagination_dispatch(
@@ -6059,9 +6066,9 @@ async fn dispatch_tool(
                     }
                     body
                 },
-                // Next pageTimestamp: the page's oldest (before) or newest
-                // (after) event time, else the last row's (see page_boundary).
-                |page| crate::commands::audit_log::page_boundary(page, direction.as_deref()),
+                // One event's time (Unix ms), from whichever field holds it;
+                // the pager sorts each page by it and pages on it.
+                crate::commands::audit_log::event_timestamp,
             )
             .await
         }

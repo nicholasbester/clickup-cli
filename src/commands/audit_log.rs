@@ -146,31 +146,26 @@ pub fn event_timestamp(item: &serde_json::Value) -> Option<i64> {
     })
 }
 
-/// The next request's `pagination.pageTimestamp` after `page`. The spec says
-/// "the timestamp of the last row on the previous page" but not how a page is
-/// sorted, so for a known direction the page's oldest (`before`) or newest
-/// (`after`) event time is used, which is the last row when the page is
-/// sorted in walk order. With no direction the last row's time is used.
-pub fn page_boundary(page: &[serde_json::Value], direction: Option<&str>) -> Option<i64> {
-    match direction {
-        Some("before") => page.iter().filter_map(event_timestamp).min(),
-        Some("after") => page.iter().filter_map(event_timestamp).max(),
-        _ => page.last().and_then(event_timestamp),
-    }
-}
-
 /// Filter values the spec types as `string[]` (`userId`, `userEmail`): an
-/// array or a single value, with numbers sent as strings.
-pub fn string_list(value: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+/// array or a single value, with numbers sent as strings. Any other value
+/// is an error rather than a silently dropped filter (which would widen the
+/// query to every user). `name` is the argument name for the message.
+pub fn string_list(
+    value: Option<&serde_json::Value>,
+    name: &str,
+) -> Result<Vec<serde_json::Value>, String> {
     let one = |v: &serde_json::Value| match v {
-        serde_json::Value::String(s) => Some(serde_json::Value::String(s.clone())),
-        serde_json::Value::Number(n) => Some(serde_json::Value::String(n.to_string())),
-        _ => None,
+        serde_json::Value::String(s) => Ok(serde_json::Value::String(s.clone())),
+        serde_json::Value::Number(n) => Ok(serde_json::Value::String(n.to_string())),
+        other => Err(format!(
+            "{} must be a string, a number or an array of them, got {}",
+            name, other
+        )),
     };
     match value {
-        Some(serde_json::Value::Array(items)) => items.iter().filter_map(one).collect(),
-        Some(v) => one(v).into_iter().collect(),
-        None => Vec::new(),
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => items.iter().map(one).collect(),
+        Some(v) => Ok(vec![one(v)?]),
     }
 }
 
@@ -270,7 +265,7 @@ pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliErro
                 },
                 extra_pagination,
                 page_timestamp,
-                |page| page_boundary(page, page_direction_owned.as_deref()),
+                event_timestamp,
             )
             .await?;
 

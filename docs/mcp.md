@@ -298,20 +298,22 @@ With `all=true` the server walks pages until natural termination:
 - **page-style**: ClickUp reports `last_page=true`.
 - **cursor-style**: `next_cursor` is null or empty.
 - **start-id-style**: the returned page is shorter than ClickUp's documented page size (25).
-- **body-style**: the server returns an empty response, or a short page that holds only rows already returned without moving the boundary (the last page of a server whose `pageTimestamp` is inclusive).
+- **body-style**: the server returns an empty page, or a page that does not move the boundary and is short (fewer rows than `min(page_rows, biggest page so far)`) or holds only rows at the boundary time (the last page of a server whose `pageTimestamp` is inclusive). A page that does not move the boundary otherwise stops with `stopped_on_repeat`.
 
 …or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints, and the walk also ends when two pages in a row contain only IDs already returned (a server ignoring the page parameter); a single repeated page is dropped and the walk continues.
 
-`has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need. The body-style `next_page_timestamp` is the exception: after a `limit` cut it is the time of the last item **returned**, so resuming from it does not skip the items `limit` dropped.
+`has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need. The body-style `next_page_timestamp` is the exception: each page is sorted into walk order before `limit` keeps its first rows, and `next_page_timestamp` is then the time of the last item **returned**, so resuming from it does not skip the items `limit` dropped.
 
 ### Audit log (`clickup_audit_log_query`)
 
 The audit-log endpoint is Enterprise-only. Its behaviour is **verified against ClickUp's published v3 OpenAPI spec with a mock server** (`tests/test_audit_log_59.rs`), not against a live Enterprise workspace (#59). What the spec fixes, the tool follows exactly: the body is `{applicability, filter?, pagination?}`, `pagination` is `{pageRows, pageTimestamp, pageDirection}` and `pageDirection` is `before` or `after` (`NEXT`/`PREVIOUS` are accepted as aliases). Where the spec is silent, the tool is tolerant:
 
 - **Response shape.** The spec documents no response schema, so the event array is read from `data`, `events`, `auditLogs`, `audit_logs` or `logs`, or a bare array.
-- **Event time.** The next `pageTimestamp` comes from `eventTime`, `timestamp`, `createdAt`, `created_at` or `date` (Unix ms, a numeric string, or an RFC 3339 string). The compact event keeps `eventTime`, plus whichever of the others is present.
-- **Page order.** The spec says to pass "the timestamp of the last row on the previous page" but not how a page is sorted, so with `before` the page's oldest event time is used and with `after` its newest (the last row when the page is in walk order); without a direction, the last row's.
-- **Inclusive boundary.** The spec does not say whether `pageTimestamp` is inclusive, so a row an earlier page already returned is dropped, and a short page holding only such rows ends the walk.
+- **Event time.** Read from `eventTime`, `timestamp`, `createdAt`, `created_at` or `date` (a number, a numeric string, or an RFC 3339 string) and taken as Unix milliseconds. The compact event keeps `eventTime`, plus whichever of the others is present. A full page whose last row has no readable time stops the walk with `has_more: true`, `truncated: true` and a `note`.
+- **Page order.** The spec says to pass "the timestamp of the last row on the previous page" but not how a page is sorted, so each page is stably sorted into walk order (newest first for `before`, oldest first for `after`) when every row has a readable time, and the last row's time is the next `pageTimestamp`.
+- **No direction.** Without `page_direction` none is sent and the walk is treated as `before` (the spec's choice "for most use cases"): newest first.
+- **Inclusive boundary.** The spec does not say whether `pageTimestamp` is inclusive, so rows an earlier page already returned are dropped (deduplicated by `id`, else by whole value), and a page that does not move the boundary ends the walk quietly when it is short or holds only rows at the boundary time.
+- **Same-millisecond events.** As with any timestamp paging, if ClickUp's boundary is exclusive, events sharing one millisecond across a page boundary can be missed.
 - **First page.** The spec says the first page's `pageTimestamp` "should be the current timestamp"; the tool sends none unless `page_timestamp` is given, leaving the start to ClickUp's default.
 - **`filter.eventType`.** The spec's schema types it as a single string but its example sends an array; the tool sends a string. `user_id` / `user_email` are sent as string arrays (numbers become strings, a single value is wrapped).
 

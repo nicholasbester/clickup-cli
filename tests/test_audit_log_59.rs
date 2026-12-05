@@ -66,6 +66,8 @@ enum TimeField {
     CreatedAt,
     /// `timestamp` as an RFC 3339 string.
     IsoTimestamp,
+    /// A time field the code does not know (`when`).
+    Unknown,
 }
 
 /// A spec-shaped audit-log server holding events 1..=count.
@@ -80,6 +82,11 @@ struct AuditServer {
     inclusive: bool,
     /// `after` pages come newest-first instead of oldest-first.
     after_desc: bool,
+    /// `before` pages (and pages with no direction) come oldest-first
+    /// instead of newest-first.
+    before_asc: bool,
+    /// Events carry no `id`.
+    no_ids: bool,
 }
 
 impl AuditServer {
@@ -91,6 +98,8 @@ impl AuditServer {
             default_rows: 50,
             inclusive: false,
             after_desc: false,
+            before_asc: false,
+            no_ids: false,
         }
     }
 
@@ -110,6 +119,11 @@ impl AuditServer {
                 let t = jiff::Timestamp::from_millisecond(ts(n)).unwrap();
                 e["timestamp"] = json!(t.to_string());
             }
+            TimeField::Unknown => e["when"] = json!(ts(n)),
+        }
+        if self.no_ids {
+            e.as_object_mut().unwrap().remove("id");
+            e["eventType"] = json!(format!("USER_LOGIN_{n}"));
         }
         e
     }
@@ -143,7 +157,7 @@ impl Respond for AuditServer {
             other => panic!("pageDirection outside the spec enum: {other}"),
         };
         ns.truncate(rows);
-        if dir == "after" && self.after_desc {
+        if (dir == "after" && self.after_desc) || (dir == "before" && self.before_asc) {
             ns.reverse();
         }
         let events: Vec<Value> = ns.iter().map(|&n| self.event(n)).collect();
@@ -825,5 +839,242 @@ async fn mcp_rejects_non_positive_page_rows_locally() {
         json!({"applicability": "auth-and-security", "page_rows": 0}),
     );
     assert!(err.contains("page_rows"), "{err}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+// ── Round 2: walk order, id-less rows, unreadable boundaries ───────────────
+
+/// Oldest-first `before` pages are put in walk order: no row is skipped,
+/// and a limit cut resumes after the last returned row.
+#[tokio::test]
+async fn mcp_before_asc_pages_walk_and_resume_in_walk_order() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let mut audit = AuditServer::new(7);
+    audit.before_asc = true;
+    mount(&server, audit).await;
+
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true, "page_rows": 3,
+               "page_direction": "before"}),
+    );
+    assert_eq!(item_ids(&res["items"]), ev((1..=7).rev()));
+    assert_eq!(res["pagination"]["has_more"], json!(false));
+    let page = |t: Option<i64>| {
+        let mut p = json!({"pageRows": 3, "pageDirection": "before"});
+        if let Some(t) = t {
+            p["pageTimestamp"] = json!(t);
+        }
+        body(p)
+    };
+    assert_eq!(
+        bodies(&server).await,
+        vec![
+            page(None),
+            page(Some(ts(5))),
+            page(Some(ts(2))),
+            page(Some(ts(1)))
+        ]
+    );
+
+    // limit 2 of the first page (ev7, ev6, ev5 served as 5, 6, 7).
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "limit": 2, "page_rows": 3,
+               "page_direction": "before"}),
+    );
+    assert_eq!(item_ids(&res["items"]), ev([7, 6]));
+    assert_eq!(res["pagination"]["next_page_timestamp"], json!(ts(6)));
+    assert_eq!(res["pagination"]["truncated"], json!(true));
+    assert_eq!(res["pagination"]["has_more"], json!(true));
+}
+
+/// Newest-first `after` pages with a limit cut: resuming loses nothing.
+#[tokio::test]
+async fn mcp_after_desc_limit_resumes_after_last_returned() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let mut audit = AuditServer::new(5);
+    audit.after_desc = true;
+    mount(&server, audit).await;
+
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "limit": 2, "page_rows": 3,
+               "page_direction": "after", "page_timestamp": ts(0)}),
+    );
+    assert_eq!(item_ids(&res["items"]), ev([1, 2]));
+    assert_eq!(res["pagination"]["next_page_timestamp"], json!(ts(2)));
+    assert_eq!(
+        bodies(&server).await,
+        vec![body(
+            json!({"pageRows": 3, "pageDirection": "after", "pageTimestamp": ts(0)})
+        )]
+    );
+}
+
+/// No direction is walked as `before`: oldest-first pages still return
+/// every event, with no repeat warning.
+#[tokio::test]
+async fn cli_no_direction_oldest_first_pages_walk_cleanly() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let mut audit = AuditServer::new(5);
+    audit.before_asc = true;
+    mount(&server, audit).await;
+
+    let (out, err) = cli(
+        dir.path(),
+        &server,
+        &["--page-rows", "2", "--all", "--output", "json"],
+    );
+    assert_eq!(ids_json(&out), ev([5, 4, 3, 2, 1]));
+    assert_eq!(err, "");
+    assert_eq!(
+        bodies(&server).await,
+        vec![
+            body(json!({"pageRows": 2})),
+            body(json!({"pageRows": 2, "pageTimestamp": ts(4)})),
+            body(json!({"pageRows": 2, "pageTimestamp": ts(2)})),
+            body(json!({"pageRows": 2, "pageTimestamp": ts(1)})),
+        ]
+    );
+}
+
+/// Inclusive boundary, events without `id`: deduplicated by whole value,
+/// the walk ends cleanly (no 100-page cap, no warning).
+#[tokio::test]
+async fn idless_inclusive_events_end_cleanly_without_duplicates() {
+    let mut audit = AuditServer::new(5);
+    audit.inclusive = true;
+    audit.no_ids = true;
+    let types = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["eventType"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let want: Vec<String> = (1..=5).rev().map(|n| format!("USER_LOGIN_{n}")).collect();
+
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let (out, err) = cli(
+        dir.path(),
+        &server,
+        &["--page-rows", "2", "--all", "--output", "json"],
+    );
+    assert_eq!(types(&serde_json::from_str(&out).unwrap()), want);
+    assert_eq!(err, "");
+    assert_eq!(bodies(&server).await.len(), 5);
+
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true, "page_rows": 2}),
+    );
+    assert_eq!(types(&res["items"]), want);
+    let p = &res["pagination"];
+    assert_eq!(p["has_more"], json!(false), "{p}");
+    assert_eq!(p["truncated"], json!(false), "{p}");
+    assert_eq!(bodies(&server).await.len(), 5);
+}
+
+/// Inclusive boundary, one event, no page size: the second (boundary-only)
+/// page is the natural end, not a repeat.
+#[tokio::test]
+async fn inclusive_single_event_without_page_rows_ends_quietly() {
+    let mut audit = AuditServer::new(1);
+    audit.inclusive = true;
+
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let (out, err) = cli(dir.path(), &server, &["--all", "-q"]);
+    assert_eq!(out, "ev1\n");
+    assert_eq!(err, "");
+    assert_eq!(
+        bodies(&server).await,
+        vec![body(json!({})), body(json!({"pageTimestamp": ts(1)}))]
+    );
+
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true}),
+    );
+    assert_eq!(item_ids(&res["items"]), ev([1]));
+    let p = &res["pagination"];
+    assert_eq!(p["has_more"], json!(false), "{p}");
+    assert!(p.get("stopped_on_repeat").is_none(), "{p}");
+}
+
+/// A full page whose events carry an unknown time field: the walk cannot
+/// continue, and says so instead of ending silently.
+#[tokio::test]
+async fn full_page_without_readable_time_is_reported() {
+    let mut audit = AuditServer::new(5);
+    audit.time = TimeField::Unknown;
+
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, audit).await;
+    let (out, err) = cli(dir.path(), &server, &["--page-rows", "2", "--all", "-q"]);
+    assert_eq!(out, "ev5\nev4\n");
+    assert!(
+        err.contains("could not read the next-page boundary"),
+        "stderr: {err}"
+    );
+    assert_eq!(bodies(&server).await.len(), 1);
+
+    // Single page: the note says the boundary is unknown, not a timestamp.
+    let (_, err) = cli(dir.path(), &server, &["--page-rows", "2", "-q"]);
+    assert!(err.contains("could not be read"), "stderr: {err}");
+    assert!(!err.contains("--page-timestamp"), "stderr: {err}");
+
+    // A short page is the natural end: no warning.
+    let (_, err) = cli(dir.path(), &server, &["--page-rows", "9", "--all", "-q"]);
+    assert_eq!(err, "");
+
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true, "page_rows": 2}),
+    );
+    assert_eq!(item_ids(&res["items"]), ev([5, 4]));
+    let p = &res["pagination"];
+    assert_eq!(p["has_more"], json!(true), "{p}");
+    assert_eq!(p["truncated"], json!(true), "{p}");
+    assert!(p["note"].as_str().unwrap().contains("boundary"), "{p}");
+    assert!(p.get("next_page_timestamp").is_none(), "{p}");
+}
+
+#[tokio::test]
+async fn mcp_rejects_bad_filter_and_page_rows_types() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for (args, needle) in [
+        (json!({"user_email": [true]}), "user_email"),
+        (json!({"user_id": {"a": 1}}), "user_id"),
+        (json!({"user_id": ["182", null]}), "user_id"),
+        (json!({"page_rows": "5"}), "page_rows"),
+        (json!({"page_rows": 2.5}), "page_rows"),
+    ] {
+        let mut args = args;
+        args["applicability"] = json!("auth-and-security");
+        let err = mcp_error(dir.path(), &server, args.clone());
+        assert!(err.contains(needle), "{args}: {err}");
+    }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
