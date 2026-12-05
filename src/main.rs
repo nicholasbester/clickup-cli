@@ -46,14 +46,8 @@ async fn async_main() {
             // error, so stderr stays parseable (#195).
             let mode = clickup_cli::prescan_output_mode(std::env::args_os().skip(1));
             if clickup_cli::output::is_json_mode(&mode) {
-                let message = e.to_string();
-                let message = message.trim();
-                let message = message.strip_prefix("error: ").unwrap_or(message);
-                clickup_cli::error::CliError::ClientError {
-                    message: message.to_string(),
-                    status: 0,
-                }
-                .print(&mode);
+                let (message, hint) = usage_error_parts(&e);
+                clickup_cli::error::CliError::Usage { message, hint }.print(&mode);
             } else {
                 let _ = e.print();
             }
@@ -72,6 +66,39 @@ async fn async_main() {
     // lives on the heap rather than the block_on caller's stack.
     let exit_code = Box::pin(run(cli)).await;
     std::process::exit(exit_code);
+}
+
+/// The JSON `message` and `hint` of a usage error: clap's first line
+/// (without `error: `) and the tip, usage and help lines after it. A group
+/// run without its subcommand (`task`) makes clap print the group's help
+/// instead of an error line, so the message then says a subcommand is
+/// required and the whole help is the hint.
+fn usage_error_parts(e: &clap::Error) -> (String, String) {
+    let text = e.to_string();
+    let text = text.trim();
+    if e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+        let command = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Usage: "))
+            .map(|usage| {
+                usage
+                    .split_whitespace()
+                    .take_while(|w| !w.starts_with('[') && !w.starts_with('<'))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(|| "clickup-cli".to_string());
+        return (
+            format!(
+                "'{}' requires a subcommand but one was not provided",
+                command
+            ),
+            text.to_string(),
+        );
+    }
+    let text = text.strip_prefix("error: ").unwrap_or(text);
+    let (message, hint) = text.split_once('\n').unwrap_or((text, ""));
+    (message.trim().to_string(), hint.trim().to_string())
 }
 
 async fn run(mut cli: Cli) -> i32 {

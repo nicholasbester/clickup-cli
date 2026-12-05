@@ -1091,7 +1091,29 @@ fn usage_errors_are_one_json_line() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["error"], json!(true));
     assert_eq!(lines[0]["exit_code"], json!(1));
-    assert!(lines[0]["message"].as_str().unwrap().contains("--bogus"));
+    // The message is clap's first line only; tip, usage and help are the hint.
+    assert_eq!(
+        lines[0]["message"],
+        json!("unexpected argument '--bogus' found")
+    );
+    let hint = lines[0]["hint"].as_str().unwrap();
+    assert!(hint.contains("Usage: clickup-cli task get"), "{hint}");
+    assert!(hint.contains("--help"), "{hint}");
+
+    let mut cmd = common::clickup_in(dir.path());
+    base(&mut cmd);
+    let out = cmd.args(["--output", "json", "task"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let lines = stderr_lines(&stderr_of(&out));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let message = lines[0]["message"].as_str().unwrap();
+    assert!(message.contains("requires a subcommand"), "{message}");
+    assert!(!message.contains('\n'), "{message}");
+    assert!(!message.starts_with("error: "), "{message}");
+    assert!(
+        lines[0]["hint"].as_str().unwrap().contains("Usage:"),
+        "{lines:?}"
+    );
 
     let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
@@ -1103,7 +1125,11 @@ fn usage_errors_are_one_json_line() {
     assert_eq!(out.status.code(), Some(1));
     let lines = stderr_lines(&stderr_of(&out));
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0]["message"].as_str().unwrap().contains("--list"));
+    assert_eq!(
+        lines[0]["message"],
+        json!("the following required arguments were not provided:")
+    );
+    assert!(lines[0]["hint"].as_str().unwrap().contains("--list <LIST>"));
 
     // --output=MODE spelling, and an invalid --output under CLICKUP_OUTPUT.
     let mut cmd = common::clickup_in(dir.path());
@@ -1236,4 +1262,109 @@ fn diagnostic_fields_cannot_shadow_reserved_keys() {
             assert_eq!(v["keep"], json!(1));
         }
     }
+}
+
+/// Two workspaces for the picker.
+async fn mock_two_workspaces(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"user": {"id": 9501, "username": "fixture"}})),
+        )
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/team"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"teams": [
+            {"id": "9001", "name": "First"},
+            {"id": "9002", "name": "Second"},
+        ]})))
+        .mount(server)
+        .await;
+}
+
+const NO_WORKSPACE: &str =
+    "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE";
+
+#[tokio::test]
+async fn workspace_picker_without_terminal_lists_choices_then_errors() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mock_two_workspaces(&server).await;
+
+    for mode in JSON_MODES {
+        let out = clickup(dir.path(), &server)
+            .env_remove("CLICKUP_WORKSPACE")
+            .args(["--output", mode, "setup", "--token", "pk_test_195"])
+            .write_stdin("")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let lines = stderr_lines(&stderr_of(&out));
+        assert_eq!(
+            codes(&lines),
+            ["authenticated", "workspace_choices"],
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[1]["workspaces"],
+            json!([{"id": "9001", "name": "First"}, {"id": "9002", "name": "Second"}])
+        );
+        let error = lines.last().unwrap();
+        assert_eq!(error["error"], json!(true));
+        assert_eq!(error["message"], json!(NO_WORKSPACE));
+    }
+    assert!(!dir.path().join("config.toml").exists());
+
+    // Table mode: the list as before, no prompt, the error on its own line.
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_WORKSPACE")
+        .args(["setup", "--token", "pk_test_195"])
+        .write_stdin("2\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains(
+            "\nFetching workspaces...\n  [1] First (ID: 9001)\n  [2] Second (ID: 9002)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Select workspace"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("\nError: {NO_WORKSPACE}\n")),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn setup_without_token_on_closed_stdin_prints_no_prompt() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for mode in JSON_MODES {
+        let out = clickup(dir.path(), &server)
+            .env_remove("CLICKUP_TOKEN")
+            .args(["--output", mode, "setup"])
+            .write_stdin("")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let lines = stderr_lines(&stderr_of(&out));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["error"], json!(true));
+        assert_eq!(lines[0]["message"], json!("No token provided"));
+    }
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_TOKEN")
+        .args(["setup"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr_of(&out);
+    assert!(stderr.starts_with("Error: No token provided\n"), "{stderr}");
+    assert!(!stderr.contains("API Token"), "{stderr}");
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

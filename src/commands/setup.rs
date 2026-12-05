@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::error::CliError;
 use crate::Cli;
 use clap::Args;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 #[derive(Args)]
 pub struct SetupArgs {
@@ -276,11 +276,23 @@ pub(crate) async fn validate_and_select_workspace(
             id.to_string()
         }
         _ => {
-            eprintln!("\nFetching workspaces...");
+            let mut text = String::from("\nFetching workspaces...");
+            let mut choices = Vec::new();
             for (i, ws) in teams.iter().enumerate() {
                 let id = ws.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = ws.get("name").and_then(|v| v.as_str()).unwrap_or("Unknown");
-                eprintln!("  [{}] {} (ID: {})", i + 1, name, id);
+                text.push_str(&format!("\n  [{}] {} (ID: {})", i + 1, name, id));
+                choices.push(serde_json::json!({ "id": id, "name": name }));
+            }
+            crate::output::note(
+                "workspace_choices",
+                &text,
+                serde_json::json!({ "workspaces": choices }),
+            );
+            // No picker without a terminal: a prompt would run into the
+            // error line (and is never answered by an agent) (#195).
+            if !io::stdin().is_terminal() {
+                return Err(no_workspace_selected());
             }
             let choice = prompt_choice(teams.len())?;
             let ws = &teams[choice - 1];
@@ -307,9 +319,14 @@ fn prompt_token_hidden(prompter: &mut dyn Prompter) -> Result<String, CliError> 
     Ok(token)
 }
 
+/// The token from stdin when it is not interactive (piped or redirected).
+/// The prompt is printed only when stdin is a terminal, so a missing token
+/// on a closed stdin is reported on its own line (#195).
 fn prompt_token() -> Result<String, CliError> {
-    eprint!("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ");
-    io::stderr().flush()?;
+    if io::stdin().is_terminal() {
+        eprint!("API Token (Settings > Apps; or use clickup-cli auth login for OAuth): ");
+        io::stderr().flush()?;
+    }
     let mut token = String::new();
     io::stdin().read_line(&mut token)?;
     let token = token.trim().to_string();
@@ -326,6 +343,16 @@ fn prompt_choice(max: usize) -> Result<usize, CliError> {
     };
     ask()?;
     read_choice(max, &mut io::stdin().lock(), &mut || ask())
+}
+
+/// The error when no workspace can be chosen without a terminal.
+fn no_workspace_selected() -> CliError {
+    CliError::ClientError {
+        message:
+            "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE"
+                .into(),
+        status: 0,
+    }
 }
 
 /// Blank lines tolerated at the workspace picker before giving up (a stray
@@ -345,10 +372,7 @@ fn read_choice(
     for attempt in 1..=BLANK_LINE_ATTEMPTS {
         line.clear();
         if input.read_line(&mut line)? == 0 {
-            return Err(CliError::ClientError {
-                message: "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE".into(),
-                status: 0,
-            });
+            return Err(no_workspace_selected());
         }
         if !line.trim().is_empty() {
             break;

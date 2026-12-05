@@ -31,6 +31,11 @@ pub enum CliError {
     ConfigError(String),
     #[error("{message}")]
     BranchDetect { message: String, hint: String },
+    /// A command-line usage error (unknown flag, missing argument) reported
+    /// as JSON: clap's first line as the message, its tip, usage and help
+    /// lines as the hint (#195). Exit 1.
+    #[error("{message}")]
+    Usage { message: String, hint: String },
     /// A config file that exists but cannot be read or parsed. `malformed`
     /// marks invalid TOML / non-UTF-8, which setup and login may replace.
     #[error("{message}")]
@@ -104,6 +109,10 @@ impl CliError {
                 message: f(message),
                 hint,
             },
+            CliError::Usage { message, hint } => CliError::Usage {
+                message: f(message),
+                hint,
+            },
             CliError::ConfigFile {
                 message,
                 hint,
@@ -145,6 +154,7 @@ impl CliError {
             CliError::ServerError { .. } => 5,
             CliError::ConfigError(_) => 1,
             CliError::BranchDetect { .. } => 1,
+            CliError::Usage { .. } => 1,
             CliError::ConfigFile { .. } => 1,
             CliError::OAuthExchange { status, .. } => match status {
                 401 | 403 => 2,
@@ -237,6 +247,7 @@ impl CliError {
                 Some("Run 'clickup-cli setup' for a personal token or 'clickup-cli auth login' for OAuth".into())
             }
             CliError::BranchDetect { hint, .. } => Some(hint.clone()),
+            CliError::Usage { hint, .. } => Some(hint.clone()).filter(|h| !h.is_empty()),
             CliError::ConfigFile { hint, .. } => Some(hint.clone()),
             CliError::OAuthExchange { .. } => Some(
                 "Authorization codes are single-use: run 'clickup-cli auth login' again, or get a new code before repeating 'auth oauth-token'".into(),
