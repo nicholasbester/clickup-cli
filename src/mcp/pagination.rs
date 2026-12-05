@@ -570,10 +570,16 @@ where
 /// - `compact_fields`: fields to project per item via `compact_items`.
 /// - `base_body`: closure returning a fresh non-pagination body each call.
 ///   The helper merges the `pagination` block into it.
-/// - `next_timestamp`: closure that takes the last item of the current
-///   response and returns the next request's `pageTimestamp` (typically the
-///   event's own timestamp field). `None` means "no further boundary
-///   available" — the loop ends.
+/// - `next_timestamp`: closure that takes a page of items and returns the
+///   next request's `pageTimestamp` (typically the oldest or newest event
+///   time on it, by direction). `None` means "no further boundary
+///   available" — the loop ends. It is also applied to the returned items
+///   when `limit` cuts them, so `next_page_timestamp` resumes right after the
+///   last item returned instead of skipping the ones that were cut.
+///
+/// Rows an earlier page already held are dropped (a server whose
+/// `pageTimestamp` is inclusive sends the boundary row again), and a short
+/// page that adds nothing without moving the boundary is the natural end.
 ///
 /// Termination: empty response, `next_timestamp` returns None, `limit` cap
 /// reached, or `MAX_PAGES` reached.
@@ -588,7 +594,7 @@ pub async fn body_pagination_dispatch<BB, NT>(
 ) -> Result<Value, String>
 where
     BB: Fn() -> Value,
-    NT: Fn(&Value) -> Option<i64>,
+    NT: Fn(&[Value]) -> Option<i64>,
 {
     let mut current_timestamp = args.page_timestamp;
     let mut collected: Vec<Value> = Vec::new();
@@ -603,6 +609,9 @@ where
     let mut guard = RepeatGuard::default();
     let mut capped = false;
     let mut repeated = false;
+    // Biggest page seen, the page size to judge a short page by when
+    // page_rows is unset.
+    let mut widest = 0usize;
 
     loop {
         // Build the body fresh each iteration: the base body, plus a
@@ -631,23 +640,34 @@ where
         let items = extract_array(&resp, items_keys).unwrap_or_default();
         let count = items.len();
 
-        // Derive next-page boundary from the last item BEFORE consuming it
-        // into the collected vec.
-        next_boundary = items.last().and_then(&next_timestamp);
+        // Derive next-page boundary from the page BEFORE consuming it into
+        // the collected vec.
+        next_boundary = next_timestamp(&items);
 
         pages_fetched += 1;
-        match guard.observe(&items) {
+        let (check, fresh) = guard.observe_fresh(items);
+        let stalled =
+            fresh.is_empty() && next_boundary.is_some() && next_boundary == current_timestamp;
+        match check {
             PageCheck::Stop => {
                 repeated = true;
                 break;
             }
             PageCheck::Repeat => {}
-            PageCheck::New => collected.extend(items),
+            PageCheck::New => collected.extend(fresh),
         }
 
-        if count == 0 {
+        // Only the boundary row(s) came back on a short page (against
+        // page_rows, or the biggest page so far when it is unset): the end of
+        // an inclusive-boundary walk, not a server ignoring pageTimestamp.
+        let short = match args.page_rows {
+            Some(rows) => (count as i64) < rows,
+            None => count < widest,
+        };
+        if count == 0 || (stalled && short) {
             reached_end = true;
         }
+        widest = widest.max(count);
 
         if !args.all || reached_end {
             break;
@@ -672,7 +692,13 @@ where
         }
     }
 
-    let truncated = apply_limit(args.limit, &mut collected) || capped || repeated;
+    let cut = apply_limit(args.limit, &mut collected);
+    if cut {
+        // Resume after the last item returned, not after the items `limit`
+        // dropped (they would never be seen).
+        next_boundary = next_timestamp(&collected);
+    }
+    let truncated = cut || capped || repeated;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -1153,7 +1179,7 @@ mod tests {
             &["data"],
             &["id", "eventTime"],
             || json!({"applicability": "AUTH"}),
-            |item| item.get("eventTime").and_then(|v| v.as_i64()),
+            |page: &[Value]| page.last().and_then(|e| e["eventTime"].as_i64()),
         )
         .await
         .unwrap();
@@ -1217,7 +1243,7 @@ mod tests {
             &["data"],
             &["id"],
             || json!({"applicability": "AUTH"}),
-            |item| item.get("eventTime").and_then(|v| v.as_i64()),
+            |page: &[Value]| page.last().and_then(|e| e["eventTime"].as_i64()),
         )
         .await
         .unwrap();
@@ -1257,7 +1283,7 @@ mod tests {
             &["data"],
             &["id"],
             || json!({"applicability": "AUTH"}),
-            |item| item.get("eventTime").and_then(|v| v.as_i64()),
+            |page: &[Value]| page.last().and_then(|e| e["eventTime"].as_i64()),
         )
         .await
         .unwrap();
@@ -1269,12 +1295,12 @@ mod tests {
             Some(true),
             "limit-truncated non-empty page should report has_more=true"
         );
-        // next_page_timestamp should be the last item's timestamp from the
-        // UNTRUNCATED response (e3 = 1700000020), so the caller can continue
-        // from where the server left off.
+        // next_page_timestamp is the last RETURNED item's timestamp (e2 =
+        // 1700000015): resuming from e3's would skip e3, which limit dropped
+        // and the caller never saw (#59).
         assert_eq!(
             p.get("next_page_timestamp").and_then(|v| v.as_i64()),
-            Some(1700000020)
+            Some(1700000015)
         );
     }
 
@@ -1606,7 +1632,7 @@ mod tests {
                     &["data"],
                     &["id"],
                     || json!({}),
-                    |item| item.get("eventTime").and_then(|v| v.as_i64()),
+                    |page: &[Value]| page.last().and_then(|e| e["eventTime"].as_i64()),
                 )
                 .await
                 .unwrap()
@@ -1614,7 +1640,9 @@ mod tests {
         };
         let limited = run(json!({"limit": 1})).await;
         assert_eq!(limited["pagination"]["truncated"], json!(true));
-        assert_eq!(limited["pagination"]["next_page_timestamp"], json!(20));
+        // Resume after the last item returned (e1), not after e2, which
+        // limit dropped and a resume from 20 would skip (#59).
+        assert_eq!(limited["pagination"]["next_page_timestamp"], json!(10));
         assert!(limited["pagination"].get("stopped_on_repeat").is_none());
 
         // The server ignores pageTimestamp: repeat stop after 3 requests.
@@ -1656,7 +1684,7 @@ mod tests {
             &["data"],
             &["id"],
             || json!({}),
-            |item| item.get("eventTime").and_then(|v| v.as_i64()),
+            |page: &[Value]| page.last().and_then(|e| e["eventTime"].as_i64()),
         )
         .await
         .unwrap();

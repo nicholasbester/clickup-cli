@@ -88,6 +88,23 @@ pub struct RepeatGuard {
 }
 
 impl RepeatGuard {
+    /// Like [`RepeatGuard::observe`], and also return the page minus any
+    /// item whose ID an earlier page already held. Body-style walks use it to
+    /// drop the boundary row a server sends again when its `pageTimestamp`
+    /// is inclusive (the audit-log spec does not say, #59).
+    pub fn observe_fresh(&mut self, items: Vec<Value>) -> (PageCheck, Vec<Value>) {
+        let fresh: Vec<Value> = items
+            .iter()
+            .filter(|item| match item.get("id") {
+                Some(Value::String(s)) => !self.seen.contains(s),
+                Some(Value::Number(n)) => !self.seen.contains(&n.to_string()),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        (self.observe(&items), fresh)
+    }
+
     /// Record `items` and classify the page.
     pub fn observe(&mut self, items: &[Value]) -> PageCheck {
         let ids: Option<Vec<String>> = items
@@ -408,7 +425,12 @@ where
 }
 
 /// Body-based walker for the v3 audit-log endpoint. POST to `path` with
-/// `base_body() + pagination block`; advance via `next_timestamp(last_item)`.
+/// `base_body() + pagination block`; advance via `next_timestamp(page)`,
+/// which returns the next `pageTimestamp` for the page just fetched.
+///
+/// Rows an earlier page already held are dropped, and a page that adds no
+/// new rows without moving the boundary ends the walk when it is short: that
+/// is the last page of a server whose `pageTimestamp` is inclusive.
 /// `extra_pagination` lets the caller pre-populate `pageRows` /
 /// `pageDirection` fields the helper doesn't manage directly.
 ///
@@ -431,7 +453,7 @@ pub async fn walk_body<BB, NT>(
 ) -> Result<Vec<Value>, CliError>
 where
     BB: Fn() -> Value,
-    NT: Fn(&Value) -> Option<i64>,
+    NT: Fn(&[Value]) -> Option<i64>,
 {
     let page_rows = extra_pagination
         .get("pageRows")
@@ -443,6 +465,9 @@ where
     let mut guard = RepeatGuard::default();
     // Next boundary after a single full page (no `--all`), for the note.
     let mut resume: Option<i64> = None;
+    // Biggest page seen, the page size to judge a short page by when
+    // pageRows is unset.
+    let mut widest = 0usize;
 
     loop {
         let mut body = base_body();
@@ -457,16 +482,25 @@ where
         let resp = client.post_read(path, &body).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
         let count = items.len();
-        let next = items.last().and_then(&next_timestamp);
+        let next = next_timestamp(&items);
         pages_fetched += 1;
-        match guard.observe(&items) {
+        let (check, fresh) = guard.observe_fresh(items);
+        let stalled = fresh.is_empty() && next.is_some() && next == current_timestamp;
+        match check {
             PageCheck::Stop => {
                 warn_repeat(&requests_label(pages_fetched));
                 break;
             }
             PageCheck::Repeat => {}
-            PageCheck::New => collected.extend(items),
+            PageCheck::New => collected.extend(fresh),
         }
+        // Only the boundary row(s) came back and the page is short (against
+        // pageRows, or the biggest page so far when it is unset): the end of
+        // an inclusive-boundary walk, not a server ignoring pageTimestamp.
+        if stalled && count < page_rows.unwrap_or(widest) {
+            break;
+        }
+        widest = widest.max(count);
 
         if !cli.all {
             if page_rows.is_some_and(|rows| rows > 0 && count >= rows) {

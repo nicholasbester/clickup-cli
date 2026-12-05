@@ -266,7 +266,7 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | `group` | list, create, update, delete |
 | `role` | list |
 | `shared` | list |
-| `audit-log` | query |
+| `audit-log` | query (Enterprise; verified against ClickUp's published spec with mocks, not a live workspace) |
 | `acl` | update |
 | **Utilities** | |
 | `status` | Offline summary: config path, masked token (keychain token not read), auth kind and source, workspace |
