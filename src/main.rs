@@ -37,16 +37,35 @@ async fn async_main() {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
-            let code = if e.use_stderr() { 1 } else { 0 };
-            let _ = e.print();
-            std::process::exit(code);
+            if !e.use_stderr() {
+                let _ = e.print();
+                std::process::exit(0);
+            }
+            // A usage error under a JSON mode (from a pre-scan of argv for
+            // --output, else CLICKUP_OUTPUT) is the usual one-line JSON
+            // error, so stderr stays parseable (#195).
+            let mode = clickup_cli::prescan_output_mode(std::env::args_os().skip(1));
+            if clickup_cli::output::is_json_mode(&mode) {
+                let message = e.to_string();
+                let message = message.trim();
+                let message = message.strip_prefix("error: ").unwrap_or(message);
+                clickup_cli::error::CliError::ClientError {
+                    message: message.to_string(),
+                    status: 0,
+                }
+                .print(&mode);
+            } else {
+                let _ = e.print();
+            }
+            std::process::exit(1);
         }
     };
     if let Err(e) = cli.resolve_globals() {
-        // The output mode itself may be what failed to resolve; only an
-        // explicit, valid `--output json` asks for a JSON error.
-        let mode = cli.output_flag.as_deref().unwrap_or("table");
-        e.print(mode);
+        // The output mode itself is what failed to resolve (an unknown
+        // --output value): report it in the mode CLICKUP_OUTPUT or the
+        // config would give.
+        let mode = clickup_cli::output_mode_without_flag();
+        e.print(&mode);
         std::process::exit(e.exit_code());
     }
     // Box the dispatch future (as large as the biggest command future) so it
@@ -57,7 +76,13 @@ async fn async_main() {
 
 async fn run(mut cli: Cli) -> i32 {
     use std::mem;
-    let output = cli.output.clone();
+    // `mcp serve` keeps plain-text stderr whatever the output mode: stdout
+    // carries the protocol, and stderr is its log (#195).
+    let output = if matches!(cli.command, Commands::Mcp { .. }) {
+        "table".to_string()
+    } else {
+        cli.output.clone()
+    };
     clickup_cli::output::set_list_limit(cli.limit);
     clickup_cli::output::set_stderr_mode(&output);
     if let Err(e) = commands::pagination::check_pagination_flags(&cli, &cli.command) {

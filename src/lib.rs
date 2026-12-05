@@ -141,6 +141,47 @@ pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
     resolve_output_with(flag, true)
 }
 
+/// The output mode to report an invalid `--output` value in: the mode
+/// CLICKUP_OUTPUT or the config would give without the flag (#195), so an
+/// agent that asked for JSON elsewhere still gets a JSON error.
+pub fn output_mode_without_flag() -> String {
+    resolve_output_with(None, false).unwrap_or_else(|_| "table".to_string())
+}
+
+/// The output mode for an argument-parsing (usage) error, when clap could
+/// not build a [`Cli`]: the last `--output MODE` / `--output=MODE` before
+/// any `--` in `args` (program name excluded), else a non-empty
+/// CLICKUP_OUTPUT, else `table`. The config is not read here.
+pub fn prescan_output_mode<I, S>(args: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut found = None;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let arg = arg.as_ref().to_string_lossy().into_owned();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--output" {
+            if let Some(v) = iter.next() {
+                found = Some(v.as_ref().to_string_lossy().into_owned());
+            }
+        } else if let Some(v) = arg.strip_prefix("--output=") {
+            found = Some(v.to_string());
+        }
+    }
+    found
+        .or_else(|| {
+            std::env::var("CLICKUP_OUTPUT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .map(|v| v.trim().to_string())
+        .unwrap_or_else(|| "table".to_string())
+}
+
 /// `resolve_output`; `warn_unreadable` controls the warning for a config
 /// file that exists but cannot be read or parsed.
 fn resolve_output_with(

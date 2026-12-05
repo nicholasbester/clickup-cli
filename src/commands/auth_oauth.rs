@@ -129,10 +129,17 @@ pub(crate) fn read_existing_config(path: &std::path::Path) -> Result<ExistingCon
 pub(crate) fn replace_malformed(path: &std::path::Path, message: &str) -> Result<(), CliError> {
     let backup = backup_path(path);
     write_backup(path, &backup)?;
-    eprintln!(
-        "warning: {}. A copy was saved to {} and the config will be replaced. Any OS keychain entry it referenced is left in place.",
-        message,
-        backup.display()
+    crate::output::warning(
+        "config_replaced",
+        &format!(
+            "warning: {}. A copy was saved to {} and the config will be replaced. Any OS keychain entry it referenced is left in place.",
+            message,
+            backup.display()
+        ),
+        serde_json::json!({
+            "path": path.display().to_string(),
+            "backup": backup.display().to_string(),
+        }),
     );
     Ok(())
 }
@@ -365,12 +372,26 @@ pub(crate) async fn run_login(
     );
     let state = generate_state()?;
     let url = authorization_url(&client_id, &redirect, &state)?;
-    eprintln!(
-        "Authorize this app in your browser:\n{url}\nWaiting up to {} seconds on {redirect}",
-        args.login_timeout
+    crate::output::note(
+        "authorize_url",
+        &format!("Authorize this app in your browser:\n{url}"),
+        serde_json::json!({ "url": url.as_str() }),
+    );
+    crate::output::note(
+        "waiting_for_callback",
+        &format!(
+            "Waiting up to {} second{} on {redirect}",
+            args.login_timeout,
+            if args.login_timeout == 1 { "" } else { "s" }
+        ),
+        serde_json::json!({ "timeout_secs": args.login_timeout, "redirect_uri": redirect }),
     );
     if !args.no_browser && open::that_detached(url.as_str()).is_err() {
-        eprintln!("Could not open browser. Copy the URL above into a browser on this machine.");
+        crate::output::warning(
+            "browser_open_failed",
+            "Could not open browser. Copy the URL above into a browser on this machine.",
+            serde_json::Value::Null,
+        );
     }
     let code = receive_callback(listener, &state, Duration::from_secs(args.login_timeout)).await?;
     let token = exchange_token(
@@ -404,16 +425,27 @@ pub(crate) async fn run_login(
         &SystemKeychain,
     )
     .await?;
-    eprintln!(
-        "OAuth credentials saved to {}{}",
-        path.display(),
-        if args.keyring {
-            " (token in OS keychain)"
-        } else {
-            " (plaintext token; keep this file private)"
-        }
+    crate::output::note(
+        "oauth_saved",
+        &format!(
+            "OAuth credentials saved to {}{}",
+            path.display(),
+            if args.keyring {
+                " (token in OS keychain)"
+            } else {
+                " (plaintext token; keep this file private)"
+            }
+        ),
+        serde_json::json!({
+            "path": path.display().to_string(),
+            "storage": if args.keyring { "keychain" } else { "file" },
+        }),
     );
-    eprintln!("Flag/environment tokens and ancestor .clickup.toml credentials may override this login. Use clickup-cli auth status to check the effective identity.");
+    crate::output::note(
+        "override_hint",
+        "Flag/environment tokens and ancestor .clickup.toml credentials may override this login. Use clickup-cli auth status to check the effective identity.",
+        serde_json::Value::Null,
+    );
     crate::commands::setup::project_override_notice(
         config.defaults.workspace_id.as_deref().unwrap_or_default(),
     );

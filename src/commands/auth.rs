@@ -319,16 +319,21 @@ fn logout() -> Result<(), CliError> {
                     CliError::ConfigFile { hint, .. } => Some(hint.clone()),
                     _ => None,
                 };
-                let mut text = format!("error: {}", error);
+                let detail = error.to_string();
+                let mut text = format!("error: {}", detail);
                 if let Some(hint) = &hint {
                     text.push_str(&format!("\n  hint: {}", hint));
                 }
-                crate::output::warning(
+                // JSON: the bare error text as `message`, the hint as its
+                // own field (never an `error` key: that marks the final
+                // error object).
+                crate::output::warning_with_message(
                     "logout_failed",
                     &text,
+                    &detail,
                     serde_json::json!({
                         "path": path.display().to_string(),
-                        "error": error.to_string(),
+                        "detail": detail,
                         "hint": hint,
                     }),
                 );

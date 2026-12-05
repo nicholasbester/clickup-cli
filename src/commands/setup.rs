@@ -126,7 +126,11 @@ pub(crate) async fn setup_with(
         &crate::credentials::SystemKeychain,
     )?;
 
-    eprintln!("Config saved to {}", path.display());
+    crate::output::note(
+        "config_saved",
+        &format!("Config saved to {}", path.display()),
+        serde_json::json!({ "path": path.display().to_string() }),
+    );
     project_override_notice(&workspace_id);
     Ok(())
 }
@@ -141,9 +145,16 @@ pub(crate) fn project_override_notice(saved_workspace: &str) {
     match Config::load_if_exists(&project) {
         Ok(Some(config)) => {
             if config.has_credentials() {
-                eprintln!(
-                    "note: {} has its own token, which overrides the one just saved when run from here",
-                    project.display()
+                crate::output::note(
+                    "project_override",
+                    &format!(
+                        "note: {} has its own token, which overrides the one just saved when run from here",
+                        project.display()
+                    ),
+                    serde_json::json!({
+                        "path": project.display().to_string(),
+                        "setting": "token",
+                    }),
                 );
             }
             if let Some(ws) = config
@@ -151,16 +162,28 @@ pub(crate) fn project_override_notice(saved_workspace: &str) {
                 .workspace_id
                 .filter(|ws| !ws.trim().is_empty() && ws != saved_workspace)
             {
-                eprintln!(
-                    "note: {} sets workspace_id = {}, which overrides the saved workspace {} when run from here",
-                    project.display(),
-                    ws,
-                    saved_workspace
+                crate::output::note(
+                    "project_override",
+                    &format!(
+                        "note: {} sets workspace_id = {}, which overrides the saved workspace {} when run from here",
+                        project.display(),
+                        ws,
+                        saved_workspace
+                    ),
+                    serde_json::json!({
+                        "path": project.display().to_string(),
+                        "setting": "workspace_id",
+                        "workspace_id": ws,
+                    }),
                 );
             }
         }
         Ok(None) => {}
-        Err(e) => eprintln!("warning: {} (it applies when run from here)", e),
+        Err(e) => crate::output::warning(
+            "project_config_unreadable",
+            &format!("warning: {} (it applies when run from here)", e),
+            serde_json::json!({ "path": project.display().to_string() }),
+        ),
     }
 }
 
@@ -186,7 +209,11 @@ pub(crate) async fn validate_and_select_workspace(
         .and_then(|u| u.get("username"))
         .and_then(|u| u.as_str())
         .unwrap_or("Unknown");
-    eprintln!("Validating... ✓ Authenticated as {}", username);
+    crate::output::note(
+        "authenticated",
+        &format!("Validating... ✓ Authenticated as {}", username),
+        serde_json::json!({ "username": username }),
+    );
 
     // Fetch workspaces
     let teams_resp = client.get("/v2/team").await?;
@@ -219,7 +246,11 @@ pub(crate) async fn validate_and_select_workspace(
             .iter()
             .any(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
         {
-            eprintln!("Keeping the configured default workspace {}.", id);
+            crate::output::note(
+                "workspace_selected",
+                &format!("Keeping the configured default workspace {}.", id),
+                serde_json::json!({ "workspace_id": id, "reason": "configured_default" }),
+            );
             return Ok(id.to_string());
         }
     }
@@ -234,8 +265,14 @@ pub(crate) async fn validate_and_select_workspace(
             let ws = &teams[0];
             let id = ws.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let name = ws.get("name").and_then(|v| v.as_str()).unwrap_or("Unknown");
-            eprintln!("\nOnly one workspace found — setting as default.");
-            eprintln!("  {} (ID: {})", name, id);
+            crate::output::note(
+                "workspace_selected",
+                &format!(
+                    "\nOnly one workspace found — setting as default.\n  {} (ID: {})",
+                    name, id
+                ),
+                serde_json::json!({ "workspace_id": id, "name": name, "reason": "only_workspace" }),
+            );
             id.to_string()
         }
         _ => {

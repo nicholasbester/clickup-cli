@@ -30,26 +30,50 @@ pub fn stderr_is_json() -> bool {
 /// `text` is the plain-text line printed as-is in table/csv/tsv mode. In
 /// json/json-compact mode one compact JSON object goes on its own line
 /// instead: `{"note": code, "message": text, ...fields}`, with a leading
-/// `note: ` dropped from the message. `fields` is a JSON object (or null).
+/// `note: ` dropped from the message and surrounding whitespace trimmed.
+/// `fields` is a JSON object (or null); the codes and their fields are
+/// listed in docs/commands.md.
 pub fn note(code: &str, text: &str, fields: serde_json::Value) {
-    diagnostic("note", code, text, fields);
+    diagnostic("note", code, text, None, fields);
 }
 
 /// A stderr warning: like [`note`], keyed `"warning"` in JSON mode.
 pub fn warning(code: &str, text: &str, fields: serde_json::Value) {
-    diagnostic("warning", code, text, fields);
+    diagnostic("warning", code, text, None, fields);
 }
 
-fn diagnostic(level: &str, code: &str, text: &str, fields: serde_json::Value) {
+/// A warning whose JSON `message` differs from its plain-text `text` (for
+/// example when the text embeds a hint that JSON carries as its own field).
+pub fn warning_with_message(code: &str, text: &str, message: &str, fields: serde_json::Value) {
+    diagnostic("warning", code, text, Some(message), fields);
+}
+
+fn diagnostic(
+    level: &str,
+    code: &str,
+    text: &str,
+    message: Option<&str>,
+    fields: serde_json::Value,
+) {
     if stderr_is_json() {
-        eprintln!("{}", diagnostic_json(level, code, text, fields));
+        eprintln!(
+            "{}",
+            diagnostic_json(level, code, message.unwrap_or(text), fields)
+        );
     } else {
         eprintln!("{}", text);
     }
 }
 
-/// The one-line JSON form of a diagnostic (see [`note`]).
+/// Keys a diagnostic's `fields` may not set: the level keys and `message`
+/// belong to the diagnostic itself, and `error` marks the final error object.
+const RESERVED_DIAGNOSTIC_KEYS: &[&str] = &["note", "warning", "message", "error"];
+
+/// The one-line JSON form of a diagnostic (see [`note`]). A field named
+/// like a reserved key (`note`, `warning`, `message`, `error`) is dropped
+/// (and fails a debug assertion), so a note can never pose as the error.
 pub fn diagnostic_json(level: &str, code: &str, text: &str, fields: serde_json::Value) -> String {
+    let text = text.trim();
     let message = ["note: ", "warning: ", "Warning: "]
         .iter()
         .find_map(|p| text.strip_prefix(p))
@@ -58,7 +82,13 @@ pub fn diagnostic_json(level: &str, code: &str, text: &str, fields: serde_json::
     obj.insert(level.into(), code.into());
     obj.insert("message".into(), message.into());
     if let serde_json::Value::Object(extra) = fields {
-        obj.extend(extra);
+        for (key, value) in extra {
+            let reserved = RESERVED_DIAGNOSTIC_KEYS.contains(&key.as_str());
+            debug_assert!(!reserved, "diagnostic field '{key}' is reserved");
+            if !reserved {
+                obj.insert(key, value);
+            }
+        }
     }
     serde_json::Value::Object(obj).to_string()
 }
