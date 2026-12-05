@@ -56,17 +56,49 @@ async fn count(server: &MockServer, verb: &str, endpoint: &str) -> usize {
         .count()
 }
 
-/// The JSON error object on stderr under `--output json`. Plain-text
-/// progress notes (such as the 429 "Waiting" line) may precede it, so it is
-/// everything from the first line that opens an object, and nothing follows.
-fn json_error(stderr: &str) -> Value {
-    let at = stderr
-        .lines()
-        .position(|l| l.starts_with('{'))
-        .unwrap_or_else(|| panic!("no JSON error on stderr: {stderr}"));
-    let json: String = stderr.lines().skip(at).collect::<Vec<_>>().join("\n");
-    serde_json::from_str(&json)
+/// The JSON error object on stderr under `--output json`, which must be
+/// the whole of stderr. Only a 429 may (and must) be preceded by the
+/// plain-text "Rate limited. Waiting" note announcing its one retry.
+fn json_error(stderr: &str, status: u16) -> Value {
+    let json = if status == 429 {
+        assert!(
+            stderr.starts_with("Rate limited. Waiting"),
+            "429 retry note missing: {stderr}"
+        );
+        let at = stderr
+            .find("\n{")
+            .unwrap_or_else(|| panic!("no JSON error on stderr: {stderr}"));
+        &stderr[at + 1..]
+    } else {
+        assert!(
+            stderr.trim_start().starts_with('{'),
+            "stderr must be only the JSON error: {stderr}"
+        );
+        stderr
+    };
+    serde_json::from_str(json)
         .unwrap_or_else(|e| panic!("stderr error is not one JSON object ({e}): {stderr}"))
+}
+
+/// The `err` text the mock sends for `status`.
+fn error_text(status: u16) -> String {
+    error_body(status)["err"].as_str().unwrap().to_string()
+}
+
+/// The fields every JSON error must carry for `status`. The message is the
+/// mock's `err` text. 401/403/404 always carry a hint; a 429 without an
+/// `X-RateLimit-Reset` has no known retry delay, so its hint is null.
+fn assert_json_error(err: &Value, status: u16, expected_exit: i32) {
+    assert_eq!(err["error"], json!(true), "{err}");
+    assert_eq!(err["exit_code"], json!(expected_exit), "{err}");
+    assert_eq!(err["status"], json!(status), "{err}");
+    let message = err["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&error_text(status)), "{err}");
+    if status == 429 {
+        assert_eq!(err["hint"], Value::Null, "{err}");
+    } else {
+        assert!(err["hint"].as_str().is_some_and(|h| !h.is_empty()), "{err}");
+    }
 }
 
 /// The error body ClickUp sends for each status.
@@ -137,14 +169,7 @@ async fn assert_status_exit(
         "{args:?} json on {status}: {stderr}"
     );
     assert!(stdout_of(&out).is_empty(), "{args:?}: {}", stdout_of(&out));
-    let err = json_error(&stderr);
-    assert_eq!(err["error"], json!(true), "{err}");
-    assert_eq!(err["exit_code"], json!(expected_exit), "{err}");
-    assert_eq!(err["status"], json!(status), "{err}");
-    assert!(
-        err["message"].as_str().is_some_and(|m| !m.is_empty()),
-        "{err}"
-    );
+    assert_json_error(&json_error(&stderr, status), status, expected_exit);
     assert_eq!(count(&server, verb, endpoint).await, 2 * sends, "{args:?}");
 }
 
@@ -244,6 +269,13 @@ async fn assert_upload_exit(status: u16, expected_exit: i32) {
         .unwrap();
     let stderr = stderr_of(&out);
     assert_eq!(out.status.code(), Some(expected_exit), "{stderr}");
+    assert!(stdout_of(&out).is_empty(), "{}", stdout_of(&out));
+    if status == 429 {
+        assert!(stderr.starts_with("Rate limited. Waiting"), "{stderr}");
+        assert!(stderr.contains("\nError: "), "{stderr}");
+    } else {
+        assert!(stderr.starts_with("Error: "), "{stderr}");
+    }
     assert!(stderr.contains(&format!("Status:  {status}")), "{stderr}");
     assert_eq!(
         count(&server, "POST", "/v2/task/9001/attachment").await,
@@ -257,9 +289,12 @@ async fn assert_upload_exit(status: u16, expected_exit: i32) {
         .unwrap();
     let stderr = stderr_of(&out);
     assert_eq!(out.status.code(), Some(expected_exit), "{stderr}");
-    let err = json_error(&stderr);
-    assert_eq!(err["exit_code"], json!(expected_exit), "{err}");
-    assert_eq!(err["status"], json!(status), "{err}");
+    assert!(stdout_of(&out).is_empty(), "{}", stdout_of(&out));
+    assert_json_error(&json_error(&stderr, status), status, expected_exit);
+    assert_eq!(
+        count(&server, "POST", "/v2/task/9001/attachment").await,
+        2 * sends
+    );
 }
 
 #[tokio::test]
@@ -441,22 +476,19 @@ async fn comment_list_resumes_from_a_manual_boundary() {
 
 // ── Project / global config merge: [defaults] keys merge one by one ──────────
 
-/// The global config path the binary uses in `dir` with no CLICKUP_CONFIG,
-/// read from `status` and checked to be inside `dir`.
+/// The global config path for `dir` as HOME, computed the way the binary's
+/// `dirs::config_dir()` does (`$HOME/Library/Application Support` on macOS,
+/// `$XDG_CONFIG_HOME` elsewhere) rather than asked from the binary, so no
+/// command reads any config before the path is known to be inside `dir`.
+/// The requests' Authorization header then proves the binary read this file.
 #[cfg(unix)]
-fn global_config_path(dir: &Path, server: &MockServer) -> std::path::PathBuf {
-    let o = clickup(dir, server)
-        .env_remove("CLICKUP_CONFIG")
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE")
-        .arg("status")
-        .output()
-        .unwrap();
-    let line = stdout_of(&o)
-        .lines()
-        .find_map(|l| l.strip_prefix("Config:").map(|p| p.trim().to_string()))
-        .expect("status prints the config path");
-    let path = std::path::PathBuf::from(line);
+fn global_config_path(dir: &Path) -> std::path::PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        dir.join("Library").join("Application Support")
+    } else {
+        dir.join("xdg")
+    };
+    let path = base.join("clickup-cli").join("config.toml");
     assert!(path.starts_with(dir), "not isolated: {}", path.display());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     path
@@ -498,7 +530,7 @@ fn merged(dir: &Path, server: &MockServer) -> String {
 async fn project_workspace_keeps_global_output_and_token() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
-    let global = global_config_path(dir.path(), &server);
+    let global = global_config_path(dir.path());
     std::fs::write(
         &global,
         "[auth]\ntoken = \"pk_global_180\"\n[defaults]\nworkspace_id = \"111\"\noutput = \"csv\"\n",
@@ -520,7 +552,7 @@ async fn project_workspace_keeps_global_output_and_token() {
 async fn project_output_and_token_keep_global_workspace() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
-    let global = global_config_path(dir.path(), &server);
+    let global = global_config_path(dir.path());
     std::fs::write(
         &global,
         "[auth]\ntoken = \"pk_global_180\"\n[defaults]\nworkspace_id = \"111\"\noutput = \"csv\"\n",
