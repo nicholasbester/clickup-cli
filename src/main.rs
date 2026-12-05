@@ -58,6 +58,11 @@ async fn async_main() {
 async fn run(mut cli: Cli) -> i32 {
     use std::mem;
     let output = cli.output.clone();
+    clickup_cli::output::set_list_limit(cli.limit);
+    if let Err(e) = commands::pagination::check_pagination_flags(&cli, &cli.command) {
+        e.print(&output);
+        return e.exit_code();
+    }
     // Replace command with a dummy so we can borrow cli while owning command.
     // We use a placeholder Commands::Setup variant temporarily.
     let command = mem::replace(

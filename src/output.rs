@@ -31,6 +31,15 @@ pub fn results_suppressed() -> bool {
     dry_run_writes() > 0
 }
 
+/// Global `--limit`, applied by [`OutputConfig::print_items`] to every list
+/// so non-paginated lists honour it too (#173). `usize::MAX` = no limit.
+static LIST_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Set the `--limit` every printed list is capped to. Call once at startup.
+pub fn set_list_limit(limit: Option<usize>) {
+    LIST_LIMIT.store(limit.unwrap_or(usize::MAX), Ordering::Relaxed);
+}
+
 /// Print a raw JSON value (pretty), unless results are suppressed.
 pub fn print_json(value: &serde_json::Value) {
     if results_suppressed() {
@@ -68,6 +77,11 @@ impl OutputConfig {
         if results_suppressed() {
             return;
         }
+        let limit = LIST_LIMIT.load(Ordering::Relaxed);
+        self.render_items(&items[..items.len().min(limit)], default_fields, id_field);
+    }
+
+    fn render_items(&self, items: &[serde_json::Value], default_fields: &[&str], id_field: &str) {
         if self.quiet {
             // IDs may be JSON strings or numbers (member, user, role and
             // task-type IDs are integers); print both, raw (#170).
@@ -155,7 +169,11 @@ impl OutputConfig {
     }
 
     pub fn print_single(&self, item: &serde_json::Value, default_fields: &[&str], id_field: &str) {
-        self.print_items(std::slice::from_ref(item), default_fields, id_field);
+        // A single resource is not a list: `--limit` never hides it.
+        if results_suppressed() {
+            return;
+        }
+        self.render_items(std::slice::from_ref(item), default_fields, id_field);
     }
 
     pub fn print_message(&self, message: &str) {

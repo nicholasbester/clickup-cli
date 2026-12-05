@@ -291,7 +291,9 @@ The contract is **opt-in and non-breaking**:
       "page_direction": "before",      // body-style only, echoes caller input
       "has_more": true,
       "returned": 42,
-      "all": false
+      "all": false,
+      "truncated": false,             // true when `limit` dropped items, the 100-page cap stopped `all`, or the walk stopped on repeated pages
+      "stopped_on_repeat": true        // only present when the walk stopped on repeated pages
     }
   }
   ```
@@ -302,11 +304,19 @@ With `all=true` the server walks pages until natural termination:
 - **start-id-style**: the returned page is shorter than ClickUp's documented page size (25).
 - **body-style**: the server returns an empty response.
 
-…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints.
+…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints, and the walk also ends when two pages in a row contain only IDs already returned (a server ignoring the page parameter); a single repeated page is dropped and the walk continues.
 
 `has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` / `next_page_timestamp` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need.
 
-The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically.
+`truncated` is the separate signal that the returned items may not be everything the request reached. It is `true` when:
+
+- `limit` dropped items (a `limit: 1` call on a 3-item last page returns `has_more: false, truncated: true`);
+- `all=true` stopped at the 100-page cap while the server still had more (`has_more` is then also `true`);
+- the walk stopped on repeated pages. The envelope then also carries `"stopped_on_repeat": true`. `has_more` and `last_page` still report what the server last said, but the resume pointers (`next_cursor`, `next_start`/`next_start_id`, `next_page_timestamp`) are omitted, because they lead back into the repeated pages. After a repeat stop, `has_more: true` does **not** mean "try `page` + 1" (or the same cursor): the server is ignoring the paging parameter, so further requests return the same items.
+
+Non-paginated list tools that accept `limit` (`clickup_member_list`, and `clickup_template_list` with `type` `list` or `folder`) return the same envelope when `limit` is given, with `style: "none"`, `has_more: false` and `truncated`; without `limit` they return the bare array. Other non-paginated MCP list tools take no `limit`.
+
+The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically, and truncation (the page cap, a repeated page, or more pages after a single one) is reported on stderr.
 
 ## How It Works
 

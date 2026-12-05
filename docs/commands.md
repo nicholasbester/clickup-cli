@@ -17,16 +17,23 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 | `--fields LIST` | Comma-separated field names to display |
 | `--no-header` | Omit table header row |
 | `-q` / `--quiet` | Print IDs only, one per line |
-| `--all` | Auto-walk every page; applies to every paginated list command (hard-capped at 100 pages) |
-| `--limit N` | Cap total items returned (enforced after walking, so `--all --limit 500` returns ≤500 across N pages) |
-| `--page N` | Manual page selection (v2 page-style: `task list`, `task search`, `view tasks`, `template list`) |
-| `--cursor X` | Manual cursor (v3 cursor-style: `doc list`, all `chat *` list commands) |
+| `--all` | Auto-walk every page; applies to every paginated list command (hard-capped at 100 pages; hitting the cap prints a stderr warning with the flag to resume from). The walk also stops, with a warning, when a page adds no new IDs |
+| `--limit N` | Cap total items returned (enforced after walking, so `--all --limit 500` returns ≤500 across N pages). Applies to every list command, paginated or not |
+| `--page N` | Manual page selection (v2 page-style: `task list`, `task search`, `view tasks`, `template list`). An error (exit 1) on any other command |
+| `--cursor X` | Manual cursor (v3 cursor-style: `doc list`, `attachment entity-list`, all `chat *` list commands). An error (exit 1) on any other command |
 | `--start MS` + `--start-id ID` | Manual boundary pair, local to `comment list` / `comment replies` (not a global flag) |
 | `--token TOKEN` | Override config file token |
 | `--workspace ID` | Override default workspace |
 | `--timeout SECS` | HTTP timeout in seconds for each attempt (default 30, minimum 1; `0` is rejected). A timed-out read is retried once |
 | `--dry-run` | Print each write request as one JSON line `{"method","url","body"}` on stdout and send nothing (also `CLICKUP_DRY_RUN=1`). Reads still run, so lookups (tags, @mentions, members) resolve. Uploads show file name, size and any extra text fields, not bytes. The token is never printed, and secret body fields and query parameters (`client_secret`, `password`, `access_token`, `refresh_token`, `token`, `api_key`, `secret`, `authorization`, case-insensitive, at any depth, and the OAuth `code` on `/v2/oauth/token`) show as `[REDACTED]`. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. Exit 0 |
 | `--read-only` | Refuse every write (POST/PUT/PATCH/DELETE, uploads) before it is sent, exit 1 (also `CLICKUP_READ_ONLY=1`). Reads and the typed `audit-log query` POST still run; a raw `api POST` is refused even to the audit-log endpoint. Covers ClickUp API requests only: local file writes and keychain changes (`setup`, `auth logout`, `agent-config init` / `inject`) still happen. With `mcp serve`, also limits tools to the read profile |
+
+Paginated output never hides truncation, and stdout keeps its shape (a plain list in every output mode); the signals go to stderr:
+
+- `warning: stopped after 100 pages (the --all cap); more results exist. Resume with ...` names the `--page`, `--cursor`, `--start`/`--start-id` or `--page-timestamp` value to continue from.
+- `warning: pages N-1 and N repeated earlier results ...; results may be incomplete` (actual page numbers for page-style lists; `requests N-1 and N` for cursor, comment and audit-log walks) when two pages in a row contain only IDs already returned (a server ignoring the page parameter). A single repeated page is dropped and the walk continues.
+- `note: more results exist; next page: --page N` (or `--cursor X`) `(or --all)` when a single page (no `--all`) is not the last one, as reported by the server's `last_page: false` or `next_cursor`. Endpoints that send no such signal (task templates) get no note. Comment lists print `note: more results may exist (full page); next page: --start MS --start-id ID` after a full page of 25, and `audit-log query --page-rows N` prints the next `--page-timestamp` after a full page of N.
+- Notes are skipped once `--limit` is reached. Cursor and ID values are shell-quoted when they contain spaces or shell metacharacters.
 
 ---
 
