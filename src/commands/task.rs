@@ -1146,7 +1146,9 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
-                if crate::output::is_json_mode(&cli.output) {
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
+                if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
                     // ClickUp reports `total_time.by_minute` in minutes (an
@@ -1220,7 +1222,9 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
-                if crate::output::is_json_mode(&cli.output) {
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
+                if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
                     // Per-task current status. Text for the table; rows for
