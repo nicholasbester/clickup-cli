@@ -25,6 +25,7 @@ fn clickup(dir: &Path, server: &MockServer) -> Command {
         .env("CLICKUP_TOKEN", TOKEN)
         .env("CLICKUP_WORKSPACE", "99")
         .env("CLICKUP_GIT_DETECT", "0")
+        .env_remove("CLICKUP_CONFIG")
         .env_remove("CLICKUP_TASK_ID")
         .env_remove("CLICKUP_OUTPUT")
         .env_remove("CLICKUP_DRY_RUN")
