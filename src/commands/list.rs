@@ -77,6 +77,33 @@ pub enum ListCommands {
     },
 }
 
+/// Complete an Update List body. ClickUp's spec requires `name`, so when
+/// the change doesn't rename the list its current name is fetched and sent
+/// back (#176); a read without a name refuses rather than sending a
+/// nameless body.
+pub(crate) async fn list_update_body(
+    client: &ClickUpClient,
+    list_id: &str,
+    mut changes: serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, CliError> {
+    if !changes.contains_key("name") {
+        let current = client.get(&format!("/v2/list/{}", list_id)).await?;
+        let name = current
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CliError::ClientError {
+                message: format!(
+                    "could not read the current name of list {}; pass the name (--name) with the update",
+                    list_id
+                ),
+                status: 0,
+            })?;
+        changes.insert("name".into(), serde_json::json!(name));
+    }
+    Ok(serde_json::Value::Object(changes))
+}
+
 pub async fn execute(command: ListCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::from_cli(&token, cli)?;
@@ -150,19 +177,18 @@ pub async fn execute(command: ListCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         ListCommands::Update { id, name, content } => {
-            let mut body = serde_json::Map::new();
+            let mut changes = serde_json::Map::new();
             if let Some(n) = name {
-                body.insert("name".into(), serde_json::Value::String(n));
+                changes.insert("name".into(), serde_json::Value::String(n));
             }
             if let Some(c) = content {
-                body.insert("markdown_content".into(), serde_json::Value::String(c));
+                changes.insert("markdown_content".into(), serde_json::Value::String(c));
             }
-            let resp = client
-                .put(
-                    &format!("/v2/list/{}", id),
-                    &serde_json::Value::Object(body),
-                )
-                .await?;
+            if changes.is_empty() {
+                return Err(super::no_changes("list update", "--name, --content"));
+            }
+            let body = list_update_body(&client, &id, changes).await?;
+            let resp = client.put(&format!("/v2/list/{}", id), &body).await?;
             output.print_single(&resp, default_fields, "id");
             Ok(())
         }

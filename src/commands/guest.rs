@@ -134,8 +134,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            output.print_single(&guest, GUEST_FIELDS, "id");
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            output.print_invited(&resp, "guest", &email, GUEST_FIELDS);
             Ok(())
         }
         GuestCommands::Get { id } => {
@@ -143,7 +143,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .get(&format!("/v2/team/{}/guest/{}", team_id, id))
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -168,13 +168,19 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             if let Some(v) = custom_role_id {
                 body.insert("custom_role_id".into(), serde_json::Value::Number(v.into()));
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "guest update",
+                    "--can-edit-tags, --can-see-time-spent, --can-create-views, --custom-role-id",
+                ));
+            }
             let resp = client
                 .put(
                     &format!("/v2/team/{}/guest/{}", team_id, id),
                     &serde_json::Value::Object(body),
                 )
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -207,7 +213,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &body,
                 )
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareTask { task_id, guest_id } => {
@@ -236,7 +243,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/list/{}/guest/{}", list_id, guest_id), &body)
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareList { list_id, guest_id } => {
@@ -261,7 +269,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &body,
                 )
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareFolder {

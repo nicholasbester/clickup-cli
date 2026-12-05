@@ -107,7 +107,7 @@ it out of shell history; it is never printed. `-q` prints just the token.
 ```bash
 clickup-cli workspace list     # List workspaces
 clickup-cli workspace seats    # Show seat usage
-clickup-cli workspace plan     # Show current plan
+clickup-cli workspace plan     # Show current plan (plan_name, plan_id; honours --output)
 ```
 
 ```
@@ -126,11 +126,17 @@ clickup-cli workspace plan     # Show current plan
 clickup-cli space list [--archived]
 clickup-cli space get <ID>
 clickup-cli space create --name NAME [--private] [--multiple-assignees]
-clickup-cli space update <ID> [--name NAME] [--color HEX]
+clickup-cli space update <ID> [--name NAME] [--color HEX] [--private true|false]
 clickup-cli space delete <ID>
 ```
 
-`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`).
+`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`). ClickUp ignores `private` when it creates a space, so with `--private` the CLI follows up with a `space update` that makes the new space private (under `--dry-run` only the create is printed, plus a stderr note about the follow-up). If the follow-up fails, the error names the new space id and keeps the follow-up's exit code: the space exists but is public, so don't run the create again; run `space update <id> --private true`.
+
+`space update` fetches the space and sends its current `name`, `color`, `private`, `admin_can_manage`, `multiple_assignees` and `features` back with your change, each one when the read returns it. ClickUp's update endpoint resets settings that are left out; a rename alone used to turn multiple assignees off. If the read lacks the name, `multiple_assignees` or `features`, nothing is sent. These read-then-write updates are not atomic: a change someone else makes between the read and the write is overwritten with the value read.
+
+### Updates with nothing to change
+
+Every `update` command that takes only optional flags (`space`, `list`, `task`, `checklist`, `checklist update-item`, `goal`, `user`, `guest`, `group`, `view`, `time`, `chat channel-update`, `acl update`) and its MCP tool fails locally with exit 1 ("nothing to update") when no change is given, and sends nothing. `acl update --body '{}'` counts as no change, as do empty add/remove lists in the MCP `task_update` and `group_update` tools.
 
 ```
 +----------+-------------+---------+----------+
@@ -197,7 +203,7 @@ clickup-cli list list --space <ID> [--archived]    # folderless lists
 clickup-cli list get <ID>
 clickup-cli list create --folder <ID> --name NAME [--content TEXT] [--priority N] [--due-date DATE]
 clickup-cli list create --space <ID> --name NAME   # folderless
-clickup-cli list update <ID> [--name NAME] [--content TEXT]
+clickup-cli list update <ID> [--name NAME] [--content TEXT]   # ClickUp requires name: without --name the current one is fetched and re-sent
 clickup-cli list delete <ID>
 clickup-cli list add-task <LIST_ID> <TASK_ID>
 clickup-cli list remove-task <LIST_ID> <TASK_ID>
@@ -302,6 +308,10 @@ clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
+`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`. The item is the one whose name matches (exact, then trimmed; the newest if several match), so items added in parallel under other names are never reported; only with no name match is the newest dated item used.
+
+`guest invite` and `user invite` print the invited user. ClickUp's response is the workspace and may list other members, so the invitee is the member with the invited email (trimmed, case-insensitive), or a lone member with no email; the owner is never taken. When the new object cannot be identified, a note is printed instead: on stderr under `-q`, `--output csv` and `--output tsv` (stdout stays empty), as the raw response under `--output json`, and as a JSON object under `--output json-compact` (`{"invited", "note"}` for invites, `{"message"}` for `add-item`, as the MCP tools return).
+
 ---
 
 ## comment
@@ -359,7 +369,7 @@ clickup-cli field set <FIELD_ID> --value VALUE [TASK_ID]
 clickup-cli field unset <FIELD_ID> [TASK_ID]   # swapped order is auto-corrected with a stderr note
 ```
 
-Value can be a string, number, or JSON for complex field types. For `drop_down`, use the option ID from the field's `type_config.options`; for `labels`, pass a JSON array of option IDs.
+Value can be a string, number, or JSON for complex field types. For `drop_down`, use the option ID from the field's `type_config.options`; for `labels`, pass a JSON array of option IDs. A value that parses as a number or boolean (`--value 12345`, `--value true`) is checked against the task's custom fields first: on a text-type field (`text`, `short_text`, `email`, `phone`, `url`) it is sent as the exact text you typed (`1.50` stays `"1.50"`); otherwise it is sent as parsed. MCP `clickup_field_set` does the same for a number or boolean `value`, but re-serialises it from JSON, so `1.50` becomes `"1.5"`; pass a string to keep exact text. `null` is never changed.
 
 ---
 
@@ -430,6 +440,8 @@ clickup-cli time history <ID>
 
 `time list --start-date` / `--end-date` accept the same forms as `--due-date`: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` (local time), with `Z` or `±HH:MM` for an exact instant, or Unix ms (12+ digits). A bare `YYYY-MM-DD` covers the whole local day: `--start-date` is the start of that day and `--end-date` its last millisecond. Values are sent to ClickUp as Unix ms. A custom task ID (`PROJ-42`) passed to `--task` on `time list`, `time create`, or `time start` adds `custom_task_ids=true&team_id=<ws>` automatically.
 
+`time add-tags` needs at least one `--tag`. ClickUp requires both colours on every tag, so a colour you don't pass is taken from the workspace's existing tag of that name (exact match first, then case-insensitive; adding an existing tag doesn't recolour it), or defaults to `#FFFFFF` on `#000000` for a new tag. If the workspace's tags can't be read, nothing is sent and the error says why; pass both `--tag-fg` and `--tag-bg` to skip the lookup. MCP `clickup_time_add_tags` behaves the same.
+
 ---
 
 ## goal
@@ -449,7 +461,7 @@ clickup-cli goal delete-kr <KR_ID>
 
 Key result types: `number`, `currency`, `boolean`, `percentage`, `automatic`
 
-Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`.
+Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`. ClickUp's goal update requires every field, so `goal update` fetches the goal and re-sends its current name, due date, description and color with your changes. These read-then-write updates are not atomic: a change someone else makes between the read and the write is overwritten with the value read.
 
 ---
 
@@ -459,7 +471,7 @@ Owner ids are numeric user ids (rejected locally otherwise). `goal create` defau
 clickup-cli view list --workspace-level       # also --space, --folder, --list
 clickup-cli view get <ID>
 clickup-cli view create --name NAME --type TYPE --space <ID>   # also --folder, --list, --workspace-level
-clickup-cli view update <ID> [--name NAME]   # fetches the view and re-sends its full config (PUT replaces the view)
+clickup-cli view update <ID> --name NAME   # fetches the view and re-sends its full config (PUT replaces the view); refuses if the view can't be read
 clickup-cli view delete <ID>
 clickup-cli view tasks <ID>
 ```
@@ -482,9 +494,11 @@ clickup-cli member list --list <ID>
 ```bash
 clickup-cli user invite --email EMAIL [--admin] [--custom-role-id ID]
 clickup-cli user get <ID>
-clickup-cli user update <ID> [--username NAME] [--admin] [--custom-role-id ID]
+clickup-cli user update <ID> [--username NAME] [--admin true|false] [--custom-role-id ID]
 clickup-cli user remove <ID>
 ```
+
+ClickUp's user update requires `username`, `admin` and `custom_role_id`, so unless you pass all three, `user update` fetches the member and re-sends the values you don't change: `admin` from the member's role (owner or admin), `custom_role_id` from its custom role when it has one. When `--admin` differs from the member's current admin state and `--custom-role-id` isn't given, the member's custom role is not re-sent (it belongs to the old role); passing the current value keeps it. A pending invite with no username yet is updated without one. If the read has no username field at all, or no role while `--admin` isn't given, nothing is sent. These read-then-write updates are not atomic: a change someone else makes between the read and the write is overwritten with the value read.
 
 ---
 
@@ -536,6 +550,8 @@ clickup-cli doc edit-page <DOC_ID> <PAGE_ID> --content TEXT [--mode replace|appe
 clickup-cli doc embed-image <DOC_ID> <PAGE_ID> <FILE> [--via-task TASK_ID] [--alt TEXT] [--mode append|prepend]
 ```
 
+`doc pages` lists subpages too: the page tree is flattened depth-first, with a `parent_page_id` column (also in `--output json`, which is a flat list without nested `pages`). Default columns are `id`, `name`, `parent_page_id`; `--content` adds `date_created` and `date_updated`. `doc list` / `get` / `create` show `public` (ClickUp has no `visibility` field on docs).
+
 `create`: `--parent-type` and `--parent-id` must be given together (the type is sent as its number: SPACE=4, FOLDER=5, LIST=6, EVERYTHING=7, WORKSPACE=12; the number itself is also accepted). `--visibility` is case-insensitive and sent uppercase. `pages` lists page metadata via `/page_listing`; `--content` switches to `/pages`, which returns page bodies. `--max-depth` applies to both.
 
 `embed-image` uploads a local image and embeds it inline in a doc page. The ClickUp API has no doc-level upload, so the image is stored as an attachment on a host task (`--via-task`, auto-detected from the current git branch like other task-scoped commands) and referenced from the page as `![alt](url)` markdown, which ClickUp converts into a native inline image block. `--alt` defaults to the file name. `--mode` is `append` (default) or `prepend`; `replace` is intentionally unsupported — use `edit-page` to rewrite a page. Output shows the CDN url, page_id, and mode; `-q` prints just the URL.
@@ -551,7 +567,7 @@ clickup-cli webhook update <ID> --endpoint URL --event EVENT [--event EVENT...] 
 clickup-cli webhook delete <ID>
 ```
 
-`--space`, `--folder`, and `--list` take numeric IDs (sent as integers); `--task` takes a task ID string. `update` replaces the event list, so at least one `--event` is required.
+`--space`, `--folder`, and `--list` take numeric IDs (sent as integers); `--task` takes a task ID string. Both `create` and `update` need at least one `--event`, and `create` rejects a blank one (`update` replaces the event list; `*` subscribes to every event). MCP `clickup_webhook_create` rejects a missing or empty `events` array, or a blank name in it.
 
 Events: `taskCreated`, `taskUpdated`, `taskDeleted`, `taskStatusUpdated`, `taskCommentPosted`, `taskCommentUpdated`, and more.
 
@@ -605,7 +621,7 @@ clickup-cli group delete <ID>
 ## role (Enterprise)
 
 ```bash
-clickup-cli role list
+clickup-cli role list    # id, name, inherited_role (the built-in role it extends)
 ```
 
 ---

@@ -89,6 +89,15 @@ async fn no_requests(server: &MockServer) {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+/// Mount `GET endpoint` answering `reply` (updates fetch current state, #176).
+async fn get_returns(server: &MockServer, endpoint: &str, reply: Value) {
+    Mock::given(method("GET"))
+        .and(path(endpoint))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .mount(server)
+        .await;
+}
+
 const TAG: &str = "a b#c/d";
 const TAG_ENC: &str = "a%20b%23c%2Fd";
 
@@ -337,7 +346,7 @@ async fn space_create_sends_spec_features_mcp() {
         "/v2/team/99/space",
         json!({"name": "P", "multiple_assignees": true, "features": spec_features(),
                "private": true}),
-        json!({"id": "2"}),
+        json!({"id": "2", "private": true}),
     )
     .await;
     let rpc = mcp_call(
@@ -360,11 +369,19 @@ async fn space_create_sends_spec_features_mcp() {
 async fn mcp_space_update_sends_color() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
+    get_returns(
+        &server,
+        "/v2/space/s1",
+        json!({"id": "s1", "name": "S", "private": false, "multiple_assignees": true,
+               "features": spec_features()}),
+    )
+    .await;
     expect(
         &server,
         "PUT",
         "/v2/space/s1",
-        json!({"color": "#123456"}),
+        json!({"name": "S", "color": "#123456", "private": false,
+               "multiple_assignees": true, "features": spec_features()}),
         json!({"id": "s1"}),
     )
     .await;
@@ -916,15 +933,23 @@ async fn goal_create_and_update_reject_bad_input_locally() {
     no_requests(&server).await;
 }
 
+/// A goal as GET /v2/goal/{id} returns it (due_date is a string).
+fn current_goal() -> Value {
+    json!({"goal": {"id": "g1", "name": "G", "due_date": "1700000000000",
+                    "description": "d", "color": "#32a852", "owners": []}})
+}
+
 #[tokio::test]
 async fn goal_update_sends_integers_cli() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
+    get_returns(&server, "/v2/goal/g1", current_goal()).await;
     expect(
         &server,
         "PUT",
         "/v2/goal/g1",
-        json!({"due_date": 1735689600000_i64, "add_owners": [7], "rem_owners": [8, 9]}),
+        json!({"name": "G", "due_date": 1735689600000_i64, "description": "d",
+               "color": "#32a852", "add_owners": [7], "rem_owners": [8, 9]}),
         json!({"goal": {"id": "g1"}}),
     )
     .await;
@@ -999,11 +1024,13 @@ async fn mcp_goal_create_and_update_kr_require_spec_fields() {
 async fn mcp_goal_update_sends_color_and_owners() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
+    get_returns(&server, "/v2/goal/g1", current_goal()).await;
     expect(
         &server,
         "PUT",
         "/v2/goal/g1",
-        json!({"color": "#abcdef", "add_owners": [7], "rem_owners": [8]}),
+        json!({"name": "G", "due_date": 1700000000000_i64, "description": "d",
+               "color": "#abcdef", "add_owners": [7], "rem_owners": [8]}),
         json!({"goal": {"id": "g1"}}),
     )
     .await;
@@ -1235,6 +1262,12 @@ async fn mcp_checklist_update_item_sends_parent() {
 
 // ── 16. Users ──────────────────────────────────────────────────────────
 
+/// A member as GET /v2/team/{ws}/user/{id} returns it (role 3 = member).
+fn current_user() -> Value {
+    json!({"member": {"user": {"id": 1, "username": "U", "role": 3,
+                               "custom_role": {"id": 42, "name": "r"}}}})
+}
+
 #[tokio::test]
 async fn user_invite_and_update_send_integer_custom_role_cli() {
     let dir = TempDir::new().unwrap();
@@ -1247,11 +1280,12 @@ async fn user_invite_and_update_send_integer_custom_role_cli() {
         json!({"member": {"user": {"id": 1}}}),
     )
     .await;
+    get_returns(&server, "/v2/team/99/user/1", current_user()).await;
     expect(
         &server,
         "PUT",
         "/v2/team/99/user/1",
-        json!({"custom_role_id": 43}),
+        json!({"username": "U", "admin": false, "custom_role_id": 43}),
         json!({"member": {"user": {"id": 1}}}),
     )
     .await;
@@ -1310,11 +1344,12 @@ async fn mcp_user_invite_defaults_admin_and_sends_custom_role() {
         json!({"member": {"user": {"id": 2}}}),
     )
     .await;
+    get_returns(&server, "/v2/team/99/user/1", current_user()).await;
     expect(
         &server,
         "PUT",
         "/v2/team/99/user/1",
-        json!({"custom_role_id": 43}),
+        json!({"username": "U", "admin": false, "custom_role_id": 43}),
         json!({}),
     )
     .await;

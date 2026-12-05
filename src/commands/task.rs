@@ -726,6 +726,13 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     serde_json::json!({ "add": add, "rem": rem }),
                 );
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "task update",
+                    "--name, --status, --priority, --description, --time-estimate, \
+                     --due-date, --parent, --add-assignee, --rem-assignee",
+                ));
+            }
             let path = format!(
                 "/v2/task/{}{}",
                 task.id,
