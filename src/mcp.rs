@@ -280,7 +280,7 @@ pub fn tool_list() -> Value {
                     },
                     "assignees": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "User IDs (as strings) to filter assignees. Obtain from clickup_member_list or clickup_user_get. Omit to return tasks regardless of assignee."
                     },
                     "tags": {
@@ -384,17 +384,17 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID to search within. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "space_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "Restrict results to these space IDs. Obtain from clickup_space_list (field: id). Omit to search all spaces."
                     },
                     "project_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "Restrict results to these folder/project IDs. ClickUp's API parameter is project_ids[]. Obtain IDs from clickup_folder_list."
                     },
                     "list_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "Restrict results to these list IDs. Obtain from clickup_list_list (field: id). Omit to search all lists."
                     },
                     "statuses": {
@@ -404,7 +404,7 @@ pub fn tool_list() -> Value {
                     },
                     "assignees": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "User IDs (as strings) to restrict to tasks assigned to them. Obtain from clickup_member_list. Omit to return tasks regardless of assignee."
                     },
                     "tags": {
@@ -445,44 +445,52 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_comment_list",
-            "description": "List comments on a ClickUp task in chronological order (newest first). Only top-level comments are returned; use clickup_comment_replies to fetch a threaded reply chain. Returns a compact array of comment objects (id, comment_text, user, date). Pass `start`/`start_id`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. ClickUp's comment endpoints use start-id-based pagination: to fetch the next page, pass the previous response's `pagination.next_start` and `pagination.next_start_id`.",
+            "description": "List comments on a ClickUp task, list or view in chronological order (newest first). Pass exactly one of task_id, list_id or view_id. Only top-level comments are returned; use clickup_comment_replies to fetch a threaded reply chain. Returns a compact array of comment objects (id, comment_text, user, date). Pass `start`/`start_id`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. ClickUp's comment endpoints use start-id-based pagination: to fetch the next page, pass the previous response's `pagination.next_start` and `pagination.next_start_id`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to read comments from. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "task_id": {"type": "string", "description": "ID of the task to read comments from. Obtain from clickup_task_list (field: id) or clickup_task_search. Exactly one of task_id, list_id or view_id."},
+                    "list_id": {"type": "string", "description": "ID of the list whose list-level comments to read. Obtain from clickup_list_list (field: id). Exactly one of task_id, list_id or view_id."},
+                    "view_id": {"type": "string", "description": "ID of the chat view whose comments to read. Obtain from clickup_view_list (field: id). Exactly one of task_id, list_id or view_id."},
                     "start": {"type": "integer", "description": "Unix millisecond timestamp of the boundary comment — pass the previous response's `pagination.next_start`. Required as a pair with `start_id`. Omit for the first page."},
                     "start_id": {"type": "string", "description": "Comment ID matching the `start` timestamp — pass the previous response's `pagination.next_start_id`. Required as a pair with `start`. Omit for the first page."},
                     "limit": {"type": "integer", "minimum": 1, "description": "Cap total items returned. With all=true this caps across pages; otherwise it caps the single page."},
                     "all": {"type": "boolean", "description": "true = auto-fetch pages until the server returns a short page (< 25 items) or limit is reached (hard cap 100 pages); false or omitted = fetch one page only."}
                 },
-                "required": ["task_id"]
+                "required": []
             }
         },
         {
             "name": "clickup_comment_create",
-            "description": "Post a new top-level comment on a ClickUp task. @mentions are recognised by ClickUp. Note: ClickUp's v2 comment API does not render markdown syntax in plain text comments; set markdown: true to submit rich formatting instead — otherwise tokens like `**bold**` appear as literal characters in the UI. Returns the created comment object including its new id, which you can pass to clickup_comment_reply, clickup_comment_update, etc.",
+            "description": "Post a new top-level comment on a ClickUp task, list or view (pass exactly one of task_id, list_id or view_id). @mentions are recognised by ClickUp. Note: ClickUp's v2 comment API does not render markdown syntax in plain text comments; set markdown: true to submit rich formatting instead — otherwise tokens like `**bold**` appear as literal characters in the UI. Returns the created comment object including its new id, which you can pass to clickup_comment_reply, clickup_comment_update, etc.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to comment on. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "task_id": {"type": "string", "description": "ID of the task to comment on. Obtain from clickup_task_list (field: id) or clickup_task_search. Exactly one of task_id, list_id or view_id."},
+                    "list_id": {"type": "string", "description": "ID of the list to comment on (a list-level comment). Obtain from clickup_list_list (field: id). Exactly one of task_id, list_id or view_id."},
+                    "view_id": {"type": "string", "description": "ID of the chat view to comment on. Obtain from clickup_view_list (field: id). View comments take no assignee. Exactly one of task_id, list_id or view_id."},
                     "text": {"type": "string", "description": "Comment body. To ping someone, write `@Display Name` (exact ClickUp username, spaces OK) or `<@user_id>`; these resolve to real tag ops that notify the member. Unresolved @tokens stay plain text and notify nobody. Markdown is NOT rendered by ClickUp's v2 comment API. Markdown syntax is stored as literal text, unless markdown is true."},
                     "markdown": {"type": "boolean", "description": "true = parse `text` as markdown and submit ClickUp rich formatting (bold/italic/code/links, lists, code blocks; headings render bold, blockquotes indent, unsupported constructs degrade to plain text). false or omitted = literal text."},
                     "link_preview": {"type": "string", "enum": ["inline", "card"], "description": "Turn bare HTTP(S) URLs in text into inline link mentions or preview cards. Works with or without markdown; Markdown links, images, code and mentions stay unchanged."},
-                    "assignee": {"type": "integer", "description": "Optional user ID to assign the comment to — they will receive a notification. Obtain from clickup_member_list."},
+                    "assignee": {"type": "integer", "description": "Optional user ID to assign the comment to — they will receive a notification. Task and list comments only. Obtain from clickup_member_list."},
                     "notify_all": {"type": "boolean", "description": "true = also notify the comment's creator (watchers and assignees are always notified). Defaults to false."}
                 },
-                "required": ["task_id", "text"]
+                "required": ["text"]
             }
         },
         {
             "name": "clickup_field_list",
-            "description": "List the custom field definitions available on a ClickUp list — field id, name, type (text, number, drop_down, labels, date, url, email, phone, money, progress, formula, etc.), and for drop_down/labels fields the permitted option values extracted from type_config.options. Use this before clickup_field_set to learn the correct field_id, option ids, and value shape. Returns an array of custom field definitions.",
+            "description": "List the custom field definitions available on a ClickUp list, folder, space or workspace (pass exactly one of list_id, folder_id, space_id or workspace_level: true) — field id, name, type (text, number, drop_down, labels, date, url, email, phone, money, progress, formula, etc.), and for drop_down/labels fields the permitted option values extracted from type_config.options. Use this before clickup_field_set to learn the correct field_id, option ids, and value shape. Returns an array of custom field definitions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "list_id": {"type": "string", "description": "ID of the list whose custom fields to enumerate. Obtain from clickup_list_list (field: id). Fields are defined per-list (or inherited from folder/space)."}
+                    "list_id": {"type": "string", "description": "ID of the list whose custom fields to enumerate (including fields inherited from its folder/space). Obtain from clickup_list_list (field: id)."},
+                    "folder_id": {"type": "string", "description": "ID of a folder: list the fields defined at folder level. Obtain from clickup_folder_list (field: id)."},
+                    "space_id": {"type": "string", "description": "ID of a space: list the fields defined at space level. Obtain from clickup_space_list (field: id)."},
+                    "workspace_level": {"type": "boolean", "description": "true = list the fields defined at workspace level (in team_id or the default workspace)."},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID for workspace_level. Omit to use the default workspace from config."}
                 },
-                "required": ["list_id"]
+                "required": []
             }
         },
         {
@@ -1036,8 +1044,8 @@ pub fn tool_list() -> Value {
                     "steps_end": {"type": "integer", "description": "Target value the KR aims to reach. For 'percentage' KRs use 100; for 'boolean' use 1."},
                     "unit": {"type": "string", "description": "Unit label shown next to numeric values (e.g. 'USD', 'users', 'signups'). Ignored for 'boolean' and 'automatic'."},
                     "owner_ids": {"type": "array", "items": {"type": "integer"}, "description": "User IDs responsible for this KR. Obtain from clickup_member_list."},
-                    "task_ids": {"type": "array", "items": {"type": "string"}, "description": "Task IDs whose completion drives progress (only for type='automatic'). Obtain from clickup_task_list."},
-                    "list_ids": {"type": "array", "items": {"type": "string"}, "description": "List IDs whose task-completion percentage drives progress (only for type='automatic'). Obtain from clickup_list_list."}
+                    "task_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task IDs whose completion drives progress (only for type='automatic'). Obtain from clickup_task_list."},
+                    "list_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "List IDs whose task-completion percentage drives progress (only for type='automatic'). Obtain from clickup_list_list."}
                 },
                 "required": ["goal_id", "name", "type", "steps_start", "steps_end"]
             }
@@ -1350,8 +1358,8 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "user_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
-                        "description": "User IDs of the DM participants (excluding the caller). ClickUp permits up to 15 participants for a group DM. Obtain IDs from clickup_member_list or clickup_user_get."
+                        "items": {"type": ["string", "integer"]},
+                        "description": "User IDs of the DM participants (excluding the caller), as strings or numbers. ClickUp permits up to 15 participants for a group DM. Obtain IDs from clickup_member_list or clickup_user_get."
                     }
                 },
                 "required": ["user_ids"]
@@ -1567,7 +1575,7 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "group_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "Optional filter to return only these group IDs. Omit to return all groups in the workspace."
                     }
                 },
@@ -1680,7 +1688,7 @@ pub fn tool_list() -> Value {
                         }
                     },
                     "move_custom_fields": {"type": "boolean", "description": "true = add the current list's Custom Fields to the destination list."},
-                    "custom_fields_to_move": {"type": "array", "items": {"type": "string"}, "description": "Only move these Custom Field IDs (implies move_custom_fields)."}
+                    "custom_fields_to_move": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Only move these Custom Field IDs (implies move_custom_fields)."}
                 },
                 "required": ["task_id", "list_id"]
             }
@@ -1950,7 +1958,7 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "entry_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "IDs of the time entries to tag. Obtain from clickup_time_list (field: id)."
                     },
                     "tag_names": {
@@ -1973,7 +1981,7 @@ pub fn tool_list() -> Value {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "entry_ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": ["string", "integer"]},
                         "description": "IDs of the time entries to untag. Obtain from clickup_time_list (field: id)."
                     },
                     "tag_names": {
@@ -2261,14 +2269,14 @@ pub fn tool_list() -> Value {
                     "event_type": {"type": "string", "description": "Optional event type filter in upper snake case, e.g. USER_LOGIN, ROLE_CHANGE, TASK_CREATED, TASK_STATUS_CHANGED. Maps to filter.eventType."},
                     "event_status": {"type": "string", "enum": ["success", "failed", "warn", "skipped", "started", "completed", "error", "system_error"], "description": "Optional event status filter. Maps to filter.eventStatus."},
                     "user_id": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Optional list of user IDs to filter on (numbers are sent as strings). Maps to filter.userId."
+                        "type": ["array", "string", "integer"],
+                        "items": {"type": ["string", "integer"]},
+                        "description": "Optional list of user IDs to filter on (a single ID is accepted; numbers are sent as strings). Maps to filter.userId."
                     },
                     "user_email": {
-                        "type": "array",
+                        "type": ["array", "string"],
                         "items": {"type": "string"},
-                        "description": "Optional list of user emails to filter on. Maps to filter.userEmail."
+                        "description": "Optional list of user emails to filter on (a single email is accepted). Maps to filter.userEmail."
                     },
                     "start_time": {"type": "integer", "description": "Inclusive lower bound as a Unix timestamp in milliseconds. Maps to filter.startTime."},
                     "end_time": {"type": "integer", "description": "Inclusive upper bound as a Unix timestamp in milliseconds. Maps to filter.endTime."},
@@ -2357,7 +2365,7 @@ pub fn tool_list() -> Value {
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string", "description": "Target task that the sources are merged into. Regular task id (not a custom id)."},
-                    "source_task_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Task ids to merge into the target. Regular task ids (not custom ids)."}
+                    "source_task_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "minItems": 1, "description": "Task ids to merge into the target. Regular task ids (not custom ids)."}
                 },
                 "required": ["task_id", "source_task_ids"]
             }
@@ -2430,7 +2438,7 @@ pub fn tool_list() -> Value {
                     "topic": {"type": "string", "description": "Optional channel topic."},
                     "description": {"type": "string", "description": "Optional channel description."},
                     "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Channel visibility. ClickUp defaults to PUBLIC."},
-                    "user_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 100, "uniqueItems": true, "description": "Optional user IDs to add (up to 100)."}
+                    "user_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "maxItems": 100, "uniqueItems": true, "description": "Optional user IDs to add (up to 100)."}
                 },
                 "required": ["location_type", "location_id"]
             }
@@ -2771,6 +2779,37 @@ async fn dispatch_tool(
             ))
         } else {
             Ok((resolved.id, None))
+        }
+    };
+
+    // Comments live on a task, a list or a view: exactly one of task_id,
+    // list_id, view_id. Returns the comment endpoint, any custom-task-id
+    // query fragment, and which target was named (#175).
+    let comment_target = |args: &Value| -> Result<(String, Option<String>, &'static str), String> {
+        // A blank or whitespace-only ID counts as missing.
+        let given: Vec<&'static str> = ["task_id", "list_id", "view_id"]
+            .into_iter()
+            .filter(|k| {
+                args.get(*k).is_some_and(|v| {
+                    !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty())
+                })
+            })
+            .collect();
+        match given.as_slice() {
+            ["task_id"] => {
+                let (task_id, q) = resolve_task(args, "task_id")?;
+                Ok((format!("/v2/task/{}/comment", task_id), q, "task_id"))
+            }
+            [key @ ("list_id" | "view_id")] => {
+                let id = args.get(*key).and_then(|v| v.as_str()).unwrap_or_default();
+                let kind = if *key == "list_id" { "list" } else { "view" };
+                Ok((
+                    format!("/v2/{}/{}/comment", kind, encode_path_segment(id.trim())),
+                    None,
+                    *key,
+                ))
+            }
+            _ => Err("Provide exactly one of task_id, list_id or view_id".to_string()),
         }
     };
 
@@ -3148,7 +3187,7 @@ async fn dispatch_tool(
         }
 
         "clickup_comment_list" => {
-            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let (base, custom_q, _) = comment_target(args)?;
             let sargs = pagination::StartIdArgs::from_args(args);
             pagination::start_id_dispatch(
                 &sargs,
@@ -3167,9 +3206,9 @@ async fn dispatch_tool(
                         qs.push_str(&format!("start={}&start_id={}", s, sid));
                     }
                     if qs.is_empty() {
-                        format!("/v2/task/{}/comment", task_id)
+                        base.clone()
                     } else {
-                        format!("/v2/task/{}/comment?{}", task_id, qs)
+                        format!("{}?{}", base, qs)
                     }
                 },
             )
@@ -3177,7 +3216,10 @@ async fn dispatch_tool(
         }
 
         "clickup_comment_create" => {
-            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let (base, custom_q, target) = comment_target(args)?;
+            if target == "view_id" && args.get("assignee").is_some_and(|v| !v.is_null()) {
+                return Err("assignee is not supported on view comments".to_string());
+            }
             let text = args
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -3207,8 +3249,8 @@ async fn dispatch_tool(
                 .unwrap_or(false);
             body["notify_all"] = json!(notify_all);
             let path = match custom_q {
-                Some(q) => format!("/v2/task/{}/comment?{}", task_id, q),
-                None => format!("/v2/task/{}/comment", task_id),
+                Some(q) => format!("{}?{}", base, q),
+                None => base,
             };
             let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
             Ok(with_mention_warning(
@@ -3218,11 +3260,41 @@ async fn dispatch_tool(
         }
 
         "clickup_field_list" => {
-            let list_id = args
-                .get("list_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: list_id")?;
-            let path = format!("/v2/list/{}/field", list_id);
+            // Exactly one scope, like `field list --list|--folder|--space|
+            // --workspace-level` (#175).
+            // A blank or whitespace-only ID counts as missing.
+            let id_of = |key: &str| {
+                args.get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(encode_path_segment)
+            };
+            let workspace_level = args
+                .get("workspace_level")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let scopes = [
+                id_of("list_id").map(|id| format!("/v2/list/{}/field", id)),
+                id_of("folder_id").map(|id| format!("/v2/folder/{}/field", id)),
+                id_of("space_id").map(|id| format!("/v2/space/{}/field", id)),
+                if workspace_level {
+                    Some(format!(
+                        "/v2/team/{}/field",
+                        encode_path_segment(&resolve_workspace(args)?)
+                    ))
+                } else {
+                    None
+                },
+            ];
+            let mut given = scopes.into_iter().flatten();
+            let path = match (given.next(), given.next()) {
+                (Some(path), None) => path,
+                _ => return Err(
+                    "Provide exactly one of list_id, folder_id, space_id or workspace_level: true"
+                        .to_string(),
+                ),
+            };
             let resp = client.get(&path).await.map_err(|e| e.to_string())?;
             let fields = resp
                 .get("fields")
@@ -7017,10 +7089,6 @@ pub async fn serve_with_options(
         client = client.with_dry_run(crate::client::DryRun::Collect(Default::default()));
     }
 
-    let stdin = tokio::io::stdin();
-    let reader = BufReader::new(stdin);
-    let mut lines = reader.lines();
-
     let groups_str = filter
         .groups
         .as_ref()
@@ -7047,76 +7115,470 @@ pub async fn serve_with_options(
         tool_list().as_array().map(Vec::len).unwrap_or(0),
     );
 
-    while let Some(line) = lines.next_line().await? {
-        let line = line.trim().to_string();
-        if line.is_empty() {
-            continue;
+    let schemas = tool_schemas();
+    let ctx = ServerCtx {
+        filter: &filter,
+        protocol: std::sync::Mutex::new(None),
+        client: &client,
+        workspace_id: &workspace_id,
+        schemas: &schemas,
+    };
+
+    // Read raw bytes per line so one line that is not valid UTF-8 gets a
+    // parse error instead of ending the server (#175).
+    let mut reader = BufReader::new(tokio::io::stdin());
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf).await? == 0 {
+            break;
         }
-
-        let msg: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(e) => {
-                // Parse error — send error response with null id
-                let resp = error_response(&Value::Null, -32700, &format!("Parse error: {}", e));
-                println!("{}", resp);
-                continue;
-            }
-        };
-
-        // Notifications have no id — don't respond
-        let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
-
-        if id.is_null() && method.starts_with("notifications/") {
-            // Notification — no response needed
-            continue;
-        }
-
-        let resp = match method {
-            "initialize" => {
-                let version = msg
-                    .get("params")
-                    .and_then(|p| p.get("protocolVersion"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("2024-11-05");
-                ok_response(
-                    &id,
-                    json!({
-                        "protocolVersion": version,
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {
-                            "name": "clickup-cli",
-                            "version": env!("CARGO_PKG_VERSION")
-                        }
-                    }),
-                )
-            }
-
-            "tools/list" => ok_response(&id, json!({"tools": filtered_tool_list(&filter)})),
-
-            "tools/call" => {
-                let params = msg.get("params").cloned().unwrap_or(json!({}));
-                if let Some(response) = handle_tools_call_early(&id, &params, &filter) {
-                    response
-                } else {
-                    let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-                    let result = call_tool(tool_name, &arguments, &client, &workspace_id).await;
-                    ok_response(&id, result)
+        let resp = match std::str::from_utf8(&buf) {
+            Err(e) => Some(error_response(
+                &Value::Null,
+                -32700,
+                &format!("Parse error: invalid UTF-8 ({})", e),
+            )),
+            Ok(text) => {
+                let line = text.trim();
+                if line.is_empty() {
+                    continue;
                 }
-            }
-
-            other => {
-                // Unknown method
-                eprintln!("Unknown method: {}", other);
-                error_response(&id, -32601, &format!("Method not found: {}", other))
+                handle_line(line, &ctx).await
             }
         };
-
-        println!("{}", resp);
+        if let Some(resp) = resp {
+            println!("{}", resp);
+        }
     }
 
     Ok(())
+}
+
+// ── JSON-RPC dispatch ─────────────────────────────────────────────────────────
+
+/// MCP protocol versions this server implements, newest first. `initialize`
+/// echoes the client's version when it is listed here and otherwise offers
+/// the newest one, which the client may reject.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The only negotiated protocol version under which JSON-RPC batches are
+/// accepted.
+const BATCH_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Everything a request handler needs from the running server.
+struct ServerCtx<'a> {
+    filter: &'a filter::Filter,
+    /// The `protocolVersion` the last `initialize` settled on; `None`
+    /// before initialization.
+    protocol: std::sync::Mutex<Option<&'static str>>,
+    client: &'a ClickUpClient,
+    workspace_id: &'a Option<String>,
+    schemas: &'a std::collections::HashMap<String, Value>,
+}
+
+/// Map each tool name to its `inputSchema`.
+fn tool_schemas() -> std::collections::HashMap<String, Value> {
+    tool_list()
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| {
+                    let name = t.get("name")?.as_str()?.to_string();
+                    Some((name, t.get("inputSchema").cloned().unwrap_or(Value::Null)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Handle one input line: a single message or a batch (an array of them).
+/// Returns `None` when nothing must be written back (notifications only).
+async fn handle_line(line: &str, ctx: &ServerCtx<'_>) -> Option<Value> {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(error_response(
+                &Value::Null,
+                -32700,
+                &format!("Parse error: {}", e),
+            ))
+        }
+    };
+    let Value::Array(items) = msg else {
+        return handle_message(&msg, ctx).await;
+    };
+    // JSON-RPC batches exist only in MCP 2025-03-26 (later versions removed
+    // them), so a batch is accepted only after initialize settled on it.
+    let protocol = *ctx.protocol.lock().unwrap_or_else(|e| e.into_inner());
+    if protocol != Some(BATCH_PROTOCOL_VERSION) {
+        return Some(error_response(
+            &Value::Null,
+            -32600,
+            &format!(
+                "Invalid Request: batches are only accepted under protocol version {}",
+                BATCH_PROTOCOL_VERSION
+            ),
+        ));
+    }
+    if items.is_empty() {
+        return Some(error_response(
+            &Value::Null,
+            -32600,
+            "Invalid Request: empty batch",
+        ));
+    }
+    let mut out = Vec::new();
+    for item in &items {
+        // initialize must not be part of a batch.
+        if item.get("method").and_then(|m| m.as_str()) == Some("initialize") {
+            let id = match item.get("id") {
+                None => continue,
+                Some(id) if id.is_string() || id.is_i64() || id.is_u64() => id.clone(),
+                Some(_) => Value::Null,
+            };
+            out.push(error_response(
+                &id,
+                -32600,
+                "Invalid Request: initialize must not be part of a batch",
+            ));
+            continue;
+        }
+        if let Some(resp) = handle_message(item, ctx).await {
+            out.push(resp);
+        }
+    }
+    (!out.is_empty()).then_some(Value::Array(out))
+}
+
+/// Handle one JSON-RPC message. A message without an `id` is a
+/// notification: it is never answered and never executed, whatever its
+/// method, so an id-less `tools/call` sends nothing to ClickUp (#175).
+async fn handle_message(msg: &Value, ctx: &ServerCtx<'_>) -> Option<Value> {
+    let Some(obj) = msg.as_object() else {
+        return Some(error_response(
+            &Value::Null,
+            -32600,
+            "Invalid Request: expected a JSON-RPC object",
+        ));
+    };
+    let method = obj.get("method").and_then(|v| v.as_str());
+    let Some(id) = obj.get("id") else {
+        if let Some(m) = method.filter(|m| !m.starts_with("notifications/")) {
+            eprintln!("Ignoring notification {} (no id): not executed", m);
+        }
+        return None;
+    };
+    // MCP: a request id is a string or an integer, never null.
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return Some(error_response(
+            &Value::Null,
+            -32600,
+            "Invalid Request: id must be a string or an integer",
+        ));
+    }
+    let Some(method) = method else {
+        // A response to a server-initiated request (this server sends
+        // none): nothing to answer.
+        if obj.contains_key("result") || obj.contains_key("error") {
+            return None;
+        }
+        return Some(error_response(
+            id,
+            -32600,
+            "Invalid Request: missing method",
+        ));
+    };
+
+    let resp = match method {
+        "initialize" => {
+            let requested = obj
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str());
+            let version: &'static str = requested
+                .and_then(|v| SUPPORTED_PROTOCOL_VERSIONS.iter().find(|s| **s == v))
+                .copied()
+                .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0]);
+            *ctx.protocol.lock().unwrap_or_else(|e| e.into_inner()) = Some(version);
+            ok_response(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {
+                        "name": "clickup-cli",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+        }
+
+        "ping" => ok_response(id, json!({})),
+
+        "tools/list" => ok_response(id, json!({"tools": filtered_tool_list(ctx.filter)})),
+
+        "tools/call" => {
+            let params = obj.get("params").cloned().unwrap_or(json!({}));
+            if let Some(response) = handle_tools_call_early(id, &params, ctx.filter) {
+                response
+            } else {
+                let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let checked = match ctx.schemas.get(tool_name) {
+                    Some(schema) => validate_tool_args(schema, &arguments)
+                        .map_err(|e| format!("invalid arguments for {}: {}", tool_name, e)),
+                    None => Ok(arguments),
+                };
+                // The safe profile keeps these tools but refuses arguments
+                // that widen access; nothing is sent.
+                let checked = checked.and_then(|args| {
+                    match (ctx.filter.profile, safe_profile_refusal(tool_name, &args)) {
+                        (filter::Profile::Safe, Some(refusal)) => Err(refusal),
+                        _ => Ok(args),
+                    }
+                });
+                match checked {
+                    Ok(arguments) => ok_response(
+                        id,
+                        call_tool(tool_name, &arguments, ctx.client, ctx.workspace_id).await,
+                    ),
+                    // Rejected before dispatch: no request is sent.
+                    Err(e) => ok_response(id, tool_error(format!("Error: {}", e))),
+                }
+            }
+        }
+
+        other => {
+            eprintln!("Unknown method: {}", other);
+            error_response(id, -32601, &format!("Method not found: {}", other))
+        }
+    };
+    Some(resp)
+}
+
+// ── Argument validation ───────────────────────────────────────────────────────
+
+/// Check tool arguments against the tool's `inputSchema` before dispatch
+/// (#175), so a mistyped value is an error instead of being silently
+/// dropped or replaced by a default.
+///
+/// Only declared properties are checked (unknown keys pass through unless
+/// the schema gives an object-valued `additionalProperties`), and a `null`
+/// property counts as omitted. `type` (one name or a list), array `items`,
+/// nested object `properties` and `additionalProperties` are enforced.
+///
+/// Lossless conversions keep earlier callers working; the returned
+/// arguments carry the converted values:
+/// - `integer` accepts a whole-number float (`2.0`) or a digit-only string
+///   (`"812"`) and sends an integer;
+/// - a value of a later listed type is converted to the first listed type
+///   when that is lossless: `["string", "integer"]` sends `812` as `"812"`,
+///   `["integer", "string"]` sends `"812"` as `812` (and keeps `"unassigned"`).
+pub fn validate_tool_args(schema: &Value, args: &Value) -> Result<Value, String> {
+    let args = match args {
+        Value::Null => json!({}),
+        Value::Object(_) => args.clone(),
+        other => {
+            return Err(format!(
+                "arguments must be a JSON object, got {}",
+                json_kind(other)
+            ))
+        }
+    };
+    check_value(schema, args, "arguments")
+}
+
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "an integer",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// A whole-number float (e.g. `2.0`) as an integer; `None` otherwise.
+fn whole_number(v: &Value) -> Option<i64> {
+    let f = v.as_f64()?;
+    (v.is_f64() && f.fract() == 0.0 && f.abs() < 9.0e15).then_some(f as i64)
+}
+
+/// A digit-only string (e.g. `"812"`) as an integer; `None` otherwise.
+fn digit_string(v: &Value) -> Option<i64> {
+    let s = v.as_str()?;
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// The value as an integer, if it is one or converts to one losslessly.
+fn as_integer(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| whole_number(v))
+        .or_else(|| digit_string(v))
+}
+
+/// Whether `v` fits type `ty`. `string_first` is true when the slot lists
+/// `string` first: an integer there is sent as text, so any size fits;
+/// elsewhere an integer must fit in i64 (a larger one would be dropped).
+fn matches_type(ty: &str, v: &Value, string_first: bool) -> bool {
+    match ty {
+        "string" => v.is_string(),
+        "integer" => as_integer(v).is_some() || (string_first && v.is_u64()),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        "null" => v.is_null(),
+        // An unknown type name constrains nothing.
+        _ => true,
+    }
+}
+
+/// Convert a value that matched `types` to the canonical form: the first
+/// listed type when the conversion is lossless, and a plain integer for an
+/// `integer` slot that got `2.0` or `"812"`.
+fn canonicalize(types: &[&str], v: Value) -> Value {
+    let has = |t: &str| types.contains(&t);
+    match &v {
+        // A string slot listed first: an integer becomes its decimal text.
+        Value::Number(_) if types.first() == Some(&"string") && has("integer") => {
+            json!(as_integer(&v)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| v.to_string()))
+        }
+        Value::Number(_) if has("integer") && !has("number") => {
+            whole_number(&v).map(|n| json!(n)).unwrap_or(v)
+        }
+        // A digit-only string where an integer is wanted: only when string
+        // is not listed, or integer is listed first.
+        Value::String(_) if has("integer") && (!has("string") || types[0] == "integer") => {
+            digit_string(&v).map(|n| json!(n)).unwrap_or(v)
+        }
+        _ => v,
+    }
+}
+
+fn check_value(schema: &Value, value: Value, path: &str) -> Result<Value, String> {
+    let types: Vec<&str> = match schema.get("type") {
+        Some(Value::String(t)) => vec![t.as_str()],
+        Some(Value::Array(ts)) => ts.iter().filter_map(|t| t.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    let string_first = types.first() == Some(&"string");
+    if !types.is_empty() && !types.iter().any(|t| matches_type(t, &value, string_first)) {
+        let shown = value.to_string();
+        let shown = if shown.chars().count() > 60 {
+            format!("{}…", shown.chars().take(60).collect::<String>())
+        } else {
+            shown
+        };
+        return Err(format!(
+            "{} must be {}, got {} ({})",
+            path,
+            types
+                .iter()
+                .map(|t| match *t {
+                    "integer" => "an integer",
+                    "array" => "an array",
+                    "object" => "an object",
+                    "string" => "a string",
+                    "number" => "a number",
+                    "boolean" => "a boolean",
+                    other => other,
+                })
+                .collect::<Vec<_>>()
+                .join(" or "),
+            json_kind(&value),
+            shown
+        ));
+    }
+    let child_path = |key: &str| {
+        // Top-level arguments read as `team_id`, nested ones as
+        // `entries[0].id`.
+        if path == "arguments" {
+            key.to_string()
+        } else {
+            format!("{}.{}", path, key)
+        }
+    };
+    match canonicalize(&types, value) {
+        Value::Array(items) => match schema.get("items") {
+            Some(item_schema) => items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| check_value(item_schema, item, &format!("{}[{}]", path, i)))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            None => Ok(Value::Array(items)),
+        },
+        Value::Object(mut map) => {
+            let props = schema.get("properties").and_then(|p| p.as_object());
+            // An object-valued `additionalProperties` types every key that
+            // `properties` does not list (e.g. a map of id -> integer).
+            let extra = schema.get("additionalProperties").filter(|a| a.is_object());
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let sub_schema = match props.and_then(|p| p.get(&key)).or(extra) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let Some(v) = map.get(&key).filter(|v| !v.is_null()).cloned() else {
+                    continue;
+                };
+                let checked = check_value(sub_schema, v, &child_path(&key))?;
+                map.insert(key, checked);
+            }
+            Ok(Value::Object(map))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Under the `safe` profile, arguments that widen who can see or join
+/// something are refused even though the tool itself stays available
+/// (#175): renaming a space or channel is ordinary work, making it public
+/// or adding members is not. Returns the refusal message, if any.
+pub fn safe_profile_refusal(tool: &str, args: &Value) -> Option<String> {
+    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+    let visibility = || {
+        given("visibility")
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_ascii_uppercase())
+    };
+    let refuse = |what: &str| {
+        Some(format!(
+            "{} {} under the safe profile (it changes who can access it); restart the server with --profile all to allow it",
+            tool, what
+        ))
+    };
+    match tool {
+        "clickup_space_update" if given("private").is_some() => refuse("cannot change `private`"),
+        "clickup_chat_channel_create"
+        | "clickup_chat_channel_update"
+        | "clickup_chat_channel_create_location"
+            if visibility().as_deref() == Some("PUBLIC") =>
+        {
+            refuse("cannot set visibility PUBLIC")
+        }
+        "clickup_chat_channel_create_location"
+            if given("user_ids")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty()) =>
+        {
+            refuse("cannot add members (`user_ids`)")
+        }
+        "clickup_doc_create" if visibility().is_some_and(|v| v != "PRIVATE" && v != "PERSONAL") => {
+            refuse("can only set visibility PRIVATE or PERSONAL")
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

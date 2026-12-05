@@ -136,7 +136,7 @@ By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this 
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
-| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
+| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` (see [The `safe` profile](#the-safe-profile)) |
 | `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses every write at the HTTP client layer. `CLICKUP_READ_ONLY=1` (the CLI-wide switch) implies it, so combining that env var with `--profile all`/`safe` is a startup error |
 | `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` (or `CLICKUP_DRY_RUN=1`) | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
@@ -171,6 +171,42 @@ Task-focused agent (task + comment + time groups only):
 ```
 
 Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Under `--read-only` the HTTP client additionally refuses any non-GET request (only the typed audit-log query POST is allowed; a raw `clickup_api`/`api` POST is refused even to the audit-log endpoint), so a write can never be sent even if a tool were misclassified.
+
+A bad `--profile`, `--groups` or `--tools` value, or `--read-only` with `--profile all`/`safe`, exits 1 at startup with the reason.
+
+### The `safe` profile
+
+`--profile safe` is for an agent that may create and edit ordinary work items. It hides every destructive tool (any delete, remove, unshare, unlink or unset, `clickup_task_merge`, and the raw `clickup_api`) and these write tools, which can overwrite content wholesale, grant or change access, send workspace data off-host, read local files or mint credentials (#175):
+
+| Why | Tools |
+| --- | --- |
+| Overwrite | `clickup_doc_edit_page` (replace mode rewrites the page), `clickup_task_replace_estimates` (replaces every assignee's estimate) |
+| Access and roles | `clickup_acl_update`, `clickup_user_invite`, `clickup_user_update` (can set `admin`), `clickup_guest_invite`, `clickup_guest_update`, `clickup_guest_share_task`, `clickup_guest_share_list`, `clickup_guest_share_folder` |
+| Off-host data | `clickup_webhook_create`, `clickup_webhook_update` (both set the URL ClickUp posts workspace events to) |
+| Local files | `clickup_attachment_upload`, `clickup_attachment_entity_upload`, `clickup_doc_embed_image` (each reads a file from the server's disk and uploads it) |
+| Credentials | `clickup_auth_oauth_token` |
+
+That leaves 109 of the 156 tools. Group tools (`clickup_group_create`/`update`) stay: they change who is in a user group, which grants nothing unless something is shared with the group. Naming a hidden tool in `--tools` together with `--profile safe` fails at startup; use `--profile all` with `--exclude-tools`/`--exclude-groups` to build a different set.
+
+Some tools stay in `safe` because their ordinary use (renaming a space or channel, creating a doc or channel) is everyday work, but `safe` refuses the arguments that widen who can see or join something. The call returns a tool error and nothing is sent:
+
+| Tool | Refused under `safe` |
+| --- | --- |
+| `clickup_space_update` | `private` (either value) |
+| `clickup_chat_channel_create`, `clickup_chat_channel_update`, `clickup_chat_channel_create_location` | `visibility: PUBLIC` (any case) |
+| `clickup_chat_channel_create_location` | a non-empty `user_ids` |
+| `clickup_doc_create` | a `visibility` other than `PRIVATE` or `PERSONAL` |
+
+The same calls are allowed under `--profile all`. Leaving `visibility` out keeps ClickUp's default, which for chat channels is public. Two things stay deliberately allowed under `safe`: moving work between containers (`clickup_task_move`, `clickup_list_add_task`, `clickup_folder_move`), which can change who sees it, and `clickup_space_update` with `archived`, which is reversible.
+
+### Protocol notes
+
+- A message without an `id` is a JSON-RPC notification: it is never answered and never executed, so an id-less `tools/call` sends nothing to ClickUp. A request whose `id` is not a string or an integer gets `-32600` and is not run.
+- `ping` returns `{}`.
+- `initialize` negotiates `protocolVersion`: the server supports `2025-06-18`, `2025-03-26` and `2024-11-05`, echoes the client's version when it is one of them, and otherwise answers `2025-06-18`.
+- JSON-RPC batches (a JSON array of messages on one line) are accepted only when `initialize` settled on `2025-03-26`, the one MCP version that has them. Otherwise, including before `initialize`, a batch gets a single `-32600` error with `id: null`. In an accepted batch each request gets its own response in the returned array, notifications get none (a batch of only notifications prints nothing), an empty batch gets `-32600`, and an `initialize` member gets `-32600` for that member.
+- A line that is not valid UTF-8 or not valid JSON gets a parse error (`-32700`, `id: null`) and the server keeps reading.
+- Tool arguments are checked against the tool's `inputSchema` before anything is sent: a declared argument of the wrong type (`team_id: 42`, `priority: 2.5`, a non-numeric `due_date: "2025-01-01"`, `assignees: "7"`) is a tool error naming the argument. Lossless conversions keep earlier callers working: an integer argument accepts a whole-number float (`2.0`) or a digit-only string (`"812"`, so `assignees: ["812"]` is sent as `[812]`) and sends an integer; arrays of string IDs (`entry_ids`, `task_ids`, `list_ids`, `space_ids`, `project_ids`, `group_ids`, `source_task_ids`, `custom_fields_to_move`, the `task_list`/`task_search` `assignees`, chat `user_ids`, and the audit-log `user_id`) also accept integers and send them as strings. Anything else is still an error: a non-numeric string, a fractional number, a boolean or an object where a number is expected. Array items, the properties of nested objects (`entries[0].id`) and the values of map arguments (`custom_type_map`) are checked the same way. `null` counts as an omitted argument; undeclared arguments are not checked.
 
 ### Dry-run
 
@@ -236,6 +272,8 @@ All tool names are prefixed with `clickup_` (e.g., `clickup_task_list`).
 
 Argument notes:
 
+- `comment_list`, `comment_create`: pass exactly one of `task_id`, `list_id` or `view_id` (task, list-level or chat-view comments, like `comment list/create --task|--list|--view`); `assignee` is not accepted with `view_id`.
+- `field_list`: pass exactly one of `list_id`, `folder_id`, `space_id` or `workspace_level: true` (with an optional `team_id`), like `field list --list|--folder|--space|--workspace-level`.
 - `time_create`, `time_start`, `time_list`: `task_id` accepts `CU-` prefixed and custom (`PROJ-42`) IDs, like the task tools.
 - `time_add_tags`: `tag_names` must not be empty. Optional `tag_fg` / `tag_bg` hex colours are applied to every tag; a colour not given comes from the workspace's existing tag of that name (exact match first, then case-insensitive), or defaults to `#FFFFFF` / `#000000` (ClickUp requires both on every tag). If the tags can't be read, nothing is sent.
 - Update tools (`space_update`, `list_update`, `task_update`, `checklist_update`, `checklist_update_item`, `goal_update`, `user_update`, `guest_update`, `group_update`, `chat_channel_update`, `time_update`, `acl_update`) return a tool error ("nothing to update") and send nothing when no field to change is given. Empty `add_*`/`rem_*` lists count as no change.

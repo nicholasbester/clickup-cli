@@ -187,10 +187,14 @@ async fn mcp_remove_dependency_rejects_invalid_directions_without_http() {
         args["task_id"] = json!("abc123");
         let response = call_mcp(&mut command(&dir, &server), "clickup_task_remove_dep", args);
         assert_eq!(response["result"]["isError"], true, "{response}");
-        assert!(response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Specify exactly one of depends_on or dependency_of as a string"));
+        // A non-string value is now rejected by the schema check before
+        // dispatch (#175); either way nothing is sent.
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("Specify exactly one of depends_on or dependency_of as a string")
+                || text.contains("must be a string"),
+            "{text}"
+        );
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }

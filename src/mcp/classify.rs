@@ -97,6 +97,40 @@ const OVERRIDES: &[(&str, Class, &str)] = &[
     ("clickup_comment_subtypes", Class::Read, "comment"),
 ];
 
+/// Write tools the `safe` profile hides on top of every destructive tool
+/// (#175). `safe` is for an agent that may create and edit ordinary work
+/// items but must not:
+/// - overwrite content wholesale (a doc page in replace mode, every time
+///   estimate on a task at once);
+/// - grant or change access (ACLs, user roles, invites, guest permissions
+///   and shares);
+/// - send workspace data off-host (webhooks) or read local files to upload;
+/// - mint credentials (the OAuth code exchange).
+pub const SAFE_EXCLUDED: &[&str] = &[
+    "clickup_doc_edit_page",
+    "clickup_task_replace_estimates",
+    "clickup_acl_update",
+    "clickup_user_invite",
+    "clickup_user_update",
+    "clickup_guest_invite",
+    "clickup_guest_update",
+    "clickup_guest_share_task",
+    "clickup_guest_share_list",
+    "clickup_guest_share_folder",
+    "clickup_webhook_create",
+    "clickup_webhook_update",
+    "clickup_attachment_upload",
+    "clickup_attachment_entity_upload",
+    "clickup_doc_embed_image",
+    "clickup_auth_oauth_token",
+];
+
+/// True when the `safe` profile hides `tool_name` although it is not
+/// destructive. See [`SAFE_EXCLUDED`].
+pub fn excluded_from_safe(tool_name: &str) -> bool {
+    SAFE_EXCLUDED.contains(&tool_name)
+}
+
 pub fn classify(tool_name: &str) -> Option<ToolMeta> {
     // Step 1: override table
     if let Some(&(_, class, group)) = OVERRIDES.iter().find(|(n, _, _)| *n == tool_name) {

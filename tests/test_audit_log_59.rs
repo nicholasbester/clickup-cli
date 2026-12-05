@@ -1083,7 +1083,8 @@ async fn mcp_rejects_bad_filter_and_page_rows_types() {
         (json!({"user_email": [true]}), "user_email"),
         (json!({"user_id": {"a": 1}}), "user_id"),
         (json!({"user_id": ["182", null]}), "user_id"),
-        (json!({"page_rows": "5"}), "page_rows"),
+        // A digit-only string is coerced to an integer (#175); text is not.
+        (json!({"page_rows": "five"}), "page_rows"),
         (json!({"page_rows": 2.5}), "page_rows"),
     ] {
         let mut args = args;
