@@ -2252,7 +2252,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_audit_log_query",
-            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime). Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction until the server returns an empty page or limit is reached.",
+            "description": "Query the ClickUp audit log (who did what, when) for a workspace. Requires Enterprise plan. Uses body-based pagination — pagination state lives inside the POST body. Returns a compact array of event objects (id, eventType, eventStatus, userId, eventTime; plus timestamp/createdAt/date when the event carries its time there). Verified against ClickUp's published v3 spec with mocks, not a live Enterprise workspace; the spec documents no response schema, so the event array is read from data, events, auditLogs, audit_logs, logs or a bare array. Pass `page_rows`/`page_timestamp`/`page_direction`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. With `all=true` the helper walks pages in the chosen direction until the server returns an empty last page or limit is reached; with no page_direction it pages as `before` and sends that whenever any pagination arg is given. Each page is sorted into walk order (newest first for before, oldest first for after), rows already returned are dropped (by id, else whole value), and the next pageTimestamp is the last row's time; `next_page_timestamp` is always the time of the last item returned, so resuming skips nothing. A full page with no readable event time, or a full page of events all at the boundary millisecond, stops with has_more and truncated true and a `note`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2263,7 +2263,7 @@ pub fn tool_list() -> Value {
                     "user_id": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional list of user IDs to filter on. Maps to filter.userId."
+                        "description": "Optional list of user IDs to filter on (numbers are sent as strings). Maps to filter.userId."
                     },
                     "user_email": {
                         "type": "array",
@@ -6409,16 +6409,11 @@ async fn dispatch_tool(
                 .and_then(|v| v.as_str())
                 .map(crate::commands::audit_log::normalize_event_status)
                 .transpose()?;
-            let user_ids = args
-                .get("user_id")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let user_emails = args
-                .get("user_email")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
+            // The spec types both as string[]: numbers become strings and a
+            // single value is wrapped.
+            let user_ids = crate::commands::audit_log::string_list(args.get("user_id"), "user_id")?;
+            let user_emails =
+                crate::commands::audit_log::string_list(args.get("user_email"), "user_email")?;
             let start_time = args.get("start_time").and_then(|v| v.as_i64());
             let end_time = args.get("end_time").and_then(|v| v.as_i64());
 
@@ -6428,19 +6423,39 @@ async fn dispatch_tool(
                 .as_deref()
                 .map(crate::commands::audit_log::normalize_page_direction)
                 .transpose()?;
+            match args.get("page_rows") {
+                None | Some(Value::Null) => {}
+                Some(v) if v.as_i64().is_some_and(|n| n >= 1) => {}
+                Some(v) => {
+                    return Err(format!(
+                        "page_rows must be an integer of at least 1, got {}",
+                        v
+                    ))
+                }
+            }
             let path = format!("/v3/workspaces/{}/auditlogs", team_id);
 
             pagination::body_pagination_dispatch(
                 &bargs,
                 client,
                 &path,
-                // v3 envelope; fallback to `events` in case ClickUp's response
-                // uses a domain-specific key. Bare-array shape also tolerated
-                // via extract_array's last-resort branch.
-                &["data", "events"],
-                // Compact fields chosen for token efficiency; the raw response
-                // has many fields per event but these are the most useful.
-                &["id", "eventType", "eventStatus", "userId", "eventTime"],
+                // The spec documents no response schema (#59): try the v3
+                // `data` envelope, then other plausible keys, then a bare
+                // array (extract_array's last-resort branch).
+                crate::commands::audit_log::ITEMS_KEYS,
+                // Compact fields chosen for token efficiency. The time is kept
+                // whichever field carries it (the spec does not name one).
+                &[
+                    "id",
+                    "eventType",
+                    "eventStatus",
+                    "userId",
+                    "eventTime",
+                    "timestamp?",
+                    "createdAt?",
+                    "created_at?",
+                    "date?",
+                ],
                 || {
                     // ClickUp's audit-log body per the v3 OpenAPI spec:
                     //   { applicability, filter?, pagination? }
@@ -6471,26 +6486,9 @@ async fn dispatch_tool(
                     }
                     body
                 },
-                // Per-item next-timestamp extractor. ClickUp's audit-log
-                // entries carry the event time under `eventTime` per the
-                // pageTimestamp / startTime / endTime naming convention.
-                // Fall back to `timestamp` then `date` for safety against
-                // undocumented variants.
-                |item| {
-                    for key in ["eventTime", "timestamp", "date"] {
-                        if let Some(v) = item.get(key) {
-                            if let Some(n) = v.as_i64() {
-                                return Some(n);
-                            }
-                            if let Some(s) = v.as_str() {
-                                if let Ok(n) = s.parse::<i64>() {
-                                    return Some(n);
-                                }
-                            }
-                        }
-                    }
-                    None
-                },
+                // One event's time (Unix ms), from whichever field holds it;
+                // the pager sorts each page by it and pages on it.
+                crate::commands::audit_log::event_timestamp,
             )
             .await
         }

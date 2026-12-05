@@ -296,7 +296,7 @@ The contract is **opt-in and non-breaking**:
       "next_start": 1700000000,        // start_id-style only, omitted when exhausted
       "next_start_id": "...",          // start_id-style only, omitted when exhausted
       "next_page_timestamp": 1700000,  // body-style only, omitted when exhausted
-      "page_direction": "before",      // body-style only, echoes caller input
+      "page_direction": "before",      // body-style only: caller input, or "before" when none was given
       "has_more": true,
       "returned": 42,
       "all": false,
@@ -310,11 +310,24 @@ With `all=true` the server walks pages until natural termination:
 - **page-style**: ClickUp reports `last_page=true`.
 - **cursor-style**: `next_cursor` is null or empty.
 - **start-id-style**: the returned page is shorter than ClickUp's documented page size (25).
-- **body-style**: the server returns an empty response.
+- **body-style**: the server returns an empty page, or a page that does not move the boundary and is not full while holding only rows at the boundary time (the last page of a server whose `pageTimestamp` is inclusive). A full page of rows at the boundary time stops with `has_more: true`, `truncated: true` and a `note` (more events share that millisecond than one page holds); any other page that does not move the boundary stops with `stopped_on_repeat`.
 
 …or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints, and the walk also ends when two pages in a row contain only IDs already returned (a server ignoring the page parameter); a single repeated page is dropped and the walk continues.
 
-`has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` / `next_page_timestamp` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need.
+`has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need. The body-style `next_page_timestamp` is the exception: each page is sorted into walk order before `limit` keeps its first rows, and `next_page_timestamp` is then the time of the last item **returned**, so resuming from it does not skip the items `limit` dropped.
+
+### Audit log (`clickup_audit_log_query`)
+
+The audit-log endpoint is Enterprise-only. Its behaviour is **verified against ClickUp's published v3 OpenAPI spec with a mock server** (`tests/test_audit_log_59.rs`), not against a live Enterprise workspace (#59). What the spec fixes, the tool follows exactly: the body is `{applicability, filter?, pagination?}`, `pagination` is `{pageRows, pageTimestamp, pageDirection}` and `pageDirection` is `before` or `after` (`NEXT`/`PREVIOUS` are accepted as aliases). Where the spec is silent, the tool is tolerant:
+
+- **Response shape.** The spec documents no response schema, so the event array is read from `data`, `events`, `auditLogs`, `audit_logs` or `logs`, or a bare array.
+- **Event time.** Read from `eventTime`, `timestamp`, `createdAt`, `created_at` or `date` (a number, a numeric string, or an RFC 3339 string) and taken as Unix milliseconds. The compact event keeps `eventTime`, plus whichever of the others is present. A full page whose last row has no readable time stops the walk with `has_more: true`, `truncated: true` and a `note`.
+- **Page order.** The spec says to pass "the timestamp of the last row on the previous page" but not how a page is sorted, so each page is stably sorted into walk order (newest first for `before`, oldest first for `after`) when every row has a readable time, and the last row's time is the next `pageTimestamp`.
+- **No direction.** Without `page_direction` the walk is treated as `before` (the spec's choice "for most use cases"): newest first. `pageDirection: "before"` is then sent whenever any pagination arg is given (`all`, `page_rows`, `page_timestamp` or `limit` alone; a call with no pagination args sends no block), so the server pages the same way and a resume with `next_page_timestamp` agrees with the first page. The envelope reports `page_direction: "before"`.
+- **Inclusive boundary.** The spec does not say whether `pageTimestamp` is inclusive, so rows an earlier page already returned are dropped (deduplicated by `id`, else by whole value), and a page that does not move the boundary ends the walk quietly when it is not full and holds only rows at the boundary time. "Full" means at least `page_rows` rows, or, without `page_rows`, more than one row and at least as many as the biggest earlier page. A full page of boundary-time rows warns instead, because timestamp paging cannot get past more same-millisecond events than one page holds; a result of exactly one full page of same-millisecond events warns falsely, since the two cases look identical. Without `page_rows`, "full" is judged against earlier pages, so any complete result of several same-millisecond events warns. When some rows have no readable time (so the page is left unsorted), a page that does not move the boundary ends quietly only when it is short.
+- **Same-millisecond events.** As with any timestamp paging, if ClickUp's boundary is exclusive, events sharing one millisecond across a page boundary can be missed.
+- **First page.** The spec says the first page's `pageTimestamp` "should be the current timestamp"; the tool sends none unless `page_timestamp` is given, leaving the start to ClickUp's default.
+- **`filter.eventType`.** The spec's schema types it as a single string but its example sends an array; the tool sends a string. `user_id` / `user_email` are sent as string arrays (numbers become strings, a single value is wrapped).
 
 `truncated` is the separate signal that the returned items may not be everything the request reached. It is `true` when:
 

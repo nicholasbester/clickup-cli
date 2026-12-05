@@ -33,8 +33,8 @@ pub enum AuditLogCommands {
         /// End time (Unix timestamp in milliseconds), maps to filter.endTime
         #[arg(long)]
         end_time: Option<i64>,
-        /// Max rows per page (pagination.pageRows)
-        #[arg(long)]
+        /// Max rows per page (pagination.pageRows, at least 1)
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         page_rows: Option<i64>,
         /// Cursor timestamp (pagination.pageTimestamp)
         #[arg(long)]
@@ -117,7 +117,74 @@ pub fn normalize_page_direction(raw: &str) -> Result<String, String> {
     }
 }
 
-const AUDIT_LOG_FIELDS: &[&str] = &["id", "eventType", "userId", "createdAt"];
+// ── Response shape (#59) ────────────────────────────────────────────────
+//
+// ClickUp's v3 spec documents no response schema for this endpoint
+// (`200: application/json: {}`), and it has never been checked against a
+// live Enterprise workspace. The CLI and the MCP tool therefore read the
+// response tolerantly, through the same helpers.
+
+/// Response keys that may hold the event array, in priority order. A bare
+/// array response is accepted too.
+pub const ITEMS_KEYS: &[&str] = &["data", "events", "auditLogs", "audit_logs", "logs"];
+
+/// Per-event fields that may hold the event time, in priority order.
+pub const TIMESTAMP_KEYS: &[&str] = &["eventTime", "timestamp", "createdAt", "created_at", "date"];
+
+/// The event time in Unix ms: a number, a numeric string or an RFC 3339
+/// string under any of [`TIMESTAMP_KEYS`].
+pub fn event_timestamp(item: &serde_json::Value) -> Option<i64> {
+    TIMESTAMP_KEYS.iter().find_map(|key| match item.get(*key)? {
+        serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok().or_else(|| {
+            s.trim()
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .map(|t| t.as_millisecond())
+        }),
+        _ => None,
+    })
+}
+
+/// Filter values the spec types as `string[]` (`userId`, `userEmail`): an
+/// array or a single value, with numbers sent as strings. Any other value
+/// is an error rather than a silently dropped filter (which would widen the
+/// query to every user). `name` is the argument name for the message.
+pub fn string_list(
+    value: Option<&serde_json::Value>,
+    name: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let one = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => Ok(serde_json::Value::String(s.clone())),
+        serde_json::Value::Number(n) => Ok(serde_json::Value::String(n.to_string())),
+        other => Err(format!(
+            "{} must be a string, a number or an array of them, got {}",
+            name, other
+        )),
+    };
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => items.iter().map(one).collect(),
+        Some(v) => Ok(vec![one(v)?]),
+    }
+}
+
+/// Table columns. `eventTime` is filled from whichever time field the event
+/// carries (see [`with_event_time`]).
+const AUDIT_LOG_FIELDS: &[&str] = &["id", "eventType", "eventStatus", "userId", "eventTime"];
+
+/// Give each event an `eventTime` (Unix ms) when it has none but carries its
+/// time under another [`TIMESTAMP_KEYS`] field, so the table column is filled.
+fn with_event_time(mut items: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    for item in &mut items {
+        if item.get("eventTime").is_none() {
+            if let (Some(t), Some(obj)) = (event_timestamp(item), item.as_object_mut()) {
+                obj.insert("eventTime".into(), serde_json::json!(t));
+            }
+        }
+    }
+    items
+}
 
 pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
@@ -161,15 +228,15 @@ pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliErro
             if let Some(n) = page_rows {
                 extra_pagination.insert("pageRows".into(), serde_json::Value::Number(n.into()));
             }
-            if let Some(d) = page_direction_owned {
-                extra_pagination.insert("pageDirection".into(), serde_json::Value::String(d));
+            if let Some(d) = &page_direction_owned {
+                extra_pagination.insert("pageDirection".into(), serde_json::json!(d));
             }
 
             let logs = crate::commands::pagination::walk_body(
                 cli,
                 &client,
                 &path,
-                &["data", "audit_logs"],
+                ITEMS_KEYS,
                 || {
                     let mut body = serde_json::json!({ "applicability": applicability });
                     let mut filter = serde_json::Map::new();
@@ -180,28 +247,10 @@ pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliErro
                         filter.insert("eventStatus".into(), serde_json::json!(s));
                     }
                     if !user_id.is_empty() {
-                        filter.insert(
-                            "userId".into(),
-                            serde_json::Value::Array(
-                                user_id
-                                    .iter()
-                                    .cloned()
-                                    .map(serde_json::Value::String)
-                                    .collect(),
-                            ),
-                        );
+                        filter.insert("userId".into(), serde_json::json!(user_id));
                     }
                     if !user_email.is_empty() {
-                        filter.insert(
-                            "userEmail".into(),
-                            serde_json::Value::Array(
-                                user_email
-                                    .iter()
-                                    .cloned()
-                                    .map(serde_json::Value::String)
-                                    .collect(),
-                            ),
-                        );
+                        filter.insert("userEmail".into(), serde_json::json!(user_email));
                     }
                     if let Some(s) = start_time {
                         filter.insert("startTime".into(), serde_json::json!(s));
@@ -216,21 +265,7 @@ pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliErro
                 },
                 extra_pagination,
                 page_timestamp,
-                |item| {
-                    for key in ["eventTime", "timestamp", "date"] {
-                        if let Some(v) = item.get(key) {
-                            if let Some(n) = v.as_i64() {
-                                return Some(n);
-                            }
-                            if let Some(s) = v.as_str() {
-                                if let Ok(n) = s.parse::<i64>() {
-                                    return Some(n);
-                                }
-                            }
-                        }
-                    }
-                    None
-                },
+                event_timestamp,
             )
             .await?;
 
@@ -239,7 +274,7 @@ pub async fn execute(command: AuditLogCommands, cli: &Cli) -> Result<(), CliErro
                 return Ok(());
             }
 
-            output.print_items(&logs, AUDIT_LOG_FIELDS, "id");
+            output.print_items(&with_event_time(logs), AUDIT_LOG_FIELDS, "id");
             Ok(())
         }
     }

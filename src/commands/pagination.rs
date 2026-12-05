@@ -407,19 +407,193 @@ where
     Ok(collected)
 }
 
+/// What one body-style page means for the walk (see [`BodyPager::page`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyStep {
+    /// Ask for the next page with this `pageTimestamp`.
+    Continue(i64),
+    /// Natural end: an empty page, a page that is not full without a
+    /// readable boundary, or a page that did not move the boundary and is
+    /// not full while holding only rows at the boundary (the last page of a
+    /// server whose `pageTimestamp` is inclusive). A page with some
+    /// unreadable times that did not move the boundary also ends here when
+    /// it is short.
+    End,
+    /// The boundary did not move on a page of mixed times: the next request
+    /// would be identical. Stop and say results may be incomplete.
+    Stuck,
+    /// A full page with every row at the boundary time `T`, which did not
+    /// move: more events share `T` than one page holds, and timestamp paging
+    /// cannot get past them. (Exactly one full page of such events looks the
+    /// same, so that case warns too.)
+    Crowded(i64),
+    /// A full page whose last row has no readable time: the next boundary
+    /// is unknown, so more results may exist.
+    NoBoundary,
+}
+
+/// One body-style page after [`BodyPager::page`].
+pub struct BodyPage {
+    /// Rows not returned by an earlier page, in walk order.
+    pub fresh: Vec<Value>,
+    /// The next `pageTimestamp`: the last row's time once the page is in
+    /// walk order.
+    pub next: Option<i64>,
+    /// The page held at least `pageRows` rows (or, walking with no
+    /// `pageRows`, more than one row and at least as many as the biggest
+    /// earlier page).
+    pub full: bool,
+    pub step: BodyStep,
+}
+
+/// Per-walk state for body-style (v3 audit-log) paging, shared by the CLI
+/// walker and the MCP dispatch (#59). The spec says to send "the timestamp
+/// of the last row on the previous page" as `pageTimestamp` but not how a
+/// page is sorted or whether the boundary is inclusive, so each page is
+/// first put in walk order (newest first for `before` or no direction,
+/// oldest first for `after`; a stable sort, and only when every row has a
+/// readable time), then rows already returned are dropped (by `id`, else by
+/// whole value).
+pub struct BodyPager<T: Fn(&Value) -> Option<i64>> {
+    time: T,
+    descending: bool,
+    page_rows: Option<usize>,
+    widest: usize,
+    seen: HashSet<String>,
+}
+
+impl<T: Fn(&Value) -> Option<i64>> BodyPager<T> {
+    /// `direction` is the `pageDirection` sent (`before` / `after`); none is
+    /// treated as `before`, the spec's choice "for most use cases".
+    pub fn new(time: T, direction: Option<&str>, page_rows: Option<usize>) -> Self {
+        Self {
+            time,
+            descending: direction != Some("after"),
+            page_rows,
+            widest: 0,
+            seen: HashSet::new(),
+        }
+    }
+
+    /// The event time of one row.
+    pub fn time_of(&self, item: &Value) -> Option<i64> {
+        (self.time)(item)
+    }
+
+    /// Classify a fetched page. `current` is the `pageTimestamp` that was
+    /// sent; `walking` is true under `--all` / `all=true`.
+    pub fn page(&mut self, mut items: Vec<Value>, current: Option<i64>, walking: bool) -> BodyPage {
+        let times: Option<Vec<i64>> = items.iter().map(&self.time).collect();
+        if let Some(times) = &times {
+            let mut keyed: Vec<(i64, Value)> = times.iter().copied().zip(items).collect();
+            if self.descending {
+                keyed.sort_by_key(|a| std::cmp::Reverse(a.0));
+            } else {
+                keyed.sort_by_key(|a| a.0);
+            }
+            items = keyed.into_iter().map(|(_, v)| v).collect();
+        }
+        let count = items.len();
+        let next = items.last().and_then(&self.time);
+        // Dedup only against earlier pages: identical id-less rows within
+        // one page are distinct events.
+        let keys: Vec<String> = items.iter().map(row_key).collect();
+        let fresh: Vec<Value> = items
+            .iter()
+            .zip(&keys)
+            .filter(|(_, key)| !self.seen.contains(*key))
+            .map(|(item, _)| item.clone())
+            .collect();
+        self.seen.extend(keys);
+        let widest = self.widest;
+        self.widest = widest.max(count);
+        let full = match self.page_rows {
+            Some(rows) => count >= rows,
+            None => walking && count > 1 && count >= widest,
+        };
+
+        let step = match next {
+            _ if count == 0 => BodyStep::End,
+            None if full => BodyStep::NoBoundary,
+            None => BodyStep::End,
+            Some(t) if Some(t) == current => match &times {
+                // Every row at the boundary: the inclusive server's last page,
+                // unless the page is full.
+                Some(times) if times.iter().all(|&x| x == t) => {
+                    if full {
+                        BodyStep::Crowded(t)
+                    } else {
+                        BodyStep::End
+                    }
+                }
+                Some(_) => BodyStep::Stuck,
+                // Some times unreadable (page left unsorted): a short page
+                // is the end, a full one is stuck.
+                None => {
+                    let short = count < self.page_rows.unwrap_or(usize::MAX).min(widest);
+                    if short {
+                        BodyStep::End
+                    } else {
+                        BodyStep::Stuck
+                    }
+                }
+            },
+            Some(t) => BodyStep::Continue(t),
+        };
+        BodyPage {
+            fresh,
+            next,
+            full,
+            step,
+        }
+    }
+}
+
+/// Dedup key for a body-style row: its `id`, else the whole row.
+fn row_key(item: &Value) -> String {
+    match item.get("id") {
+        Some(Value::String(s)) => format!("id:{s}"),
+        Some(Value::Number(n)) => format!("id:{n}"),
+        _ => format!("row:{item}"),
+    }
+}
+
+fn crowded_message(t: i64) -> String {
+    format!(
+        "more events share timestamp {} than one page holds; results may be incomplete",
+        t
+    )
+}
+
+/// Message for [`BodyStep::Crowded`], shared with the MCP envelope `note`.
+pub fn crowded_note(t: i64) -> String {
+    crowded_message(t)
+}
+
+fn warn_no_boundary() {
+    eprintln!(
+        "warning: could not read the next-page boundary (no event time on the last row of a full page); stopped the walk, results may be incomplete"
+    );
+}
+
 /// Body-based walker for the v3 audit-log endpoint. POST to `path` with
-/// `base_body() + pagination block`; advance via `next_timestamp(last_item)`.
-/// `extra_pagination` lets the caller pre-populate `pageRows` /
-/// `pageDirection` fields the helper doesn't manage directly.
+/// `base_body() + pagination block`, and page with a [`BodyPager`] built
+/// from `item_time` (one row's event time) and the `pageDirection` in
+/// `extra_pagination`, which also holds `pageRows`.
 ///
 /// Without `--all`, a page holding `pageRows` items (only known when the
-/// caller set it) gets a stderr note naming the next `--page-timestamp`.
+/// caller set it) gets a stderr note naming the next `--page-timestamp`, or
+/// saying it could not be read.
+///
+/// With no `pageDirection`, `before` is sent whenever a pagination block is
+/// sent (`--all`, `--page-rows` or `--page-timestamp`), so the server pages
+/// the way the pager sorts (newest first). A bare query sends no block.
 ///
 /// The 8-arg signature is intentional: collapsing the four
 /// caller-provided behaviours (URL, body, pagination state, advance) into
 /// a struct would make every call site noisier without adding clarity.
 #[allow(clippy::too_many_arguments)]
-pub async fn walk_body<BB, NT>(
+pub async fn walk_body<BB, IT>(
     cli: &Cli,
     client: &ClickUpClient,
     path: &str,
@@ -427,22 +601,35 @@ pub async fn walk_body<BB, NT>(
     base_body: BB,
     extra_pagination: serde_json::Map<String, Value>,
     start_timestamp: Option<i64>,
-    next_timestamp: NT,
+    item_time: IT,
 ) -> Result<Vec<Value>, CliError>
 where
     BB: Fn() -> Value,
-    NT: Fn(&Value) -> Option<i64>,
+    IT: Fn(&Value) -> Option<i64>,
 {
     let page_rows = extra_pagination
         .get("pageRows")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize);
+    let mut extra_pagination = extra_pagination;
+    let direction = extra_pagination
+        .get("pageDirection")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    // No direction is paged as `before`: say so to the server whenever a
+    // pagination block is sent, so the first page and any resume agree.
+    if direction.is_none() && (cli.all || page_rows.is_some() || start_timestamp.is_some()) {
+        extra_pagination.insert("pageDirection".into(), serde_json::json!("before"));
+    }
+    let mut pager = BodyPager::new(item_time, direction.as_deref(), page_rows);
     let mut current_timestamp = start_timestamp;
     let mut collected: Vec<Value> = Vec::new();
     let mut pages_fetched = 0usize;
     let mut guard = RepeatGuard::default();
-    // Next boundary after a single full page (no `--all`), for the note.
-    let mut resume: Option<i64> = None;
+    // After a single full page (no `--all`): the next boundary, if readable.
+    let mut resume: Option<Option<i64>> = None;
+    let mut no_boundary = false;
+    let mut crowded: Option<i64> = None;
 
     loop {
         let mut body = base_body();
@@ -456,29 +643,40 @@ where
 
         let resp = client.post_read(path, &body).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
-        let count = items.len();
-        let next = items.last().and_then(&next_timestamp);
         pages_fetched += 1;
-        match guard.observe(&items) {
-            PageCheck::Stop => {
-                warn_repeat(&requests_label(pages_fetched));
-                break;
-            }
-            PageCheck::Repeat => {}
-            PageCheck::New => collected.extend(items),
+        let check = guard.observe(&items);
+        let page = pager.page(items, current_timestamp, cli.all);
+        collected.extend(page.fresh);
+        if check == PageCheck::Stop {
+            warn_repeat(&requests_label(pages_fetched));
+            break;
         }
 
         if !cli.all {
-            if page_rows.is_some_and(|rows| rows > 0 && count >= rows) {
-                resume = next;
+            match page.step {
+                // Resuming at the same timestamp would repeat this page.
+                BodyStep::Crowded(t) => crowded = Some(t),
+                BodyStep::End => {}
+                _ if page.full => resume = Some(page.next),
+                _ => {}
             }
             break;
         }
-        if count == 0 {
-            break;
-        }
-        let Some(t) = next else {
-            break;
+        let t = match page.step {
+            BodyStep::End => break,
+            BodyStep::Stuck => {
+                warn_repeat(&requests_label(pages_fetched));
+                break;
+            }
+            BodyStep::NoBoundary => {
+                no_boundary = true;
+                break;
+            }
+            BodyStep::Crowded(t) => {
+                crowded = Some(t);
+                break;
+            }
+            BodyStep::Continue(t) => t,
         };
         if cli.limit.is_some_and(|limit| collected.len() >= limit) {
             break;
@@ -491,12 +689,22 @@ where
     }
 
     let limit_hit = apply_limit(cli, &mut collected);
-    if let Some(t) = resume {
-        if !limit_hit {
-            eprintln!(
+    if !limit_hit {
+        match resume {
+            Some(Some(t)) => eprintln!(
                 "note: more results may exist (full page); next page: --page-timestamp {} (or --all)",
                 t
-            );
+            ),
+            Some(None) => eprintln!(
+                "note: more results may exist (full page), but the next-page boundary could not be read (no event time on the last row)"
+            ),
+            None => {}
+        }
+        if no_boundary {
+            warn_no_boundary();
+        }
+        if let Some(t) = crowded {
+            eprintln!("warning: {}", crowded_message(t));
         }
     }
     Ok(collected)
