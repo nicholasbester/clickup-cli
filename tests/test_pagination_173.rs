@@ -504,7 +504,7 @@ async fn audit_log_full_page_notes_next_page_timestamp() {
         .clone();
     let err = stderr_of(&out);
     assert!(
-        err.contains("next page: --page-direction before --page-timestamp 999998 (or --all)"),
+        err.contains("next page: --page-timestamp 999998 (or --all)"),
         "stderr: {err}"
     );
 

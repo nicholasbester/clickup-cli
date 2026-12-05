@@ -585,9 +585,9 @@ fn warn_no_boundary() {
 /// caller set it) gets a stderr note naming the next `--page-timestamp`, or
 /// saying it could not be read.
 ///
-/// With `--all` and no `pageDirection`, `before` is sent on every request so
-/// the server pages the way the pager sorts (newest first). A single page
-/// sends no direction, and its note names `--page-direction before`.
+/// With no `pageDirection`, `before` is sent whenever a pagination block is
+/// sent (`--all`, `--page-rows` or `--page-timestamp`), so the server pages
+/// the way the pager sorts (newest first). A bare query sends no block.
 ///
 /// The 8-arg signature is intentional: collapsing the four
 /// caller-provided behaviours (URL, body, pagination state, advance) into
@@ -616,8 +616,9 @@ where
         .get("pageDirection")
         .and_then(|v| v.as_str())
         .map(String::from);
-    // No direction is walked as `before`; say so to the server when walking.
-    if direction.is_none() && cli.all {
+    // No direction is paged as `before`: say so to the server whenever a
+    // pagination block is sent, so the first page and any resume agree.
+    if direction.is_none() && (cli.all || page_rows.is_some() || start_timestamp.is_some()) {
         extra_pagination.insert("pageDirection".into(), serde_json::json!("before"));
     }
     let mut pager = BodyPager::new(item_time, direction.as_deref(), page_rows);
@@ -652,8 +653,12 @@ where
         }
 
         if !cli.all {
-            if page.full && page.step != BodyStep::End {
-                resume = Some(page.next);
+            match page.step {
+                // Resuming at the same timestamp would repeat this page.
+                BodyStep::Crowded(t) => crowded = Some(t),
+                BodyStep::End => {}
+                _ if page.full => resume = Some(page.next),
+                _ => {}
             }
             break;
         }
@@ -687,12 +692,7 @@ where
     if !limit_hit {
         match resume {
             Some(Some(t)) => eprintln!(
-                "note: more results may exist (full page); next page: {}--page-timestamp {} (or --all)",
-                if direction.is_none() {
-                    "--page-direction before "
-                } else {
-                    ""
-                },
+                "note: more results may exist (full page); next page: --page-timestamp {} (or --all)",
                 t
             ),
             Some(None) => eprintln!(

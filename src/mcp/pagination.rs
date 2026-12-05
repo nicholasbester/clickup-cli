@@ -598,12 +598,14 @@ where
 {
     let page_rows = args.page_rows.filter(|&n| n > 0).map(|n| n as usize);
     let mut pager = BodyPager::new(item_time, args.page_direction.as_deref(), page_rows);
-    // No direction is walked (and resumed) as `before`. A walk says so to the
-    // server on every request; a single page sends none, and the envelope
-    // reports `page_direction: "before"` either way.
+    // No direction is paged (and resumed) as `before`: say so to the server
+    // whenever a pagination block is sent at all (a `limit`-only call sends
+    // none). The envelope reports `page_direction: "before"` either way.
     let sent_direction = match args.page_direction.as_deref() {
         Some(d) => Some(d),
-        None if args.all => Some("before"),
+        None if args.all || args.page_rows.is_some() || args.page_timestamp.is_some() => {
+            Some("before")
+        }
         None => None,
     };
     let mut current_timestamp = args.page_timestamp;

@@ -446,10 +446,7 @@ async fn cli_full_page_note_resumes_where_it_left_off() {
         &["--page-rows", "3", "--output", "json"],
     );
     assert_eq!(ids_json(&out), ev([5, 4, 3]));
-    let hint = format!(
-        "next page: --page-direction before --page-timestamp {} (or --all)",
-        ts(3)
-    );
+    let hint = format!("next page: --page-timestamp {} (or --all)", ts(3));
     assert!(err.contains(&hint), "stderr: {err}");
 
     let t = ts(3).to_string();
@@ -470,8 +467,8 @@ async fn cli_full_page_note_resumes_where_it_left_off() {
     assert_eq!(
         bodies(&server).await,
         vec![
-            body(json!({"pageRows": 3})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(3)})),
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(3)})),
         ]
     );
 }
@@ -640,7 +637,10 @@ async fn mcp_envelope_with_page_rows() {
             "truncated": false, "next_page_timestamp": ts(16),
         })
     );
-    assert_eq!(bodies(&server).await, vec![body(json!({"pageRows": 10}))]);
+    assert_eq!(
+        bodies(&server).await,
+        vec![body(json!({"pageDirection": "before", "pageRows": 10}))]
+    );
 }
 
 /// Check 3a: `all` + `limit` that truncates the walk.
@@ -1255,4 +1255,121 @@ async fn identical_idless_rows_within_a_page_are_kept() {
         json!({"applicability": "auth-and-security", "all": true}),
     );
     assert_eq!(res["items"].as_array().unwrap().len(), 3, "{res}");
+}
+
+// ── Round 4 ──────────────────────────────────────────────────────────────
+
+/// A single full page of events at the `--page-timestamp` millisecond
+/// warns instead of noting a resume at the same timestamp.
+#[tokio::test]
+async fn crowded_single_page_at_given_timestamp_warns_not_notes() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(SameMs { count: 7, rows: 3 })
+        .mount(&server)
+        .await;
+    let t = T_SAME.to_string();
+    let (out, err) = cli(
+        dir.path(),
+        &server,
+        &["--page-rows", "3", "--page-timestamp", &t, "-q"],
+    );
+    assert_eq!(out, "ev7\nev6\nev5\n");
+    assert!(
+        err.contains(&format!("more events share timestamp {T_SAME}")),
+        "{err}"
+    );
+    assert!(!err.contains("next page"), "{err}");
+    assert_eq!(
+        bodies(&server).await,
+        vec![body(
+            json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": T_SAME})
+        )]
+    );
+}
+
+/// A full page mixing readable and unreadable times (left unsorted) whose
+/// boundary does not move: the repeat warning / `stopped_on_repeat`.
+#[tokio::test]
+async fn full_unsortable_page_without_progress_stops_on_repeat() {
+    struct Unsortable;
+    impl Respond for Unsortable {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let data = match body["pagination"]["pageTimestamp"].as_i64() {
+                None => json!([
+                    {"id": "ev3", "eventTime": ts(3)},
+                    {"id": "evx", "when": "?"},
+                    {"id": "ev2", "eventTime": ts(2)},
+                ]),
+                // New rows, but the last one is still at the boundary.
+                Some(_) => json!([
+                    {"id": "evy", "when": "?"},
+                    {"id": "evz", "when": "?"},
+                    {"id": "ev2", "eventTime": ts(2)},
+                ]),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(Unsortable)
+        .mount(&server)
+        .await;
+    let (out, err) = cli(dir.path(), &server, &["--page-rows", "3", "--all", "-q"]);
+    assert_eq!(out, "ev3\nevx\nev2\nevy\nevz\n");
+    assert!(err.contains("repeated earlier results"), "{err}");
+    assert_eq!(
+        bodies(&server).await,
+        vec![
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(2)})),
+        ]
+    );
+
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true, "page_rows": 3}),
+    );
+    let p = &res["pagination"];
+    assert_eq!(p["stopped_on_repeat"], json!(true), "{p}");
+    assert_eq!(p["truncated"], json!(true), "{p}");
+}
+
+/// Any pagination block carries the assumed direction; a bare call and a
+/// limit-only MCP call send none.
+#[tokio::test]
+async fn assumed_direction_is_sent_with_any_pagination_block() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, AuditServer::new(3)).await;
+    let t = ts(9).to_string();
+    cli(dir.path(), &server, &["-q"]);
+    cli(dir.path(), &server, &["--page-timestamp", &t, "-q"]);
+    mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "limit": 1}),
+    );
+    mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "page_timestamp": ts(9)}),
+    );
+    let before_t9 = body(json!({"pageDirection": "before", "pageTimestamp": ts(9)}));
+    assert_eq!(
+        bodies(&server).await,
+        vec![
+            body(json!({})),
+            before_t9.clone(),
+            body(json!({})),
+            before_t9
+        ]
+    );
 }
