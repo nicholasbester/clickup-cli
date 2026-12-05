@@ -3,9 +3,11 @@
 //! `{"warning": ...}` objects, and a JSON error comes last. Table mode keeps
 //! its plain-text wording, with "1 second" in the singular.
 //!
-//! Every command runs against a local mock with HOME / XDG_CONFIG_HOME /
-//! APPDATA / CLICKUP_CONFIG inside a temp dir, a fake token and fake IDs.
-//! The real ClickUp API is never called.
+//! Every command runs through the `common` isolation helpers (#196) against
+//! a local mock, with CLICKUP_CONFIG inside the temp dir, a fake token and
+//! fake IDs. The real ClickUp API is never called.
+
+mod common;
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -18,24 +20,12 @@ const JSON_MODES: [&str; 2] = ["json", "json-compact"];
 
 /// A command isolated from the developer's real config and env.
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("APPDATA", dir.join("xdg"))
-        .env("CLICKUP_CONFIG", dir.join("config.toml"))
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_CONFIG", dir.join("config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test_195")
         .env("CLICKUP_WORKSPACE", "9001")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_OUTPUT")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_DRY_RUN")
-        .env_remove("CLICKUP_MCP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_PROFILE");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
@@ -410,16 +400,10 @@ fn json_error_without_notes_is_one_line() {
     // A usage-level error before any request: the whole of stderr is the
     // error object, on one line.
     let dir = TempDir::new().unwrap();
-    let out = Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-        .env("APPDATA", dir.path().join("xdg"))
+    let out = common::clickup_in(dir.path())
         .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("CLICKUP_TOKEN", "pk_test_195")
         .env("CLICKUP_API_URL", "http://127.0.0.1:9")
-        .env_remove("CLICKUP_OUTPUT")
         .args([
             "--output",
             "json-compact",
@@ -1022,27 +1006,10 @@ async fn auth_login_notes_are_json() {
         "[defaults]\nworkspace_id = \"9001\"\n",
     )
     .unwrap();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_clickup-cli"));
-    cmd.current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-        .env("APPDATA", dir.path().join("xdg"))
-        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
+    let mut cmd = common::std_command_in("clickup-cli", dir.path());
+    cmd.env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_OAUTH_CLIENT_SECRET", "secret9001");
-    for name in [
-        "CLICKUP_TOKEN",
-        "CLICKUP_OAUTH_TOKEN",
-        "CLICKUP_OAUTH_CLIENT_ID",
-        "CLICKUP_CLIENT_ID",
-        "CLICKUP_CLIENT_SECRET",
-        "CLICKUP_WORKSPACE",
-        "CLICKUP_DRY_RUN",
-        "CLICKUP_READ_ONLY",
-        "CLICKUP_OUTPUT",
-    ] {
-        cmd.env_remove(name);
-    }
     cmd.args(["--output", "json", "auth", "login", "--no-browser"])
         .args(["--redirect-port", "0", "--login-timeout", "20"])
         .args(["--client-id", "id9001"])
@@ -1109,16 +1076,11 @@ async fn auth_login_notes_are_json() {
 fn usage_errors_are_one_json_line() {
     let dir = TempDir::new().unwrap();
     let base = |cmd: &mut Command| {
-        cmd.current_dir(dir.path())
-            .env("HOME", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-            .env("APPDATA", dir.path().join("xdg"))
-            .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
+        cmd.env("CLICKUP_CONFIG", dir.path().join("config.toml"))
             .env("CLICKUP_TOKEN", "pk_test_195")
-            .env("CLICKUP_API_URL", "http://127.0.0.1:9")
-            .env_remove("CLICKUP_OUTPUT");
+            .env("CLICKUP_API_URL", "http://127.0.0.1:9");
     };
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd
         .args(["--output", "json", "task", "get", "--bogus"])
@@ -1131,7 +1093,7 @@ fn usage_errors_are_one_json_line() {
     assert_eq!(lines[0]["exit_code"], json!(1));
     assert!(lines[0]["message"].as_str().unwrap().contains("--bogus"));
 
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd
         .env("CLICKUP_OUTPUT", "json-compact")
@@ -1144,14 +1106,14 @@ fn usage_errors_are_one_json_line() {
     assert!(lines[0]["message"].as_str().unwrap().contains("--list"));
 
     // --output=MODE spelling, and an invalid --output under CLICKUP_OUTPUT.
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd
         .args(["--output=json", "task", "bogus"])
         .output()
         .unwrap();
     assert_eq!(stderr_lines(&stderr_of(&out)).len(), 1);
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd
         .env("CLICKUP_OUTPUT", "json")
@@ -1164,7 +1126,7 @@ fn usage_errors_are_one_json_line() {
     assert!(lines[0]["message"].as_str().unwrap().contains("jsn"));
 
     // Text mode and --help/--version are unchanged.
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd.args(["task", "get", "--bogus"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -1173,7 +1135,7 @@ fn usage_errors_are_one_json_line() {
         "{}",
         stderr_of(&out)
     );
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+    let mut cmd = common::clickup_in(dir.path());
     base(&mut cmd);
     let out = cmd
         .args(["--output", "json", "--version"])
@@ -1197,21 +1159,13 @@ async fn mcp_serve_keeps_text_stderr_under_json_output() {
         })
         .mount(&server)
         .await;
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_clickup-cli"));
-    cmd.current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-        .env("APPDATA", dir.path().join("xdg"))
-        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
+    let mut cmd = common::std_command_in("clickup-cli", dir.path());
+    cmd.env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test_195")
         .env("CLICKUP_WORKSPACE", "9001")
         .env("CLICKUP_GIT_DETECT", "0")
         .env("CLICKUP_OUTPUT", "json")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_PROFILE")
-        .env_remove("CLICKUP_MCP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_DRY_RUN")
         .args(["mcp", "serve"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
