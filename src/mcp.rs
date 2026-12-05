@@ -5674,10 +5674,9 @@ async fn dispatch_tool(
         }
 
         "clickup_guest_share_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            // #169: strip CU- and pass custom IDs with custom_task_ids/team_id.
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
@@ -5688,23 +5687,34 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: permission")?;
             let body = json!({"permission_level": permission});
             client
-                .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
+                .post(
+                    &format!(
+                        "/v2/task/{}/guest/{}{}",
+                        encode_path_segment(&task_id),
+                        guest_id,
+                        q
+                    ),
+                    &body,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Task {} shared with guest {}", task_id, guest_id)}))
         }
 
         "clickup_guest_unshare_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
                 .ok_or("Missing required parameter: guest_id")?;
             client
-                .delete(&format!("/v2/task/{}/guest/{}", task_id, guest_id))
+                .delete(&format!(
+                    "/v2/task/{}/guest/{}{}",
+                    encode_path_segment(&task_id),
+                    guest_id,
+                    q
+                ))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Guest {} unshared from task {}", guest_id, task_id)}))

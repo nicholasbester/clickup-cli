@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Task ID resolution (#169). `task delete` no longer reads `CLICKUP_TASK_ID`: commands that never auto-detect (`task delete`, `task link`/`unlink`, `guest share-task`/`unshare-task`) now ignore the env var as well as the branch, so an exported `CLICKUP_TASK_ID` can no longer delete a task by accident. The workflow-keyword exclusion (`BUG-`, `FEATURE-`, `TEST-`, …) now applies only to branch names, so an explicit (CLI or MCP) or `CLICKUP_TASK_ID` value like `BUG-12` is sent as a custom ID with `custom_task_ids=true&team_id=<ws>`. Branch names with uppercase technical tokens (`UTF-8-fix`, `HTTP-2-support`, `SHA-256-check`, `X86-64`, `CVE-2024-…`) no longer resolve to bogus custom IDs. `guest share-task`/`unshare-task` and their MCP tools now strip `CU-` and send custom IDs with `custom_task_ids`/`team_id`.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

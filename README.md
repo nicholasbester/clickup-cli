@@ -224,9 +224,9 @@ When a git-tracked branch follows a common naming convention, `clickup-cli` reso
 - ClickUp default IDs — `feat/CU-abc123-foo` → `abc123`
 - Custom task IDs — `PROJ-42-add-login` → `PROJ-42` (auto-injects `custom_task_ids=true&team_id=<ws>`)
 
-Prefixes stripped case-insensitively: `feature/`, `feat/`, `fix/`, `hotfix/`, `bugfix/`, `release/`, `chore/`, `docs/`, `refactor/`, `test/`, `ci/`, `perf/`, `build/`, `style/`. Custom-ID matches whose prefix is `FEATURE`, `FEAT`, `BUGFIX`, `BUG`, `FIX`, `HOTFIX`, `RELEASE`, `CHORE`, `DOCS`, `DOC`, `REFACTOR`, `TEST`, `CI`, `PERF`, `BUILD`, `STYLE`, `WIP`, or `TMP` are rejected.
+Prefixes stripped case-insensitively: `feature/`, `feat/`, `fix/`, `hotfix/`, `bugfix/`, `release/`, `chore/`, `docs/`, `refactor/`, `test/`, `ci/`, `perf/`, `build/`, `style/`. Custom-ID matches whose prefix is `FEATURE`, `FEAT`, `BUGFIX`, `BUG`, `FIX`, `HOTFIX`, `RELEASE`, `CHORE`, `DOCS`, `DOC`, `REFACTOR`, `TEST`, `CI`, `PERF`, `BUILD`, `STYLE`, `WIP`, or `TMP` are rejected, as are technical tokens such as `UTF-8`, `HTTP-2`, `SHA-256`, `X86-64` and `CVE-2024` (`UTF`, `UCS`, `HTTP`, `HTTPS`, `SHA`, `MD`, `CRC`, `AES`, `RSA`, `TLS`, `SSL`, `ISO`, `RFC`, `CVE`, `IPV`, `ES`, `ECMA`, `PEP`, `OAUTH`, `WCAG`, `X86`, `ARM`). These exclusions apply to branch names only: an explicit ID or `CLICKUP_TASK_ID` such as `BUG-12` is sent as a custom ID.
 
-Resolution order (highest priority first): explicit CLI arg → `CLICKUP_TASK_ID` env var → git branch. Explicit `CU-abc123` is transparently stripped to `abc123`. Destructive or ambiguous commands (`task delete`, `task link`, `task unlink`, `guest share-task`, `guest unshare-task`) never auto-detect — pass the ID explicitly.
+Resolution order (highest priority first): explicit CLI arg → `CLICKUP_TASK_ID` env var → git branch. Explicit `CU-abc123` is transparently stripped to `abc123`. Destructive or ambiguous commands (`task delete`, `task link`, `task unlink`, `guest share-task`, `guest unshare-task`) never auto-detect: they ignore both the branch and `CLICKUP_TASK_ID`, so pass the ID explicitly. `guest share-task`/`unshare-task` strip `CU-` and send custom IDs with `custom_task_ids=true&team_id=<ws>`.
 
 Disable for one invocation with `CLICKUP_GIT_DETECT=0`, or permanently in config:
 
