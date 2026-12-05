@@ -2052,7 +2052,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to share. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "ID of the task to share (regular, CU-prefixed, or custom like PROJ-42). Obtain from clickup_task_list (field: id) or clickup_task_search."},
                     "guest_id": {"type": "integer", "description": "Numeric ID of the guest user. Obtain from clickup_guest_get or clickup_guest_invite (response.id)."},
                     "permission": {"type": "string", "description": "Access level: 'read' (view only), 'comment' (view + comment), 'create' (comment + create subtasks), 'edit' (full edit rights on this task)."}
                 },
@@ -2065,7 +2066,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "Task ID"},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
                     "guest_id": {"type": "integer", "description": "Guest user ID"}
                 },
                 "required": ["task_id", "guest_id"]

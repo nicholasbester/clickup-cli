@@ -219,7 +219,9 @@ async fn branch_bug_prefix_still_excluded() {
         .args(["task", "get"])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("No task ID"));
+        .stderr(predicates::str::contains("No task ID"))
+        .stderr(predicates::str::contains("ignored on purpose"))
+        .stderr(predicates::str::contains("CLICKUP_TASK_ID=BUG-12"));
 }
 
 // ── 3. tech tokens in branch names are not custom IDs ───────────────────────
@@ -240,7 +242,31 @@ async fn tech_token_branches_do_not_resolve() {
             .args(["task", "update", "--name", "x"])
             .assert()
             .failure()
-            .stderr(predicates::str::contains("No task ID"));
+            .stderr(predicates::str::contains("No task ID"))
+            .stderr(predicates::str::contains("ignored on purpose"));
+    }
+}
+
+#[tokio::test]
+async fn tech_looking_prefix_with_other_number_resolves() {
+    // Only exact tech tokens are skipped: real ES / MD prefixes still resolve.
+    for (branch, id) in [("ES-42-search", "ES-42"), ("MD-7-render", "MD-7")] {
+        let dir = TempDir::new().unwrap();
+        git_init_with_branch(dir.path(), branch);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_matcher(format!("/v2/task/{id}")))
+            .and(query_param("custom_task_ids", "true"))
+            .and(query_param("team_id", "9001"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(task_json(id)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        clickup(dir.path(), &server)
+            .args(["--output", "json", "task", "get"])
+            .assert()
+            .success();
     }
 }
 

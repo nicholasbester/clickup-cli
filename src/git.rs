@@ -63,15 +63,65 @@ const EXCLUDED_CUSTOM_PREFIXES: &[&str] = &[
     "REFACTOR", "TEST", "CI", "PERF", "BUILD", "STYLE", "WIP", "TMP",
 ];
 
-/// Uppercase technical tokens that also take the `PREFIX-NUMBER` shape
-/// (`UTF-8`, `HTTP-2`, `SHA-256`, `X86-64`, `CVE-2024`...). Branch names such
-/// as `UTF-8-fix` or `HTTP-2-support` would otherwise resolve to bogus custom
-/// task IDs (#169). Like `EXCLUDED_CUSTOM_PREFIXES`, this applies to branch
-/// detection only; an explicit `SHA-12` is still sent as a custom ID.
-const EXCLUDED_TECH_PREFIXES: &[&str] = &[
-    "UTF", "UCS", "HTTP", "HTTPS", "SHA", "MD", "CRC", "AES", "RSA", "TLS", "SSL", "ISO", "RFC",
-    "CVE", "IPV", "ES", "ECMA", "PEP", "OAUTH", "WCAG", "X86", "ARM",
+/// Exact uppercase technical tokens that take the `PREFIX-NUMBER` shape
+/// (`UTF-8`, `HTTP-2`, `SHA-256`, `X86-64`...). Branch names such as
+/// `UTF-8-fix` or `HTTP-2-support` would otherwise resolve to bogus custom
+/// task IDs (#169). Only these exact (prefix, number) pairs are skipped, so a
+/// real custom prefix like `ES-42` or `MD-7` still resolves. This is a
+/// heuristic: other tech-looking tokens (`GPT-4`, `NODE-18`) still match.
+/// Like `EXCLUDED_CUSTOM_PREFIXES`, it applies to branch detection only.
+const EXCLUDED_TECH_TOKENS: &[(&str, &[&str])] = &[
+    ("UTF", &["7", "8", "16", "32"]),
+    ("UCS", &["2", "4"]),
+    ("HTTP", &["1", "2", "3"]),
+    ("HTTPS", &["1", "2", "3"]),
+    ("SHA", &["1", "2", "3", "224", "256", "384", "512"]),
+    ("MD", &["4", "5"]),
+    ("CRC", &["8", "16", "32", "64"]),
+    ("AES", &["128", "192", "256"]),
+    ("RSA", &["1024", "2048", "3072", "4096"]),
+    ("X86", &["32", "64"]),
+    ("IPV", &["4", "6"]),
+    ("ISO", &["8601", "8859", "9001", "27001"]),
+    ("TLS", &["1"]),
+    ("SSL", &["2", "3"]),
 ];
+
+/// Is this branch match a technical token rather than a task ID? `CVE-<year>`
+/// is excluded for any number (a CVE ID always starts with a year), and
+/// `ES-5`, `ES-6`, `ES-2015`..`ES-2025` are ECMAScript editions.
+fn is_tech_token(prefix: &str, number: &str) -> bool {
+    if prefix == "CVE" {
+        return true;
+    }
+    if prefix == "ES" {
+        return matches!(number, "5" | "6")
+            || number
+                .parse::<u32>()
+                .is_ok_and(|n| (2015..=2025).contains(&n) && number.len() == 4);
+    }
+    EXCLUDED_TECH_TOKENS
+        .iter()
+        .any(|(p, nums)| *p == prefix && nums.contains(&number))
+}
+
+/// Is this `PREFIX-NUMBER` branch match excluded (workflow keyword or
+/// technical token)?
+fn is_excluded_branch_match(matched: &str) -> bool {
+    let (prefix, number) = matched.split_once('-').unwrap_or((matched, ""));
+    EXCLUDED_CUSTOM_PREFIXES.contains(&prefix) || is_tech_token(prefix, number)
+}
+
+/// The first custom-ID-shaped match in a branch that the exclusion lists
+/// skipped on purpose, for the no-task-id error message.
+fn first_excluded_match(branch: &str) -> Option<String> {
+    let stripped = strip_prefix(branch);
+    custom_regex()
+        .captures_iter(stripped)
+        .map(|m| m.get(1).unwrap().as_str())
+        .find(|m| is_excluded_branch_match(m))
+        .map(str::to_string)
+}
 
 fn cu_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -132,8 +182,7 @@ pub fn extract_task_id(branch: &str) -> Option<ResolvedTask> {
 
     for m in custom_regex().captures_iter(stripped) {
         let matched = m.get(1).unwrap().as_str();
-        let prefix = matched.split('-').next().unwrap_or("");
-        if EXCLUDED_CUSTOM_PREFIXES.contains(&prefix) || EXCLUDED_TECH_PREFIXES.contains(&prefix) {
+        if is_excluded_branch_match(matched) {
             continue;
         }
         return Some(ResolvedTask {
@@ -303,14 +352,27 @@ fn no_task_id_error(allow_branch: bool) -> CliError {
         };
     }
     match current_branch() {
-        Some(b) => CliError::BranchDetect {
-            message: format!(
-                "No task ID on the command line and none detected in branch \"{}\".",
-                b
-            ),
-            hint: "Name your branch like feat/CU-abc123-... or PROJ-42-..., or pass the ID \
+        Some(b) => match first_excluded_match(&b) {
+            Some(skipped) => CliError::BranchDetect {
+                message: format!(
+                    "No task ID on the command line, and \"{}\" in branch \"{}\" was ignored on \
+                     purpose (it looks like a workflow keyword or technical token, not a task ID).",
+                    skipped, b
+                ),
+                hint: format!(
+                    "If {} really is a task ID, pass it explicitly or set CLICKUP_TASK_ID={}.",
+                    skipped, skipped
+                ),
+            },
+            None => CliError::BranchDetect {
+                message: format!(
+                    "No task ID on the command line and none detected in branch \"{}\".",
+                    b
+                ),
+                hint: "Name your branch like feat/CU-abc123-... or PROJ-42-..., or pass the ID \
                    explicitly."
-                .into(),
+                    .into(),
+            },
         },
         None => CliError::BranchDetect {
             message: "No task ID provided and not inside a git repository.".into(),
@@ -479,9 +541,35 @@ mod tests {
             "SHA-256-check",
             "fix/X86-64-build",
             "CVE-2024-1234-patch",
+            "ES-2020-target",
+            "MD-5-hash",
         ] {
             assert_eq!(extract(b), None, "{b} should not resolve");
         }
+    }
+
+    #[test]
+    fn tech_prefix_with_other_number_is_custom_id() {
+        // Only exact tokens are skipped: a real `ES`/`MD`/`SHA` prefix resolves.
+        for (b, id) in [
+            ("ES-42-search", "ES-42"),
+            ("MD-7-render", "MD-7"),
+            ("SHA-12-cleanup", "SHA-12"),
+            ("ARM-12-port", "ARM-12"),
+            ("ISO-3-dates", "ISO-3"),
+        ] {
+            assert_eq!(extract(b), Some((id.into(), true)), "{b}");
+        }
+    }
+
+    #[test]
+    fn first_excluded_match_reports_skipped_token() {
+        assert_eq!(first_excluded_match("UTF-8-fix"), Some("UTF-8".into()));
+        assert_eq!(
+            first_excluded_match("fix/BUG-12-crash"),
+            Some("BUG-12".into())
+        );
+        assert_eq!(first_excluded_match("main"), None);
     }
 
     #[test]
