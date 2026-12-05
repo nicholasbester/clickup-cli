@@ -160,11 +160,33 @@ fn numeric_values_are_timestamps_only_under_date_like_names() {
         "created_at",
         "due",
         "timestamp",
+        "createdAt",
+        "eventTime",
+        "startTime",
     ] {
         assert!(is_date_like_field(f), "{f}");
     }
-    for f in ["size", "orderindex", "duration", "total"] {
+    for f in ["size", "orderindex", "duration", "total", "format", "chat"] {
         assert!(!is_date_like_field(f), "{f}");
+    }
+    // camelCase audit-log columns are formatted when numeric...
+    let item = json!({"createdAt": 1_773_095_400_000_i64, "eventTime": 1_773_095_400_000_i64});
+    assert_ne!(flatten_field(&item, "createdAt"), "1773095400000");
+    assert_ne!(flatten_field_compact(&item, "eventTime"), "1773095400000");
+    // ...but the ID exclusion still wins.
+    let item = json!({"startTimeId": 1_773_095_400_000_i64});
+    assert!(is_id_field_wins(&item, "startTimeId"));
+}
+
+fn is_id_field_wins(item: &serde_json::Value, f: &str) -> bool {
+    flatten_field(item, f) == "1773095400000" && flatten_field_compact(item, f) == "1773095400000"
+}
+
+#[test]
+fn camel_case_date_names_do_not_override_id_exclusion() {
+    let item = json!({"userId": 1_773_095_400_000_i64, "eventTimeId": 1_773_095_400_000_i64});
+    for f in ["userId", "eventTimeId"] {
+        assert!(is_id_field_wins(&item, f), "{f}");
     }
 }
 

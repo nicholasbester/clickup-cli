@@ -701,7 +701,7 @@ The machine modes carry the offset, so an agent can convert a value back to Unix
 
 A bare `YYYY-MM-DD` appears only when the item's `<field>_time` flag is `false` (ClickUp's `due_date_time` / `start_date_time` for date-only dates). ClickUp may not include that flag in every response; without it a date-only due date shows its stored time (ClickUp stores date-only dates at 04:00 workspace time), and the day shown matches the workspace's day only when the machine's timezone equals the workspace's.
 
-String values are formatted whenever they hold a millisecond timestamp. Numeric values (e.g. v3 doc `date_created`) are formatted only under date-like field names (`date*`, `*_date`, `*date_*`, `start`, `end`, `since`, `*_at`, `due*`, `timestamp`). ID fields (`id`, `*_id`, `*Id`, `userid`) are never formatted.
+String values are formatted whenever they hold a millisecond timestamp. Numeric values (e.g. v3 doc `date_created`) are formatted only under date-like field names (`date*`, `*_date`, `*date_*`, `start`, `end`, `since`, `*_at`, `due*`, `timestamp`, and camelCase `*At` / `*Time` such as `createdAt`, `eventTime`). ID fields (`id`, `*_id`, `*Id`, `userid`) are never formatted.
 
 `comment list` shortens `comment_text` to 60 characters in the table only; every other mode carries the full text.
 

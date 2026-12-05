@@ -410,6 +410,30 @@ async fn time_current_without_data_key() {
     // csv/tsv print only the header row.
     let csv = run(d, &server, "UTC", &["--output", "csv", "time", "current"]);
     assert_eq!(csv, "id,task,duration,start,billable\n");
+
+    // MCP twin: a response without `data` is an empty list too.
+    let input = format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "clickup_time_current", "arguments": {}}})
+    );
+    let out = clickup(d, &server, "UTC")
+        .args(["mcp", "serve"])
+        .write_stdin(input)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let rpc: Value = serde_json::from_str(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), json!([]));
 }
 
 // ── workspace seats ─────────────────────────────────────────────────────────

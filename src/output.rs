@@ -308,8 +308,12 @@ fn is_id_field(field: &str) -> bool {
 }
 
 /// Field names whose numeric values are formatted as timestamps: `date*`,
-/// `*_date`, `*date_*`, `start`, `end`, `since`, `*_at`, `due*`, `timestamp`.
+/// `*_date`, `*date_*`, `start`, `end`, `since`, `*_at`, `due*`, `timestamp`,
+/// and camelCase `*At` / `*Time` (`createdAt`, `eventTime`, `startTime`).
 pub fn is_date_like_field(field: &str) -> bool {
+    if field.ends_with("At") || field.ends_with("Time") {
+        return true;
+    }
     let f = field.to_ascii_lowercase();
     f.starts_with("date")
         || f.ends_with("_date")

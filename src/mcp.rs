@@ -5481,10 +5481,14 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/time_entries/current", team_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            // No running timer is `{"data": null}`: return an empty list,
-            // not a row of "-" placeholders (#170).
-            let data = resp.get("data").cloned().unwrap_or(resp);
-            let items: Vec<Value> = if data.is_null() { vec![] } else { vec![data] };
+            // No running timer is `{"data": null}` or no `data` key: return
+            // an empty list, not a row of "-" placeholders (#170).
+            let items: Vec<Value> = resp
+                .get("data")
+                .filter(|d| !d.is_null())
+                .cloned()
+                .into_iter()
+                .collect();
             Ok(compact_items(
                 &items,
                 &["id", "task", "duration", "start", "billable"],
