@@ -15,8 +15,9 @@ pub enum WebhookCommands {
         /// Endpoint URL
         #[arg(long)]
         endpoint: String,
-        /// Event(s) to subscribe to (can be repeated)
-        #[arg(long = "event")]
+        /// Event(s) to subscribe to (repeatable; at least one is required,
+        /// use `*` for every event)
+        #[arg(long = "event", required = true)]
         events: Vec<String>,
         /// Scope to a specific space ID (numeric)
         #[arg(long)]

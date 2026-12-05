@@ -145,21 +145,92 @@ async fn time_add_tags_applies_colours_to_every_tag() {
 }
 
 #[tokio::test]
-async fn time_add_tags_without_colours_is_unchanged() {
+async fn time_add_tags_without_colours_keeps_existing_or_defaults() {
+    // #176: the spec requires tag_fg/tag_bg on every tag. An existing tag
+    // keeps its colours; a new one gets white on black.
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
+    any(
+        &server,
+        "GET",
+        "/v2/team/99/time_entries/tags",
+        json!({"data": [{"name": "a", "tag_fg": "#111111", "tag_bg": "#222222"}]}),
+    )
+    .await;
     expect(
         &server,
         "POST",
         "/v2/team/99/time_entries/tags",
-        json!({"time_entry_ids": ["te1"], "tags": [{"name": "a"}]}),
+        json!({"time_entry_ids": ["te1"], "tags": [
+            {"name": "a", "tag_fg": "#111111", "tag_bg": "#222222"},
+            {"name": "new", "tag_fg": "#FFFFFF", "tag_bg": "#000000"},
+        ]}),
         json!({}),
     )
     .await;
     clickup(dir.path(), &server)
-        .args(["time", "add-tags", "--entry-id", "te1", "--tag", "a"])
+        .args([
+            "time",
+            "add-tags",
+            "--entry-id",
+            "te1",
+            "--tag",
+            "a",
+            "--tag",
+            "new",
+        ])
         .assert()
         .success();
+}
+
+#[tokio::test]
+async fn time_add_tags_partial_colour_fills_the_other_and_requires_a_tag() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    any(
+        &server,
+        "GET",
+        "/v2/team/99/time_entries/tags",
+        json!({"data": []}),
+    )
+    .await;
+    expect(
+        &server,
+        "POST",
+        "/v2/team/99/time_entries/tags",
+        json!({"time_entry_ids": ["te1", "te2"], "tags": [
+            {"name": "a", "tag_fg": "#123456", "tag_bg": "#000000"},
+        ]}),
+        json!({}),
+    )
+    .await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_time_add_tags",
+        json!({"entry_ids": ["te1", "te2"], "tag_names": ["a"], "tag_fg": "#123456"}),
+    );
+    assert!(rpc["result"]["isError"] != json!(true), "{rpc}");
+    // No --tag: a usage error, nothing sent.
+    clickup(dir.path(), &server)
+        .args(["time", "add-tags", "--entry-id", "te1"])
+        .assert()
+        .code(1);
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_time_add_tags",
+        json!({"entry_ids": ["te1"], "tag_names": []}),
+    );
+    assert_eq!(rpc["result"]["isError"], json!(true), "{rpc}");
+    let posts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .count();
+    assert_eq!(posts, 1);
 }
 
 #[tokio::test]

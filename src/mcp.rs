@@ -2885,6 +2885,14 @@ async fn dispatch_tool(
             } else if let Some(rem) = args.get("rem_assignees") {
                 body["assignees"] = json!({"add": [], "rem": rem});
             }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_task_update",
+                    "name, status, priority, description, time_estimate, due_date, parent, \
+                     add_assignees, rem_assignees",
+                )
+                .to_string());
+            }
             let path = match custom_q {
                 Some(q) => format!("/v2/task/{}?{}", task_id, q),
                 None => format!("/v2/task/{}", task_id),
@@ -3031,6 +3039,18 @@ async fn dispatch_tool(
             let value = args
                 .get("value")
                 .ok_or("Missing required parameter: value")?;
+            let task_path = match &custom_q {
+                Some(q) => format!("/v2/task/{}?{}", task_id, q),
+                None => format!("/v2/task/{}", task_id),
+            };
+            // A number for a text-type field is sent as a string (#176).
+            let value = if value.is_number()
+                && crate::commands::field::is_text_field(client, &task_path, field_id).await
+            {
+                json!(value.to_string())
+            } else {
+                value.clone()
+            };
             let body = json!({"value": value});
             let path = match custom_q {
                 Some(q) => format!("/v2/task/{}/field/{}?{}", task_id, field_id, q),
@@ -3223,6 +3243,18 @@ async fn dispatch_tool(
                     body[key] = v.clone();
                 }
             }
+            // The PUT requires every field: fetch and merge (#176).
+            let changes = body.as_object().cloned().unwrap_or_default();
+            if changes.is_empty() {
+                return Err(crate::commands::no_changes(
+                    "clickup_goal_update",
+                    "name, due_date, description, color, add_owners, rem_owners",
+                )
+                .to_string());
+            }
+            let body = crate::commands::goal::full_goal_update_body(client, goal_id, changes)
+                .await
+                .map_err(|e| e.to_string())?;
             let path = format!("/v2/goal/{}", goal_id);
             let resp = client.put(&path, &body).await.map_err(|e| e.to_string())?;
             let goal = resp.get("goal").cloned().unwrap_or(resp);
@@ -3499,13 +3531,22 @@ async fn dispatch_tool(
                     .unwrap_or(false),
                 "features": crate::commands::space::default_space_features(),
             });
-            if let Some(private) = args.get("private").and_then(|v| v.as_bool()) {
+            let private = args.get("private").and_then(|v| v.as_bool());
+            if let Some(private) = private {
                 body["private"] = json!(private);
             }
             let resp = client
                 .post(&format!("/v2/team/{}/space", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
+            // ClickUp ignores `private` on create; apply it with an update (#176).
+            let resp = crate::commands::space::apply_private_after_create(
+                client,
+                private == Some(true),
+                resp,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             Ok(compact_items(&[resp], &["id", "name", "private"]))
         }
 
@@ -3514,6 +3555,8 @@ async fn dispatch_tool(
                 .get("space_id")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: space_id")?;
+            // The PUT requires every setting; one left out is reset
+            // (multiple_assignees turned off, #176): fetch and merge.
             let mut body = json!({});
             if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
                 body["name"] = json!(name);
@@ -3527,6 +3570,17 @@ async fn dispatch_tool(
             if let Some(archived) = args.get("archived").and_then(|v| v.as_bool()) {
                 body["archived"] = json!(archived);
             }
+            let changes = body.as_object().cloned().unwrap_or_default();
+            if changes.is_empty() {
+                return Err(crate::commands::no_changes(
+                    "clickup_space_update",
+                    "name, color, private, archived",
+                )
+                .to_string());
+            }
+            let body = crate::commands::space::full_space_update_body(client, space_id, changes)
+                .await
+                .map_err(|e| e.to_string())?;
             let resp = client
                 .put(&format!("/v2/space/{}", space_id), &body)
                 .await
@@ -3672,6 +3726,18 @@ async fn dispatch_tool(
             if let Some(status) = args.get("status").and_then(|v| v.as_str()) {
                 body["status"] = json!(status);
             }
+            // The spec requires `name`; keep the current one when not renaming (#176).
+            let changes = body.as_object().cloned().unwrap_or_default();
+            if changes.is_empty() {
+                return Err(crate::commands::no_changes(
+                    "clickup_list_update",
+                    "name, content, due_date, status",
+                )
+                .to_string());
+            }
+            let body = crate::commands::list::list_update_body(client, list_id, changes)
+                .await
+                .map_err(|e| e.to_string())?;
             let resp = client
                 .put(&format!("/v2/list/{}", list_id), &body)
                 .await
@@ -4060,6 +4126,14 @@ async fn dispatch_tool(
             if let Some(billable) = args.get("billable").and_then(|v| v.as_bool()) {
                 body["billable"] = json!(billable);
             }
+            // Only the placeholder tags/tag_action: nothing to change (#176).
+            if body.as_object().is_some_and(|o| o.len() == 2) {
+                return Err(crate::commands::no_changes(
+                    "clickup_time_update",
+                    "start/end, duration, description, billable",
+                )
+                .to_string());
+            }
             let resp = client
                 .put(
                     &format!("/v2/team/{}/time_entries/{}", team_id, timer_id),
@@ -4416,6 +4490,13 @@ async fn dispatch_tool(
                 body["visibility"] =
                     json!(crate::commands::chat::normalize_channel_visibility(vis)?);
             }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_chat_channel_update",
+                    "name, topic, description, visibility",
+                )
+                .to_string());
+            }
             let resp = client
                 .patch(
                     &format!("/v3/workspaces/{}/chat/channels/{}", team_id, channel_id),
@@ -4561,6 +4642,13 @@ async fn dispatch_tool(
             let events = args
                 .get("events")
                 .ok_or("Missing required parameter: events")?;
+            // The spec requires events; an empty list subscribes to nothing (#176).
+            if !events.as_array().is_some_and(|a| !a.is_empty()) {
+                return Err(
+                    "events must be a non-empty array of event names (use [\"*\"] for all)"
+                        .to_string(),
+                );
+            }
             let mut body = json!({"endpoint": endpoint, "events": events});
             // Spec: space_id / folder_id / list_id are integers; task_id
             // stays a string (#161). Accept a number or a numeric string.
@@ -4908,6 +4996,13 @@ async fn dispatch_tool(
             } else if let Some(rem) = args.get("rem_members") {
                 body["members"] = json!({"add": [], "rem": rem});
             }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_group_update",
+                    "name, add_members, rem_members",
+                )
+                .to_string());
+            }
             let resp = client
                 .put(&format!("/v2/group/{}", group_id), &body)
                 .await
@@ -5137,6 +5232,13 @@ async fn dispatch_tool(
             }
             if let Some(position) = args.get("position").and_then(|v| v.as_i64()) {
                 body["position"] = json!(position);
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_checklist_update",
+                    "name, position",
+                )
+                .to_string());
             }
             let resp = client
                 .put(&format!("/v2/checklist/{}", checklist_id), &body)
@@ -5514,20 +5616,19 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: tag_names")?;
             let tag_fg = args.get("tag_fg").and_then(|v| v.as_str());
             let tag_bg = args.get("tag_bg").and_then(|v| v.as_str());
-            let tags: Vec<Value> = tag_names
+            let names: Vec<String> = tag_names
                 .iter()
                 .filter_map(|n| n.as_str())
-                .map(|n| {
-                    let mut tag = json!({"name": n});
-                    if let Some(fg) = tag_fg {
-                        tag["tag_fg"] = json!(fg);
-                    }
-                    if let Some(bg) = tag_bg {
-                        tag["tag_bg"] = json!(bg);
-                    }
-                    tag
-                })
+                .map(str::to_string)
                 .collect();
+            if names.is_empty() {
+                return Err("tag_names must list at least one tag name".to_string());
+            }
+            // The spec requires tag_fg and tag_bg on every tag (#176).
+            let tags =
+                crate::commands::time::time_tag_objects(client, &team_id, &names, tag_fg, tag_bg)
+                    .await
+                    .map_err(|e| e.to_string())?;
             let body = json!({"time_entry_ids": entry_ids, "tags": tags});
             client
                 .post(&format!("/v2/team/{}/time_entries/tags", team_id), &body)
@@ -5652,6 +5753,13 @@ async fn dispatch_tool(
             }
             if let Some(role_id) = integer_arg(args, "custom_role_id")? {
                 body["custom_role_id"] = json!(role_id);
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_guest_update",
+                    "can_edit_tags, can_see_time_spent, can_create_views, custom_role_id",
+                )
+                .to_string());
             }
             client
                 .put(&format!("/v2/team/{}/guest/{}", team_id, guest_id), &body)
@@ -5826,6 +5934,23 @@ async fn dispatch_tool(
             if let Some(role_id) = integer_arg(args, "custom_role_id")? {
                 body["custom_role_id"] = json!(role_id);
             }
+            // The PUT requires every field: fetch and merge (#176).
+            let changes = body.as_object().cloned().unwrap_or_default();
+            if changes.is_empty() {
+                return Err(crate::commands::no_changes(
+                    "clickup_user_update",
+                    "username, admin, custom_role_id",
+                )
+                .to_string());
+            }
+            let body = crate::commands::user::full_user_update_body(
+                client,
+                &team_id,
+                &user_id.to_string(),
+                changes,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             client
                 .put(&format!("/v2/team/{}/user/{}", team_id, user_id), &body)
                 .await

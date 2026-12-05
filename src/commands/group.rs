@@ -120,6 +120,12 @@ pub async fn execute(command: GroupCommands, cli: &Cli) -> Result<(), CliError> 
                     serde_json::json!({ "add": add, "rem": rem }),
                 );
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "group update",
+                    "--name, --add-member, --rem-member",
+                ));
+            }
             let resp = client
                 .put(
                     &format!("/v2/group/{}", id),

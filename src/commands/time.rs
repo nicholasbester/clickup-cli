@@ -97,13 +97,15 @@ pub enum TimeCommands {
         /// Time entry ID
         #[arg(long)]
         entry_id: String,
-        /// Tag name(s) to add
-        #[arg(long = "tag")]
+        /// Tag name(s) to add (repeatable; at least one)
+        #[arg(long = "tag", required = true)]
         tags: Vec<String>,
         /// Foreground colour (hex, e.g. #FFFFFF) applied to every tag
+        /// (default: the tag's existing colour, else #FFFFFF)
         #[arg(long)]
         tag_fg: Option<String>,
         /// Background colour (hex, e.g. #000000) applied to every tag
+        /// (default: the tag's existing colour, else #000000)
         #[arg(long)]
         tag_bg: Option<String>,
     },
@@ -153,6 +155,58 @@ fn flatten_task_field(mut entry: serde_json::Value) -> serde_json::Value {
         }
     }
     entry
+}
+
+/// Colours used for a brand-new time-entry tag when none are given.
+pub(crate) const DEFAULT_TAG_FG: &str = "#FFFFFF";
+pub(crate) const DEFAULT_TAG_BG: &str = "#000000";
+
+/// Tag objects for Add Tags to Time Entries. ClickUp's spec requires
+/// `tag_fg` and `tag_bg` on every tag (#176). A colour not given is taken
+/// from the workspace's existing tag of that name, so adding an existing
+/// tag doesn't recolour it, and otherwise defaults to white on black. The
+/// workspace's tags are only fetched when a colour is missing.
+pub(crate) async fn time_tag_objects(
+    client: &ClickUpClient,
+    ws_id: &str,
+    names: &[String],
+    tag_fg: Option<&str>,
+    tag_bg: Option<&str>,
+) -> Result<Vec<serde_json::Value>, CliError> {
+    let existing = if tag_fg.is_some() && tag_bg.is_some() {
+        Vec::new()
+    } else {
+        client
+            .get(&format!("/v2/team/{}/time_entries/tags", ws_id))
+            .await?
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let colour = |name: &str, key: &str, given: Option<&str>, default: &str| -> String {
+        given
+            .map(str::to_string)
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(name))
+                    .and_then(|t| t.get(key))
+                    .and_then(|c| c.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| default.to_string())
+    };
+    Ok(names
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "name": n,
+                "tag_fg": colour(n, "tag_fg", tag_fg, DEFAULT_TAG_FG),
+                "tag_bg": colour(n, "tag_bg", tag_bg, DEFAULT_TAG_BG),
+            })
+        })
+        .collect())
 }
 
 pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
@@ -268,6 +322,12 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             description,
             billable,
         } => {
+            if start.is_none() && description.is_none() && billable.is_none() {
+                return Err(super::no_changes(
+                    "time update",
+                    "--start/--end, --description, --billable",
+                ));
+            }
             // Spec: `tags` is required and start/end are integers (#161).
             // An empty "add" leaves the entry's tags untouched; tag changes
             // go through `time add-tags` / `time remove-tags`.
@@ -366,19 +426,9 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             tag_fg,
             tag_bg,
         } => {
-            let tag_objects: Vec<serde_json::Value> = tags
-                .iter()
-                .map(|n| {
-                    let mut tag = serde_json::json!({ "name": n });
-                    if let Some(fg) = &tag_fg {
-                        tag["tag_fg"] = serde_json::json!(fg);
-                    }
-                    if let Some(bg) = &tag_bg {
-                        tag["tag_bg"] = serde_json::json!(bg);
-                    }
-                    tag
-                })
-                .collect();
+            let tag_objects =
+                time_tag_objects(&client, &ws_id, &tags, tag_fg.as_deref(), tag_bg.as_deref())
+                    .await?;
             let body = serde_json::json!({
                 "time_entry_ids": [entry_id],
                 "tags": tag_objects,

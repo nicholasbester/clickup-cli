@@ -48,6 +48,57 @@ pub enum UserCommands {
 
 const USER_FIELDS: &[&str] = &["id", "username", "email", "role"];
 
+/// Build a complete Edit User body. ClickUp's spec requires username,
+/// admin and custom_role_id, so the member is fetched and the values not
+/// being changed are sent back (#176): `admin` from the member's role
+/// (1 owner / 2 admin), `custom_role_id` from its custom role when it has
+/// one. Refuses rather than guess when the read lacks the username, or the
+/// role while `admin` isn't being set.
+pub(crate) async fn full_user_update_body(
+    client: &ClickUpClient,
+    ws_id: &str,
+    user_id: &str,
+    changes: serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, CliError> {
+    let resp = client
+        .get(&format!("/v2/team/{}/user/{}", ws_id, user_id))
+        .await?;
+    let member = resp.get("member").cloned().unwrap_or(resp);
+    let user = member.get("user").cloned().unwrap_or(member);
+    let unreadable = || CliError::ClientError {
+        message: format!(
+            "could not read the current settings of user {}; refusing to send a partial update \
+             (pass --username, --admin and --custom-role-id together to set them all)",
+            user_id
+        ),
+        status: 0,
+    };
+    let mut body = serde_json::Map::new();
+    match user.get("username").and_then(|v| v.as_str()) {
+        Some(u) if !u.is_empty() => {
+            body.insert("username".into(), serde_json::json!(u));
+        }
+        _ if changes.contains_key("username") => {}
+        _ => return Err(unreadable()),
+    }
+    match user.get("role").and_then(|v| v.as_i64()) {
+        Some(role) => {
+            body.insert("admin".into(), serde_json::json!(role == 1 || role == 2));
+        }
+        None if changes.contains_key("admin") => {}
+        None => return Err(unreadable()),
+    }
+    if let Some(r) = user
+        .get("custom_role")
+        .and_then(|c| c.get("id"))
+        .and_then(|v| v.as_i64())
+    {
+        body.insert("custom_role_id".into(), serde_json::json!(r));
+    }
+    body.extend(changes);
+    Ok(serde_json::Value::Object(body))
+}
+
 pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::from_cli(&token, cli)?;
@@ -100,11 +151,15 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
             if let Some(r) = custom_role_id {
                 body.insert("custom_role_id".into(), serde_json::Value::Number(r.into()));
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "user update",
+                    "--username, --admin, --custom-role-id",
+                ));
+            }
+            let body = full_user_update_body(&client, &ws_id, &id, body).await?;
             let resp = client
-                .put(
-                    &format!("/v2/team/{}/user/{}", ws_id, id),
-                    &serde_json::Value::Object(body),
-                )
+                .put(&format!("/v2/team/{}/user/{}", ws_id, id), &body)
                 .await?;
             let member = resp.get("member").cloned().unwrap_or(resp);
             let user = member.get("user").cloned().unwrap_or(member);

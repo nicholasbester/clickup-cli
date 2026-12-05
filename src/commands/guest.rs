@@ -168,6 +168,12 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             if let Some(v) = custom_role_id {
                 body.insert("custom_role_id".into(), serde_json::Value::Number(v.into()));
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "guest update",
+                    "--can-edit-tags, --can-see-time-spent, --can-create-views, --custom-role-id",
+                ));
+            }
             let resp = client
                 .put(
                     &format!("/v2/team/{}/guest/{}", team_id, id),

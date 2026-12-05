@@ -117,6 +117,55 @@ pub(crate) const DEFAULT_GOAL_COLOR: &str = "#32a852";
 
 const GOAL_FIELDS: &[&str] = &["id", "name", "percent_completed", "due_date"];
 
+/// Build a complete Update Goal body. ClickUp's spec requires name,
+/// due_date, description, color, add_owners and rem_owners, so the goal is
+/// fetched and its current values sent back under `changes` (#176), the
+/// same way `space update` keeps unchanged settings. The read must return
+/// the goal's name, or nothing is sent.
+pub(crate) async fn full_goal_update_body(
+    client: &ClickUpClient,
+    goal_id: &str,
+    changes: serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, CliError> {
+    let resp = client.get(&format!("/v2/goal/{}", goal_id)).await?;
+    let current = resp.get("goal").cloned().unwrap_or(resp);
+    let name = current
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CliError::ClientError {
+            message: format!(
+                "could not read the current settings of goal {}; refusing to send a partial update",
+                goal_id
+            ),
+            status: 0,
+        })?;
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), serde_json::json!(name));
+    // GET returns due_date as a string of Unix ms; the PUT wants an integer.
+    let due = current.get("due_date").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    });
+    if let Some(d) = due {
+        body.insert("due_date".into(), serde_json::json!(d));
+    }
+    body.insert(
+        "description".into(),
+        serde_json::json!(current
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()),
+    );
+    if let Some(c) = current.get("color").and_then(|v| v.as_str()) {
+        body.insert("color".into(), serde_json::json!(c));
+    }
+    body.insert("add_owners".into(), serde_json::json!([]));
+    body.insert("rem_owners".into(), serde_json::json!([]));
+    body.extend(changes);
+    Ok(serde_json::Value::Object(body))
+}
+
 pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::from_cli(&token, cli)?;
@@ -200,12 +249,14 @@ pub async fn execute(command: GoalCommands, cli: &Cli) -> Result<(), CliError> {
             if !rem_owner.is_empty() {
                 body.insert("rem_owners".into(), serde_json::json!(rem_owner));
             }
-            let resp = client
-                .put(
-                    &format!("/v2/goal/{}", id),
-                    &serde_json::Value::Object(body),
-                )
-                .await?;
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "goal update",
+                    "--name, --due-date, --description, --color, --add-owner, --rem-owner",
+                ));
+            }
+            let body = full_goal_update_body(&client, &id, body).await?;
+            let resp = client.put(&format!("/v2/goal/{}", id), &body).await?;
             let goal = resp.get("goal").cloned().unwrap_or(resp);
             output.print_single(&goal, GOAL_FIELDS, "id");
             Ok(())

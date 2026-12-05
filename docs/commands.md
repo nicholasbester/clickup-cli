@@ -123,7 +123,13 @@ clickup-cli space update <ID> [--name NAME] [--color HEX]
 clickup-cli space delete <ID>
 ```
 
-`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`).
+`space create` enables the standard feature set (due dates, time tracking, tags, time estimates, checklists, custom fields, dependencies, portfolios, priorities) and always sends `multiple_assignees` (false unless `--multiple-assignees`). ClickUp ignores `private` when it creates a space, so with `--private` the CLI follows up with a `space update` that makes the new space private (this follow-up is skipped under `--dry-run`).
+
+`space update` fetches the space and sends its current `name`, `color`, `private`, `admin_can_manage`, `multiple_assignees` and `features` back with your change. ClickUp's update endpoint resets any of these that are left out; a rename alone used to turn multiple assignees off. If the space can't be read, nothing is sent.
+
+### Updates with nothing to change
+
+Every `update` command that takes only optional flags (`space`, `list`, `task`, `checklist`, `goal`, `user`, `guest`, `group`, `view`, `time`, `chat channel-update`) and its MCP tool fails locally with exit 1 ("nothing to update") when no change is given, and sends nothing.
 
 ```
 +----------+-------------+---------+----------+
@@ -190,7 +196,7 @@ clickup-cli list list --space <ID> [--archived]    # folderless lists
 clickup-cli list get <ID>
 clickup-cli list create --folder <ID> --name NAME [--content TEXT] [--priority N] [--due-date DATE]
 clickup-cli list create --space <ID> --name NAME   # folderless
-clickup-cli list update <ID> [--name NAME] [--content TEXT]
+clickup-cli list update <ID> [--name NAME] [--content TEXT]   # ClickUp requires name: without --name the current one is fetched and re-sent
 clickup-cli list delete <ID>
 clickup-cli list add-task <LIST_ID> <TASK_ID>
 clickup-cli list remove-task <LIST_ID> <TASK_ID>
@@ -352,7 +358,7 @@ clickup-cli field set <FIELD_ID> --value VALUE [TASK_ID]
 clickup-cli field unset <FIELD_ID> [TASK_ID]   # swapped order is auto-corrected with a stderr note
 ```
 
-Value can be a string, number, or JSON for complex field types. For `drop_down`, use the option ID from the field's `type_config.options`; for `labels`, pass a JSON array of option IDs.
+Value can be a string, number, or JSON for complex field types. For `drop_down`, use the option ID from the field's `type_config.options`; for `labels`, pass a JSON array of option IDs. A value that parses as a number (`--value 12345`) is checked against the task's custom fields first: on a text-type field (`text`, `short_text`, `email`, `phone`, `url`) it is sent as the string you typed; otherwise it stays a number. MCP `clickup_field_set` does the same for a numeric `value`.
 
 ---
 
@@ -423,6 +429,8 @@ clickup-cli time history <ID>
 
 `time list --start-date` / `--end-date` accept the same forms as `--due-date`: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` (local time), with `Z` or `±HH:MM` for an exact instant, or Unix ms (12+ digits). A bare `YYYY-MM-DD` covers the whole local day: `--start-date` is the start of that day and `--end-date` its last millisecond. Values are sent to ClickUp as Unix ms. A custom task ID (`PROJ-42`) passed to `--task` on `time list`, `time create`, or `time start` adds `custom_task_ids=true&team_id=<ws>` automatically.
 
+`time add-tags` needs at least one `--tag`. ClickUp requires both colours on every tag, so a colour you don't pass is taken from the workspace's existing tag of that name (adding an existing tag doesn't recolour it), or defaults to `#FFFFFF` on `#000000` for a new tag. MCP `clickup_time_add_tags` behaves the same.
+
 ---
 
 ## goal
@@ -442,7 +450,7 @@ clickup-cli goal delete-kr <KR_ID>
 
 Key result types: `number`, `currency`, `boolean`, `percentage`, `automatic`
 
-Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`.
+Owner ids are numeric user ids (rejected locally otherwise). `goal create` defaults `--description` to empty and `--color` to `#32a852`; `--due-date` takes the same forms as `task create --due-date`. ClickUp's goal update requires every field, so `goal update` fetches the goal and re-sends its current name, due date, description and color with your changes.
 
 ---
 
@@ -452,7 +460,7 @@ Owner ids are numeric user ids (rejected locally otherwise). `goal create` defau
 clickup-cli view list --workspace-level       # also --space, --folder, --list
 clickup-cli view get <ID>
 clickup-cli view create --name NAME --type TYPE --space <ID>   # also --folder, --list, --workspace-level
-clickup-cli view update <ID> [--name NAME]   # fetches the view and re-sends its full config (PUT replaces the view)
+clickup-cli view update <ID> --name NAME   # fetches the view and re-sends its full config (PUT replaces the view); refuses if the view can't be read
 clickup-cli view delete <ID>
 clickup-cli view tasks <ID>
 ```
@@ -475,9 +483,11 @@ clickup-cli member list --list <ID>
 ```bash
 clickup-cli user invite --email EMAIL [--admin] [--custom-role-id ID]
 clickup-cli user get <ID>
-clickup-cli user update <ID> [--username NAME] [--admin] [--custom-role-id ID]
+clickup-cli user update <ID> [--username NAME] [--admin true|false] [--custom-role-id ID]
 clickup-cli user remove <ID>
 ```
+
+ClickUp's user update requires `username`, `admin` and `custom_role_id`, so `user update` fetches the member and re-sends the values you don't change: `admin` from the member's role (owner or admin), `custom_role_id` from its custom role when it has one. If the read lacks the username, or the role while `--admin` isn't given, nothing is sent.
 
 ---
 
@@ -544,7 +554,7 @@ clickup-cli webhook update <ID> --endpoint URL --event EVENT [--event EVENT...] 
 clickup-cli webhook delete <ID>
 ```
 
-`--space`, `--folder`, and `--list` take numeric IDs (sent as integers); `--task` takes a task ID string. `update` replaces the event list, so at least one `--event` is required.
+`--space`, `--folder`, and `--list` take numeric IDs (sent as integers); `--task` takes a task ID string. Both `create` and `update` need at least one `--event` (`update` replaces the event list; `*` subscribes to every event). MCP `clickup_webhook_create` rejects a missing or empty `events` array.
 
 Events: `taskCreated`, `taskUpdated`, `taskDeleted`, `taskStatusUpdated`, `taskCommentPosted`, `taskCommentUpdated`, and more.
 

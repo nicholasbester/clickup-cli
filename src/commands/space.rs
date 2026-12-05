@@ -24,14 +24,15 @@ pub enum SpaceCommands {
         /// Space name
         #[arg(long)]
         name: String,
-        /// Make space private
+        /// Make space private (ClickUp ignores this on create, so the CLI
+        /// applies it with a follow-up update)
         #[arg(long)]
         private: bool,
         /// Allow multiple assignees
         #[arg(long)]
         multiple_assignees: bool,
     },
-    /// Update a space
+    /// Update a space (its other settings, such as multiple assignees, are kept)
     Update {
         /// Space ID
         id: String,
@@ -70,6 +71,78 @@ pub(crate) fn default_space_features() -> serde_json::Value {
         "portfolios": { "enabled": true },
         "priorities": { "enabled": true },
     })
+}
+
+/// Settings ClickUp's Update Space (PUT /v2/space/{id}) requires. A field
+/// left out is not kept: a missing `multiple_assignees` is applied as
+/// false (#176, confirmed live), so each one is sent back from the
+/// current space.
+const SPACE_UPDATE_FIELDS: &[&str] = &[
+    "name",
+    "color",
+    "private",
+    "admin_can_manage",
+    "multiple_assignees",
+    "features",
+];
+
+/// Build a complete Update Space body: fetch the space, carry its current
+/// settings over, and apply `changes` on top. Refuses (sending nothing)
+/// when the read doesn't return the settings that would otherwise be
+/// reset, rather than sending a partial body.
+pub(crate) async fn full_space_update_body(
+    client: &ClickUpClient,
+    space_id: &str,
+    changes: serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, CliError> {
+    let current = client.get(&format!("/v2/space/{}", space_id)).await?;
+    let readable = current.get("name").is_some_and(|v| v.is_string())
+        && current
+            .get("multiple_assignees")
+            .is_some_and(|v| v.is_boolean())
+        && current.get("features").is_some_and(|v| v.is_object());
+    if !readable {
+        return Err(CliError::ClientError {
+            message: format!(
+                "could not read the current settings of space {}; refusing to send a partial \
+                 update that would reset multiple_assignees and features",
+                space_id
+            ),
+            status: 0,
+        });
+    }
+    let mut body = serde_json::Map::new();
+    for &key in SPACE_UPDATE_FIELDS {
+        if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
+            body.insert(key.to_string(), v.clone());
+        }
+    }
+    body.extend(changes);
+    Ok(serde_json::Value::Object(body))
+}
+
+/// ClickUp ignores `private: true` on Create Space (#176, confirmed live:
+/// the space comes back public). When privacy was asked for and the new
+/// space isn't private, apply it with a full Update Space and return the
+/// updated space. Under --dry-run the create returns no id, so there is
+/// nothing to follow up.
+pub(crate) async fn apply_private_after_create(
+    client: &ClickUpClient,
+    private: bool,
+    created: serde_json::Value,
+) -> Result<serde_json::Value, CliError> {
+    if !private || created.get("private") == Some(&serde_json::Value::Bool(true)) {
+        return Ok(created);
+    }
+    let id = match created.get("id") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => return Ok(created),
+    };
+    let mut changes = serde_json::Map::new();
+    changes.insert("private".into(), serde_json::Value::Bool(true));
+    let body = full_space_update_body(client, &id, changes).await?;
+    client.put(&format!("/v2/space/{}", id), &body).await
 }
 
 pub async fn execute(command: SpaceCommands, cli: &Cli) -> Result<(), CliError> {
@@ -111,23 +184,23 @@ pub async fn execute(command: SpaceCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/team/{}/space", ws_id), &body)
                 .await?;
+            let resp = apply_private_after_create(&client, private, resp).await?;
             output.print_single(&resp, &["id", "name", "private"], "id");
             Ok(())
         }
         SpaceCommands::Update { id, name, color } => {
-            let mut body = serde_json::Map::new();
+            let mut changes = serde_json::Map::new();
             if let Some(n) = name {
-                body.insert("name".into(), serde_json::Value::String(n));
+                changes.insert("name".into(), serde_json::Value::String(n));
             }
             if let Some(c) = color {
-                body.insert("color".into(), serde_json::Value::String(c));
+                changes.insert("color".into(), serde_json::Value::String(c));
             }
-            let resp = client
-                .put(
-                    &format!("/v2/space/{}", id),
-                    &serde_json::Value::Object(body),
-                )
-                .await?;
+            if changes.is_empty() {
+                return Err(super::no_changes("space update", "--name, --color"));
+            }
+            let body = full_space_update_body(&client, &id, changes).await?;
+            let resp = client.put(&format!("/v2/space/{}", id), &body).await?;
             output.print_single(&resp, &["id", "name", "private"], "id");
             Ok(())
         }

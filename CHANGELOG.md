@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Updates no longer reset settings or send empty bodies (#176). `space update` (and MCP `clickup_space_update`) fetches the space and re-sends its current `multiple_assignees`, `private`, `admin_can_manage`, `features`, name and color with the change: before, a rename silently turned multiple assignees off for the whole space. `goal update` and `user update` likewise fetch and re-send the fields ClickUp requires, `list update` re-sends the current name when not renaming, and each refuses (sending nothing) when the read doesn't return those values; `view update` now also refuses an empty read instead of sending `name: ""` with default settings. Every update with nothing to change (`space`, `list`, `task`, `checklist`, `goal`, `user`, `guest`, `group`, `view`, `time`, `chat channel-update`, and their MCP tools) fails locally with exit 1 instead of sending `{}`. `space create --private` is applied with a follow-up update, since ClickUp creates the space public. `webhook create` requires at least one `--event` (MCP: a non-empty `events` array). `time add-tags` requires a `--tag` and always sends `tag_fg`/`tag_bg`, from the flags, the existing tag of that name, or `#FFFFFF`/`#000000`. `field set` sends a numeric `--value` as a string when the field is a text type.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

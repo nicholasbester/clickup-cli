@@ -223,19 +223,22 @@ All tool names are prefixed with `clickup_` (e.g., `clickup_task_list`).
 Argument notes:
 
 - `time_create`, `time_start`, `time_list`: `task_id` accepts `CU-` prefixed and custom (`PROJ-42`) IDs, like the task tools.
-- `time_add_tags`: optional `tag_fg` / `tag_bg` hex colours are applied to every tag.
+- `time_add_tags`: `tag_names` must not be empty. Optional `tag_fg` / `tag_bg` hex colours are applied to every tag; a colour not given comes from the workspace's existing tag of that name, or defaults to `#FFFFFF` / `#000000` (ClickUp requires both on every tag).
+- Update tools (`space_update`, `list_update`, `task_update`, `checklist_update`, `goal_update`, `user_update`, `guest_update`, `group_update`, `chat_channel_update`, `time_update`) return a tool error ("nothing to update") and send nothing when no field to change is given.
+- `space_update`: fetches the space and re-sends its current `name`, `color`, `private`, `admin_can_manage`, `multiple_assignees` and `features` with the change (ClickUp resets any left out, e.g. a rename turned multiple assignees off). `goal_update` and `user_update` likewise fetch and re-send the fields ClickUp requires; `list_update` re-sends the current `name` when not renaming. Each refuses, sending nothing, when the read lacks those values. `view_update` refuses when the view can't be read.
+- `field_set`: a numeric `value` for a text-type field (`text`, `short_text`, `email`, `phone`, `url`) is sent as a string.
 - `comment_reply`: `notify_all` (default `false`) is always sent, as on `comment_create`.
 - `chat_channel_create` / `chat_channel_update`: `topic` and `description` are separate fields; `visibility` is `PUBLIC` or `PRIVATE` (any case accepted, anything else is rejected).
 - `chat_dm`: `user_ids` are strings (numbers are accepted and stringified).
 - `chat_message_send`: `type` is `message` (default) or `post`.
 - `doc_create`: `parent` needs both `id` (string) and `type` (integer: 4=space, 5=folder, 6=list, 7=everything, 12=workspace); `visibility` is `PUBLIC`, `PRIVATE`, `PERSONAL`, or `HIDDEN`.
 - `doc_pages`: `content: true` reads `/pages` (page bodies); otherwise `/page_listing` (metadata).
-- `webhook_create`: `space_id` / `folder_id` / `list_id` are numeric (a numeric string is accepted); `task_id` is a string.
+- `webhook_create`: `events` must be a non-empty array (`["*"]` for all); `space_id` / `folder_id` / `list_id` are numeric (a numeric string is accepted); `task_id` is a string.
 - `view_create`: `scope` must be `team`, `space`, `folder`, or `list`.
 - `tag_update`: without both `tag_fg` and `tag_bg`, the tag is looked up (exact name first, then case-insensitively) to keep its current colours and name, and its stored name is used in the request path; an unknown tag is a tool error.
 - `task_link` / `task_unlink`: `links_to` is parsed like `task_id` (`CU-` stripped, custom IDs supported); a custom/regular mix is rejected.
 - `goal_create` requires `due_date`; `goal_update_kr` requires `steps_current`; key-result step values must be whole numbers.
-- `space_create`: always sends the full `features` object and `multiple_assignees` (default `false`).
+- `space_create`: always sends the full `features` object and `multiple_assignees` (default `false`). ClickUp ignores `private` on create, so `private: true` is applied with a follow-up update.
 - `auth_oauth_token`: exchanges an OAuth code for an access token (`POST /v2/oauth/token`); the request carries no API token.
 - `folder_move`: pass one of `parent_folder_id` / `space_id` (or only `position`); `custom_type_map` values are integers.
 - `task_merge`: `task_id` is the target, `source_task_ids` the tasks merged into it; custom task IDs are rejected (no endpoint support).

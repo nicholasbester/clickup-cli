@@ -97,6 +97,9 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
             if let Some(p) = position {
                 body.insert("position".into(), serde_json::json!(p));
             }
+            if body.is_empty() {
+                return Err(super::no_changes("checklist update", "--name, --position"));
+            }
             let resp = client
                 .put(
                     &format!("/v2/checklist/{}", id),
