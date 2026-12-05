@@ -68,8 +68,8 @@ async fn async_main() {
     std::process::exit(exit_code);
 }
 
-/// The JSON `message` and `hint` of a usage error: clap's first line
-/// (without `error: `) and the tip, usage and help lines after it. A group
+/// The JSON `message` and `hint` of a usage error: clap's first paragraph
+/// (without `error: `) and the tip, usage and help paragraphs after it. A group
 /// run without its subcommand (`task`) makes clap print the group's help
 /// instead of an error line, so the message then says a subcommand is
 /// required and the whole help is the hint.
@@ -97,7 +97,9 @@ fn usage_error_parts(e: &clap::Error) -> (String, String) {
         );
     }
     let text = text.strip_prefix("error: ").unwrap_or(text);
-    let (message, hint) = text.split_once('\n').unwrap_or((text, ""));
+    // The first paragraph (up to a blank line) is the message, so an
+    // indented list of missing arguments stays with it.
+    let (message, hint) = text.split_once("\n\n").unwrap_or((text, ""));
     (message.trim().to_string(), hint.trim().to_string())
 }
 

@@ -1125,11 +1125,16 @@ fn usage_errors_are_one_json_line() {
     assert_eq!(out.status.code(), Some(1));
     let lines = stderr_lines(&stderr_of(&out));
     assert_eq!(lines.len(), 1, "{lines:?}");
+    // The first paragraph, with its indented argument list, is the message
+    // (newlines escaped inside the one JSON line); usage and help are the hint.
     assert_eq!(
         lines[0]["message"],
-        json!("the following required arguments were not provided:")
+        json!("the following required arguments were not provided:\n  --list <LIST>")
     );
-    assert!(lines[0]["hint"].as_str().unwrap().contains("--list <LIST>"));
+    let hint = lines[0]["hint"].as_str().unwrap();
+    assert!(hint.starts_with("Usage: clickup-cli task create"), "{hint}");
+    assert!(!hint.contains("required arguments"), "{hint}");
+    assert_eq!(stderr_of(&out).lines().count(), 1);
 
     // --output=MODE spelling, and an invalid --output under CLICKUP_OUTPUT.
     let mut cmd = common::clickup_in(dir.path());

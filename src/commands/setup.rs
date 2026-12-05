@@ -385,14 +385,25 @@ fn read_choice(
     parse_choice(&line, max)
 }
 
-/// A workspace choice from a non-terminal stdin, read without a prompt:
-/// one line, where EOF or a blank line means no workspace was chosen.
+/// A workspace choice from a non-terminal stdin, read without a prompt.
+/// Like [`read_choice`], up to [`BLANK_LINE_ATTEMPTS`] lines are read and
+/// leading blank lines are skipped; EOF is the closed-stdin error, and only
+/// blank lines mean no choice was given.
 fn read_piped_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliError> {
     let mut line = String::new();
-    if input.read_line(&mut line)? == 0 || line.trim().is_empty() {
-        return Err(no_workspace_selected());
+    for _ in 0..BLANK_LINE_ATTEMPTS {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Err(no_workspace_selected());
+        }
+        if !line.trim().is_empty() {
+            return parse_choice(&line, max);
+        }
     }
-    parse_choice(&line, max)
+    Err(CliError::ClientError {
+        message: "No workspace selected: no choice was given. Pass --workspace ID or set CLICKUP_WORKSPACE".into(),
+        status: 0,
+    })
 }
 
 /// A 1-based choice between 1 and `max`.
@@ -518,12 +529,21 @@ mod tests {
         let piped =
             |input: &str| read_piped_choice(2, &mut std::io::Cursor::new(input.to_string()));
         assert_eq!(piped("2\n").unwrap(), 2);
-        for empty in ["", "\n", "  \n2\n"] {
-            assert!(piped(empty)
-                .unwrap_err()
-                .to_string()
-                .contains("No workspace selected"));
+        // Leading blank lines are skipped, up to the attempt limit.
+        assert_eq!(piped("\n2\n").unwrap(), 2);
+        assert_eq!(piped("  \n\n2\n").unwrap(), 2);
+        // EOF (also after blank lines) is the closed-stdin error.
+        for closed in ["", "\n", "\n\n"] {
+            assert_eq!(
+                piped(closed).unwrap_err().to_string(),
+                "No workspace selected: stdin is closed. Pass --workspace ID or set CLICKUP_WORKSPACE"
+            );
         }
+        // Only blank lines: no choice was given (stdin is not closed).
+        assert_eq!(
+            piped("\n\n\n2\n").unwrap_err().to_string(),
+            "No workspace selected: no choice was given. Pass --workspace ID or set CLICKUP_WORKSPACE"
+        );
         assert!(piped("9\n")
             .unwrap_err()
             .to_string()
