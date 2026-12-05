@@ -180,13 +180,25 @@ A bad `--profile`, `--groups` or `--tools` value, or `--read-only` with `--profi
 
 That leaves 109 of the 156 tools. Group tools (`clickup_group_create`/`update`) stay: they change who is in a user group, which grants nothing unless something is shared with the group. Naming a hidden tool in `--tools` together with `--profile safe` fails at startup; use `--profile all` with `--exclude-tools`/`--exclude-groups` to build a different set.
 
+Some tools stay in `safe` because their ordinary use (renaming a space or channel, creating a doc or channel) is everyday work, but `safe` refuses the arguments that widen who can see or join something. The call returns a tool error and nothing is sent:
+
+| Tool | Refused under `safe` |
+| --- | --- |
+| `clickup_space_update` | `private` (either value) |
+| `clickup_chat_channel_create`, `clickup_chat_channel_update`, `clickup_chat_channel_create_location` | `visibility: PUBLIC` (any case) |
+| `clickup_chat_channel_create_location` | a non-empty `user_ids` |
+| `clickup_doc_create` | a `visibility` other than `PRIVATE` or `PERSONAL` |
+
+The same calls are allowed under `--profile all`. Leaving `visibility` out keeps ClickUp's default, which for chat channels is public.
+
 ### Protocol notes
 
 - A message without an `id` is a JSON-RPC notification: it is never answered and never executed, so an id-less `tools/call` sends nothing to ClickUp. A request whose `id` is not a string or an integer gets `-32600` and is not run.
 - `ping` returns `{}`.
-- `initialize` negotiates `protocolVersion`: the server supports `2025-06-18`, `2025-03-26` and `2024-11-05`, echoes the client's version when it is one of them, and otherwise answers `2025-06-18`. A JSON array of messages is handled as a batch.
+- `initialize` negotiates `protocolVersion`: the server supports `2025-06-18`, `2025-03-26` and `2024-11-05`, echoes the client's version when it is one of them, and otherwise answers `2025-06-18`.
+- JSON-RPC batches (a JSON array of messages on one line) are accepted only when `initialize` settled on `2025-03-26`, the one MCP version that has them. Otherwise, including before `initialize`, a batch gets a single `-32600` error with `id: null`. In an accepted batch each request gets its own response in the returned array, notifications get none (a batch of only notifications prints nothing), an empty batch gets `-32600`, and an `initialize` member gets `-32600` for that member.
 - A line that is not valid UTF-8 or not valid JSON gets a parse error (`-32700`, `id: null`) and the server keeps reading.
-- Tool arguments are checked against the tool's `inputSchema` before anything is sent: a declared argument of the wrong type (`team_id: 42`, `priority: 2.5`, a string `due_date`, `assignees: "7"`) is a tool error naming the argument. A whole-number float such as `2.0` counts as an integer and is sent as `2`. Numeric strings are accepted only where the schema also lists `string` (for example the `clickup_webhook_create` scope IDs). `null` counts as an omitted argument; undeclared arguments are not checked.
+- Tool arguments are checked against the tool's `inputSchema` before anything is sent: a declared argument of the wrong type (`team_id: 42`, `priority: 2.5`, a string `due_date`, `assignees: "7"`) is a tool error naming the argument. Lossless conversions keep earlier callers working: an integer argument accepts a whole-number float (`2.0`) or a digit-only string (`"812"`, so `assignees: ["812"]` is sent as `[812]`) and sends an integer; arrays of string IDs (`entry_ids`, `task_ids`, `list_ids`, `space_ids`, `project_ids`, `group_ids`, `source_task_ids`, `custom_fields_to_move`, the `task_list`/`task_search` `assignees`, chat `user_ids`, and the audit-log `user_id`) also accept integers and send them as strings. Anything else is still an error: a non-numeric string, a fractional number, a boolean or an object where a number is expected. Array items, the properties of nested objects (`entries[0].id`) and the values of map arguments (`custom_type_map`) are checked the same way. `null` counts as an omitted argument; undeclared arguments are not checked.
 
 ### Dry-run
 

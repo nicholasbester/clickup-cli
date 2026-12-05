@@ -232,7 +232,7 @@ async fn mistyped_arguments_are_rejected_without_a_request() {
         ),
         (
             "clickup_task_create",
-            json!({"list_id": "9001", "name": "n", "priority": "2"}),
+            json!({"list_id": "9001", "name": "n", "priority": "high"}),
             "priority",
         ),
         (
@@ -247,8 +247,36 @@ async fn mistyped_arguments_are_rejected_without_a_request() {
         ),
         (
             "clickup_task_create",
-            json!({"list_id": "9001", "name": "n", "assignees": ["7"]}),
+            json!({"list_id": "9001", "name": "n", "assignees": ["seven"]}),
             "assignees[0]",
+        ),
+        (
+            "clickup_task_create",
+            json!({"list_id": "9001", "name": "n", "assignees": [7, true]}),
+            "assignees[1]",
+        ),
+        (
+            "clickup_task_create",
+            json!({"list_id": "9001", "name": "n", "assignees": [{"id": 7}]}),
+            "assignees[0]",
+        ),
+        // Nested: a property of an object inside an array.
+        (
+            "clickup_acl_update",
+            json!({"object_type": "list", "object_id": "9001",
+                   "entries": [{"kind": "user", "id": 5}]}),
+            "entries[0].id",
+        ),
+        (
+            "clickup_task_replace_estimates",
+            json!({"task_id": "9001", "estimates": [{"assignee": 9003, "time": "soon"}]}),
+            "estimates[0].time",
+        ),
+        // additionalProperties: every map value must be an integer.
+        (
+            "clickup_folder_move",
+            json!({"folder_id": "9001", "space_id": "9002", "custom_type_map": {"1": "x"}}),
+            "custom_type_map.1",
         ),
         ("clickup_task_get", json!({"task_id": true}), "task_id"),
         ("clickup_task_get", json!("9001"), "arguments"),
@@ -561,5 +589,347 @@ async fn profile_and_filter_errors_have_no_setup_hint() {
         assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(!stderr.is_empty(), "{args:?}");
         assert!(!stderr.contains("setup"), "{args:?}: {stderr}");
+    }
+}
+
+// ── Round 2: coercion, additionalProperties, safe refusals, blank IDs ────────
+
+#[tokio::test]
+async fn numeric_strings_and_integers_are_coerced_losslessly() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/list/9001/task",
+        json!({"id": "t1"}),
+        1,
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/v2/team/9001/task",
+        json!({"tasks": [], "last_page": true}),
+        1,
+    )
+    .await;
+    mount(
+        &server,
+        "PUT",
+        "/v2/folder/9004/position",
+        json!({"id": "9004"}),
+        1,
+    )
+    .await;
+
+    let lines = serve(
+        dir.path(),
+        &server,
+        &[],
+        &[
+            // Integer slots: a digit-only string is sent as an integer.
+            call(
+                1,
+                "clickup_task_create",
+                json!({"list_id": "9001", "name": "n", "assignees": ["812", 813], "priority": "2"}),
+            ),
+            // String-ID arrays: an integer is sent as a string.
+            call(
+                2,
+                "clickup_task_search",
+                json!({"assignees": [9003, "9005"]}),
+            ),
+            // additionalProperties normalises a whole float too.
+            call(
+                3,
+                "clickup_folder_move",
+                json!({"folder_id": "9004", "space_id": "9002", "custom_type_map": {"1": 2.0}}),
+            ),
+        ],
+    );
+    for line in &lines {
+        assert_ne!(line["result"]["isError"], json!(true), "{line}");
+    }
+    let requests = server.received_requests().await.unwrap();
+    let create = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&create.body).unwrap();
+    assert_eq!(body["assignees"], json!([812, 813]), "{body}");
+    assert_eq!(body["priority"], json!(2), "{body}");
+
+    let search = requests
+        .iter()
+        .find(|r| r.method.as_str() == "GET")
+        .unwrap();
+    let assignees: Vec<String> = search
+        .url
+        .query_pairs()
+        .filter(|(k, _)| k == "assignees[]")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    assert_eq!(assignees, vec!["9003", "9005"], "{}", search.url);
+
+    let mv = requests
+        .iter()
+        .find(|r| r.method.as_str() == "PUT")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&mv.body).unwrap();
+    assert_eq!(body["custom_type_map"], json!({"1": 2}), "{body}");
+}
+
+fn safe_refused_calls() -> Vec<Value> {
+    vec![
+        call(
+            1,
+            "clickup_space_update",
+            json!({"space_id": "9001", "private": true}),
+        ),
+        call(
+            2,
+            "clickup_chat_channel_update",
+            json!({"channel_id": "9002", "visibility": "public"}),
+        ),
+        call(
+            3,
+            "clickup_chat_channel_create",
+            json!({"name": "c", "visibility": "PUBLIC"}),
+        ),
+        call(
+            4,
+            "clickup_chat_channel_create_location",
+            json!({"location_type": "list", "location_id": "9003", "visibility": "PUBLIC"}),
+        ),
+        call(
+            5,
+            "clickup_chat_channel_create_location",
+            json!({"location_type": "list", "location_id": "9003", "user_ids": [9004]}),
+        ),
+        call(
+            6,
+            "clickup_doc_create",
+            json!({"name": "d", "visibility": "PUBLIC"}),
+        ),
+        call(
+            7,
+            "clickup_doc_create",
+            json!({"name": "d", "visibility": "HIDDEN"}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn safe_profile_refuses_access_widening_arguments() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let lines = serve(
+        dir.path(),
+        &server,
+        &["--profile", "safe"],
+        &safe_refused_calls(),
+    );
+    assert_eq!(lines.len(), 7, "{lines:?}");
+    for line in &lines {
+        assert_eq!(line["result"]["isError"], json!(true), "{line}");
+        assert!(text_of(line).contains("safe profile"), "{line}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn safe_profile_keeps_ordinary_edits_and_all_allows_widening() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let space = json!({"id": "9001", "name": "S", "private": false, "multiple_assignees": true,
+                       "features": {}, "admin_can_manage": true, "color": "#000000"});
+    Mock::given(method("GET"))
+        .and(path("/v2/space/9001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(space.clone()))
+        .mount(&server)
+        .await;
+    mount(&server, "PUT", "/v2/space/9001", space, 2).await;
+
+    // Renaming under safe is allowed.
+    let safe = serve(
+        dir.path(),
+        &server,
+        &["--profile", "safe"],
+        &[call(
+            1,
+            "clickup_space_update",
+            json!({"space_id": "9001", "name": "T"}),
+        )],
+    );
+    assert_ne!(safe[0]["result"]["isError"], json!(true), "{safe:?}");
+    // The refused call goes through under the default profile.
+    let all = serve(
+        dir.path(),
+        &server,
+        &[],
+        &[call(
+            1,
+            "clickup_space_update",
+            json!({"space_id": "9001", "private": true}),
+        )],
+    );
+    assert_ne!(all[0]["result"]["isError"], json!(true), "{all:?}");
+    let puts: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(puts.len(), 2);
+    assert_eq!(puts[1]["private"], json!(true), "{}", puts[1]);
+}
+
+#[tokio::test]
+async fn blank_ids_count_as_missing() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "GET",
+        "/v2/list/9001/comment",
+        json!({"comments": []}),
+        1,
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/v2/space/9003/field",
+        json!({"fields": []}),
+        1,
+    )
+    .await;
+
+    let lines = serve(
+        dir.path(),
+        &server,
+        &[],
+        &[
+            call(
+                1,
+                "clickup_comment_list",
+                json!({"task_id": "  ", "list_id": "9001"}),
+            ),
+            call(2, "clickup_comment_list", json!({"list_id": " "})),
+            call(
+                3,
+                "clickup_comment_create",
+                json!({"view_id": "", "text": "x"}),
+            ),
+            call(
+                4,
+                "clickup_field_list",
+                json!({"list_id": "", "space_id": "9003"}),
+            ),
+            call(5, "clickup_field_list", json!({"folder_id": "   "})),
+        ],
+    );
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_ne!(lines[0]["result"]["isError"], json!(true), "{}", lines[0]);
+    assert_ne!(lines[3]["result"]["isError"], json!(true), "{}", lines[3]);
+    for i in [1, 2, 4] {
+        assert_eq!(lines[i]["result"]["isError"], json!(true), "{}", lines[i]);
+        assert!(text_of(&lines[i]).contains("exactly one"), "{}", lines[i]);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+// ── Batches ──────────────────────────────────────────────────────────────────
+
+/// One stdin line per entry: a single message or a batch array.
+fn lines_of(entries: &[Value]) -> Vec<u8> {
+    entries
+        .iter()
+        .map(|m| format!("{m}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn batches_work_under_2025_03_26() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, "DELETE", "/v2/task/9001", json!({}), 0).await;
+    let delete_notification = json!({"jsonrpc": "2.0", "method": "tools/call",
+        "params": {"name": "clickup_task_delete", "arguments": {"task_id": "9001"}}});
+    let input = lines_of(&[
+        initialize(1, Some("2025-03-26")),
+        // Mixed: a request, an id-less delete, a mistyped call, an unknown
+        // method.
+        json!([
+            ping(2),
+            delete_notification.clone(),
+            call(3, "clickup_space_list", json!({"team_id": 42})),
+            {"jsonrpc": "2.0", "id": 4, "method": "nope"}
+        ]),
+        // Only notifications: no output line at all.
+        json!([
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            delete_notification
+        ]),
+        json!([]),
+        // initialize inside a batch is refused for that member only.
+        json!([initialize(5, Some("2025-03-26")), ping(6)]),
+        ping(7),
+    ]);
+    let (code, lines, stderr) = serve_raw(dir.path(), &server, &[], input);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-03-26"));
+
+    let mixed = lines[1]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", lines[1]));
+    let ids: Vec<&Value> = mixed.iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, vec![&json!(2), &json!(3), &json!(4)], "{}", lines[1]);
+    assert_eq!(mixed[0]["result"], json!({}));
+    assert_eq!(mixed[1]["result"]["isError"], json!(true));
+    assert_eq!(mixed[2]["error"]["code"], json!(-32601));
+
+    // The notifications-only batch printed nothing; next is the empty batch.
+    assert_eq!(lines[2]["id"], Value::Null, "{}", lines[2]);
+    assert_eq!(lines[2]["error"]["code"], json!(-32600), "{}", lines[2]);
+
+    let with_init = lines[3]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", lines[3]));
+    assert_eq!(with_init.len(), 2, "{}", lines[3]);
+    assert_eq!(with_init[0]["id"], json!(5));
+    assert_eq!(with_init[0]["error"]["code"], json!(-32600));
+    assert_eq!(
+        with_init[1],
+        json!({"jsonrpc": "2.0", "id": 6, "result": {}})
+    );
+
+    assert_eq!(lines[4]["id"], json!(7));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn batches_are_rejected_outside_2025_03_26() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let batch = json!([ping(2), ping(3)]);
+    let input = lines_of(&[
+        // Before initialize.
+        batch.clone(),
+        initialize(1, Some("2025-06-18")),
+        batch,
+    ]);
+    let (code, lines, stderr) = serve_raw(dir.path(), &server, &[], input);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for rejected in [&lines[0], &lines[2]] {
+        assert!(rejected.is_object(), "one error, not an array: {rejected}");
+        assert_eq!(rejected["id"], Value::Null, "{rejected}");
+        assert_eq!(rejected["error"]["code"], json!(-32600), "{rejected}");
     }
 }
