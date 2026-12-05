@@ -72,6 +72,73 @@ pub enum ChecklistCommands {
     },
 }
 
+/// Pick the item `add-item` just created out of the checklist ClickUp
+/// returns (the endpoint answers with the whole checklist, not the item,
+/// #174). Every item, nested `children` included, is a candidate.
+///
+/// A name match always wins: the newest item whose `name` equals `name`,
+/// else the newest whose trimmed name equals the trimmed `name`. Items
+/// added in parallel under other names are never reported, even when they
+/// are newer. Only with no name match is the newest dated item used; when no
+/// item has a `date_created`, `None`.
+pub(crate) fn find_added_item(
+    checklist: &serde_json::Value,
+    name: &str,
+) -> Option<serde_json::Value> {
+    fn walk<'a>(items: &'a [serde_json::Value], out: &mut Vec<&'a serde_json::Value>) {
+        for item in items {
+            out.push(item);
+            if let Some(children) = item.get("children").and_then(|c| c.as_array()) {
+                walk(children, out);
+            }
+        }
+    }
+    let created = |item: &serde_json::Value| -> Option<i64> {
+        match item.get("date_created")? {
+            serde_json::Value::String(s) => s.trim().parse().ok(),
+            serde_json::Value::Number(n) => n.as_i64(),
+            _ => None,
+        }
+    };
+    let item_name = |item: &serde_json::Value| -> String {
+        item.get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut all = Vec::new();
+    walk(checklist.get("items")?.as_array()?, &mut all);
+    // max_by_key keeps the last of equal keys, i.e. the later item.
+    let newest_matching = |pred: &dyn Fn(&serde_json::Value) -> bool| {
+        all.iter()
+            .copied()
+            .filter(|i| pred(i))
+            .max_by_key(|i| created(i))
+    };
+    let by_name = newest_matching(&|i| item_name(i) == name)
+        .or_else(|| newest_matching(&|i| item_name(i).trim() == name.trim()));
+    let newest_dated = all
+        .iter()
+        .copied()
+        .filter_map(|i| created(i).map(|d| (d, i)))
+        .max_by_key(|(d, _)| *d);
+    let picked = match (by_name, newest_dated) {
+        (Some(m), _) => m,
+        (None, Some((_, n))) => n,
+        (None, None) => return None,
+    };
+    Some(picked.clone())
+}
+
+/// Message shown when `add-item` cannot find any item in the returned
+/// checklist.
+pub(crate) fn added_item_missing_note(checklist_id: &str, name: &str) -> String {
+    format!(
+        "Added item '{}' to checklist {}; could not identify it in the response",
+        name, checklist_id
+    )
+}
+
 pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::from_cli(&token, cli)?;
@@ -121,7 +188,18 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
                 .post(&format!("/v2/checklist/{}/checklist_item", id), &body)
                 .await?;
             let checklist = resp.get("checklist").cloned().unwrap_or(resp);
-            output.print_single(&checklist, &["id", "name"], "id");
+            // Print the new item (its id feeds update-item/delete-item), not
+            // the parent checklist (#174).
+            match find_added_item(&checklist, &name) {
+                Some(item) => {
+                    output.print_single(&item, &["id", "name", "resolved", "assignee"], "id")
+                }
+                None => {
+                    let note = added_item_missing_note(&id, &name);
+                    let compact = serde_json::json!({ "message": note });
+                    output.print_unresolved(&checklist, compact, &note);
+                }
+            }
             Ok(())
         }
         ChecklistCommands::UpdateItem {

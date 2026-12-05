@@ -70,9 +70,8 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .post(&format!("/v2/team/{}/user", ws_id), &body)
                 .await?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            let user = member.get("user").cloned().unwrap_or(member);
-            output.print_single(&user, USER_FIELDS, "id");
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            output.print_invited(&resp, "member", &email, USER_FIELDS);
             Ok(())
         }
         UserCommands::Get { id } => {
