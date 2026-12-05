@@ -309,7 +309,10 @@ fn logout() -> Result<(), CliError> {
             Ok(false) => {}
             Err(error) => {
                 eprintln!("error: {}", error);
-                if let Some(hint) = error.hint() {
+                // Only a config-file error has file-specific advice; the
+                // generic ConfigError hint (run setup) is wrong here, e.g.
+                // for a keychain failure.
+                if let CliError::ConfigFile { hint, .. } = &error {
                     eprintln!("  hint: {}", hint);
                 }
                 failed.push(path.display().to_string());
@@ -326,8 +329,7 @@ fn logout() -> Result<(), CliError> {
     }
     Err(CliError::ConfigFile {
         message: format!("Could not clear credentials from {}", failed.join(", ")),
-        hint: "Fix or remove the file(s) named above, then run 'clickup-cli auth logout' again"
-            .into(),
+        hint: "Resolve the error(s) above, then run 'clickup-cli auth logout' again".into(),
         malformed: false,
     })
 }

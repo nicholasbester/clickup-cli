@@ -742,6 +742,12 @@ fn logout_clears_the_global_token_despite_a_dangling_project_link() {
         stderr.contains("symlink whose target does not exist"),
         "{stderr}"
     );
+    assert!(stderr.contains("  hint: Fix or remove "), "{stderr}");
+    assert!(
+        stderr.contains("Resolve the error(s) above, then run 'clickup-cli auth logout' again"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("clickup-cli setup"), "{stderr}");
     let saved = clickup_cli::config::Config::load_from(&global).unwrap();
     assert!(saved.auth.token.is_empty());
     assert_eq!(saved.defaults.workspace_id.as_deref(), Some("111"));
