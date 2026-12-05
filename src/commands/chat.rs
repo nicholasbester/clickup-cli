@@ -361,6 +361,12 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
             if let Some(v) = visibility {
                 body.insert("visibility".into(), serde_json::Value::String(v));
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "chat channel-update",
+                    "--name, --topic, --description, --visibility",
+                ));
+            }
             let resp = client
                 .patch(
                     &format!("{}/channels/{}", base, id),
@@ -457,7 +463,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
                     }
                 })
                 .await?;
-            output.print_items(&reactions, &["reaction", "user", "date"], "reaction");
+            output.print_items(&reactions, &["reaction", "user_id", "date"], "reaction");
             Ok(())
         }
         ChatCommands::ReactionAdd { msg_id, emoji } => {

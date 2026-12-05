@@ -140,9 +140,9 @@ pub enum TaskCommands {
         #[arg(long)]
         parent: Option<String>,
     },
-    /// Delete a task (explicit ID required — never auto-detects from branch)
+    /// Delete a task (explicit ID required — never reads the git branch or CLICKUP_TASK_ID)
     Delete {
-        /// Task ID
+        /// Task ID (required; never auto-detected from the branch or CLICKUP_TASK_ID)
         id: Option<String>,
     },
     /// Get time in status for task(s)
@@ -726,6 +726,13 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                     serde_json::json!({ "add": add, "rem": rem }),
                 );
             }
+            if body.is_empty() {
+                return Err(super::no_changes(
+                    "task update",
+                    "--name, --status, --priority, --description, --time-estimate, \
+                     --due-date, --parent, --add-assignee, --rem-assignee",
+                ));
+            }
             let path = format!(
                 "/v2/task/{}{}",
                 task.id,
@@ -1146,39 +1153,53 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
                 if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
-                    // Print status durations
-                    if let Some(statuses) = resp.get("current_status").and_then(|v| v.as_object()) {
-                        println!(
-                            "Current: {} ({}ms)",
-                            statuses
-                                .get("status")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("-"),
-                            statuses
-                                .get("total_time")
-                                .and_then(|v| v.as_object())
-                                .and_then(|o| o.get("by_minute"))
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0)
-                        );
+                    // ClickUp reports `total_time.by_minute` in minutes (an
+                    // earlier version labelled it `ms`, #170).
+                    let row = |s: &serde_json::Value, current: bool| {
+                        let total = s.get("total_time");
+                        serde_json::json!({
+                            "status": s.get("status").cloned().unwrap_or(serde_json::Value::Null),
+                            "minutes": total
+                                .and_then(|t| t.get("by_minute"))
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null),
+                            "since": total
+                                .and_then(|t| t.get("since"))
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null),
+                            "current": current,
+                        })
+                    };
+                    let mut rows: Vec<serde_json::Value> = Vec::new();
+                    if let Some(cur) = resp.get("current_status").filter(|v| v.is_object()) {
+                        rows.push(row(cur, true));
                     }
-                    // Print all statuses
-                    if let Some(statuses_arr) =
-                        resp.get("status_history").and_then(|v| v.as_array())
-                    {
-                        for s in statuses_arr {
-                            let name = s.get("status").and_then(|v| v.as_str()).unwrap_or("-");
-                            let time = s
-                                .get("total_time")
-                                .and_then(|v| v.as_object())
-                                .and_then(|o| o.get("by_minute"))
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0);
-                            println!("  {} — {}ms", name, time);
+                    if let Some(history) = resp.get("status_history").and_then(|v| v.as_array()) {
+                        rows.extend(history.iter().map(|s| row(s, false)));
+                    }
+                    if output.mode == "table" && !output.quiet && output.fields.is_none() {
+                        let minutes =
+                            |r: &serde_json::Value| crate::output::flatten_value(r.get("minutes"));
+                        let name =
+                            |r: &serde_json::Value| crate::output::flatten_value(r.get("status"));
+                        for r in &rows {
+                            if r["current"] == true {
+                                println!("Current: {} ({} min)", name(r), minutes(r));
+                            } else {
+                                println!("  {} — {} min", name(r), minutes(r));
+                            }
                         }
+                    } else {
+                        output.print_items(
+                            &rows,
+                            &["status", "minutes", "since", "current"],
+                            "status",
+                        );
                     }
                 }
             } else {
@@ -1208,19 +1229,44 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
+                // Raw response only for `json`; json-compact gets the
+                // structured rows below (#170).
                 if cli.output == "json" {
                     crate::output::print_json(&resp);
                 } else {
-                    // Print per-task summary
-                    if let Some(obj) = resp.as_object() {
-                        for (task_id, data) in obj {
-                            let current = data
-                                .get("current_status")
-                                .and_then(|v| v.get("status"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("-");
-                            println!("{}: {}", task_id, current);
+                    // Per-task current status. Text for the table; rows for
+                    // json-compact/csv/tsv so they stay machine-readable (#170).
+                    let rows: Vec<serde_json::Value> = resp
+                        .as_object()
+                        .map(|obj| {
+                            obj.iter()
+                                .map(|(task_id, data)| {
+                                    let cur = data.get("current_status");
+                                    let total = cur.and_then(|c| c.get("total_time"));
+                                    serde_json::json!({
+                                        "task_id": task_id,
+                                        "status": cur.and_then(|c| c.get("status")).cloned(),
+                                        "minutes": total.and_then(|t| t.get("by_minute")).cloned(),
+                                        "since": total.and_then(|t| t.get("since")).cloned(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if output.mode == "table" && !output.quiet && output.fields.is_none() {
+                        for r in &rows {
+                            println!(
+                                "{}: {}",
+                                crate::output::flatten_value(r.get("task_id")),
+                                crate::output::flatten_value(r.get("status"))
+                            );
                         }
+                    } else {
+                        output.print_items(
+                            &rows,
+                            &["task_id", "status", "minutes", "since"],
+                            "task_id",
+                        );
                     }
                 }
             }

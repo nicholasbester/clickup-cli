@@ -147,6 +147,9 @@ pub async fn execute(command: ViewCommands, cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         ViewCommands::Update { id, name } => {
+            if name.is_none() {
+                return Err(super::no_changes("view update", "--name"));
+            }
             let body = full_view_update_body(&client, &id, name.as_deref(), None).await?;
             let resp = client.put(&format!("/v2/view/{}", id), &body).await?;
             let view = resp.get("view").cloned().unwrap_or(resp);
@@ -207,11 +210,27 @@ pub(crate) async fn full_view_update_body(
         Some(v @ serde_json::Value::Object(_)) => v.clone(),
         _ => resp,
     };
-    let cur_name = current.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let cur_type = current
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("list");
+    // An empty or unrecognised read would merge into the create defaults
+    // (and `name: ""`), resetting the view's configuration (#176): refuse.
+    let (Some(cur_name), Some(cur_type)) = (
+        current
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty()),
+        current
+            .get("type")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty()),
+    ) else {
+        return Err(CliError::ClientError {
+            message: format!(
+                "could not read the current settings of view {}; refusing to send an update \
+                 that would reset its configuration",
+                view_id
+            ),
+            status: 0,
+        });
+    };
     let defaults = default_view_body(cur_name, cur_type);
     let mut body = serde_json::Map::new();
     for &key in VIEW_UPDATE_FIELDS {

@@ -13,19 +13,37 @@ on:
       - src/**
       - .github/workflows/docker.yml
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: docker build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
         run: docker build -t clickup-cli-ci .
       - name: Smoke-test CLI and MCP server
         run: |
           docker run --rm clickup-cli-ci --version
+          # The image runs as uid 10001, not root.
+          test "$(docker run --rm --entrypoint id clickup-cli-ci -u)" = "10001"
           docker run --rm --entrypoint clickup-cli clickup-cli-ci --version
           docker run --rm --entrypoint clkup clickup-cli-ci --version
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
             | docker run --rm -i -e CLICKUP_TOKEN=pk_test -e CLICKUP_WORKSPACE=99 clickup-cli-ci \
             | grep -q '"tools"'
+      # docs/mcp.md recipe: a 0600 config owned by the runner user, read
+      # with --user and CLICKUP_CONFIG. Dummy token; `status` is offline.
+      - name: Documented config-mount recipe works
+        run: |
+          mkdir -p "$RUNNER_TEMP/cfg"
+          printf '[auth]\ntoken = "pk_dummy_ci"\n\n[defaults]\nworkspace_id = "99"\n' > "$RUNNER_TEMP/cfg/config.toml"
+          chmod 700 "$RUNNER_TEMP/cfg" && chmod 600 "$RUNNER_TEMP/cfg/config.toml"
+          out=$(docker run --rm --user "$(id -u):$(id -g)" \
+            -e CLICKUP_CONFIG=/config/config.toml \
+            -v "$RUNNER_TEMP/cfg/config.toml:/config/config.toml:ro" \
+            clickup-cli-ci status)
+          echo "$out"
+          echo "$out" | grep -q 'Workspace: 99'

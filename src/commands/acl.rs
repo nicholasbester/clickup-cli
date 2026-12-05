@@ -127,6 +127,12 @@ pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
                 }
                 serde_json::Value::Object(b)
             };
+            if request_body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(super::no_changes(
+                    "acl update",
+                    "--private, --grant-user, --grant-group, --revoke-user, --revoke-group, --body",
+                ));
+            }
 
             let resp = client
                 .patch(
@@ -138,7 +144,7 @@ pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
                 )
                 .await?;
 
-            if cli.output == "json" {
+            if crate::output::is_json_mode(&cli.output) {
                 crate::output::print_json(&resp);
             } else {
                 output.print_message(&format!("ACL updated for {} {}", object_type, object_id));
