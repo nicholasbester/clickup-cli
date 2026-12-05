@@ -302,6 +302,8 @@ Generate the MCP config automatically:
 clickup-cli agent-config init --mcp
 ```
 
+An existing `.mcp.json` keeps its other servers; the `clickup-cli` entry is added or replaced. If the file is not valid JSON (for example JSONC with comments or trailing commas), or its top level or `mcpServers` is not an object, `init --mcp` exits 1 without writing anything.
+
 Or add `.mcp.json` to your project root manually:
 
 ```json

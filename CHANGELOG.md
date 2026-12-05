@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `agent-config init --mcp` no longer replaces a `.mcp.json` it cannot parse (dropping the user's other MCP servers) and no longer panics when the top level or `mcpServers` is not a JSON object: it exits 1, says why, and writes nothing (not even `.clickup.toml`). It now says "created" for a new file instead of always "updated". Comment create/reply/update (CLI and MCP) no longer hide a failed `GET /v2/team` member lookup: the comment still posts, but the CLI prints a warning on stderr and the MCP result gains a `warning` field saying `@Name` was sent as plain text and notifies nobody (#177).
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

@@ -116,6 +116,8 @@ clickup-cli agent-config init --token pk_your_token --workspace 12345 --mcp
 
 This creates both `.clickup.toml` (auth config) and `.mcp.json` (MCP server config) in one command.
 
+An existing `.mcp.json` keeps its other servers; the `clickup-cli` entry is added or replaced. If the file is not valid JSON (for example JSONC with comments or trailing commas), or its top level or `mcpServers` is not an object, `init --mcp` exits 1 without writing anything.
+
 ### Limiting MCP tools
 
 By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this at startup to shrink the LLM's context and enforce access control. The server also logs the active filter to stderr on startup (e.g. `MCP: profile=read, read-only, exposing 55/156 tools`), so you can verify the configuration at a glance. Flags and matching env vars:

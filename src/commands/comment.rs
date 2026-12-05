@@ -150,29 +150,55 @@ pub(crate) fn subtype_items(resp: serde_json::Value) -> Vec<serde_json::Value> {
 
 const COMMENT_FIELDS: &[&str] = &["id", "user", "date", "comment_text"];
 
-/// Load workspace members for @mention resolution. Empty on fetch failure
-/// so a comment still posts (as plain `@Name` text).
-pub(crate) async fn mention_users(
+/// Load workspace members for @mention resolution.
+async fn mention_users(
     client: &ClickUpClient,
     workspace_id: Option<&str>,
-) -> Vec<crate::markdown_ops::MentionUser> {
-    match client.get("/v2/team").await {
-        Ok(resp) => crate::markdown_ops::users_from_teams(&resp, workspace_id),
-        Err(_) => Vec::new(),
-    }
+) -> Result<Vec<crate::markdown_ops::MentionUser>, CliError> {
+    let resp = client.get("/v2/team").await?;
+    Ok(crate::markdown_ops::users_from_teams(&resp, workspace_id))
 }
 
+/// Build a comment body and resolve its @mentions against the workspace
+/// roster. Returns the body plus a warning when the roster lookup failed:
+/// the comment still posts, but `@Name` stays plain text and notifies
+/// nobody, so callers must surface the warning (#177).
 pub(crate) async fn comment_body_enriched(
     client: &ClickUpClient,
     workspace_id: Option<&str>,
     markdown: bool,
     text: &str,
     link_preview: Option<crate::markdown_ops::LinkPreview>,
-) -> serde_json::Value {
+) -> (serde_json::Value, Option<String>) {
     let mut body = crate::markdown_ops::comment_body(markdown, text, link_preview);
+    let mut warning = None;
     if text.contains('@') {
-        let users = mention_users(client, workspace_id).await;
-        body = crate::markdown_ops::apply_mentions_to_body(body, &users);
+        match mention_users(client, workspace_id).await {
+            Ok(users) => body = crate::markdown_ops::apply_mentions_to_body(body, &users),
+            Err(e) => {
+                warning = Some(format!(
+                    "could not load workspace members to resolve @mentions ({e}); \
+                     any @Name in the text is sent as plain text and notifies nobody"
+                ))
+            }
+        }
+    }
+    (body, warning)
+}
+
+/// CLI wrapper of [`comment_body_enriched`] that prints the lookup warning
+/// on stderr.
+async fn cli_comment_body(
+    client: &ClickUpClient,
+    workspace_id: Option<&str>,
+    markdown: bool,
+    text: &str,
+    link_preview: Option<crate::markdown_ops::LinkPreview>,
+) -> serde_json::Value {
+    let (body, warning) =
+        comment_body_enriched(client, workspace_id, markdown, text, link_preview).await;
+    if let Some(w) = warning {
+        eprintln!("Warning: {w}");
     }
     body
 }
@@ -255,8 +281,7 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             // both flags silently (#161).
             let resp = if let Some(id) = list {
                 let mut body =
-                    comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview)
-                        .await;
+                    cli_comment_body(&client, ws.as_deref(), markdown, &text, link_preview).await;
                 body["notify_all"] = serde_json::json!(notify_all);
                 if let Some(a) = assignee {
                     body["assignee"] = serde_json::json!(a);
@@ -266,16 +291,14 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
                     .await?
             } else if let Some(id) = view {
                 let mut body =
-                    comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview)
-                        .await;
+                    cli_comment_body(&client, ws.as_deref(), markdown, &text, link_preview).await;
                 body["notify_all"] = serde_json::json!(notify_all);
                 client
                     .post(&format!("/v2/view/{}/comment", id), &body)
                     .await?
             } else if let Some(resolved) = git::resolve_task(cli, task.as_deref(), true)? {
                 let mut body =
-                    comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview)
-                        .await;
+                    cli_comment_body(&client, ws.as_deref(), markdown, &text, link_preview).await;
                 body["notify_all"] = serde_json::json!(notify_all);
                 if let Some(a) = assignee {
                     body["assignee"] = serde_json::json!(a);
@@ -305,7 +328,7 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
             // whole, so mentions that should stay must be restated.
             let ws = crate::commands::workspace::resolve_workspace(cli).ok();
             let mut body =
-                comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview).await;
+                cli_comment_body(&client, ws.as_deref(), markdown, &text, link_preview).await;
             if let Some(r) = resolved {
                 body["resolved"] = serde_json::Value::Bool(r);
             }
@@ -365,7 +388,7 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
         } => {
             let ws = crate::commands::workspace::resolve_workspace(cli).ok();
             let mut body =
-                comment_body_enriched(&client, ws.as_deref(), markdown, &text, link_preview).await;
+                cli_comment_body(&client, ws.as_deref(), markdown, &text, link_preview).await;
             if let Some(a) = assignee {
                 body["assignee"] = serde_json::json!(a);
             }
