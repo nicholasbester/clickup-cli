@@ -4,6 +4,8 @@
 //! (`PROJ-42`) drew ClickUp's misleading 401 "Team not authorized" and `CU-`
 //! prefixes were not stripped.
 
+mod common;
+
 use assert_cmd::Command;
 use std::path::Path;
 use tempfile::TempDir;
@@ -11,14 +13,11 @@ use wiremock::matchers::{method, path as path_matcher, query_param, query_param_
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn mcp_serve(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .args(["mcp", "serve"])
+    let mut cmd = common::clickup_in(dir);
+    cmd.args(["mcp", "serve"])
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "99")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_WORKSPACE", "99");
     cmd
 }
 

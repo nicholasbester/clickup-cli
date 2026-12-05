@@ -5,6 +5,8 @@
 //! in a `/v2/task/{id}/...` path must append the pair when the ID is custom
 //! and omit it otherwise.
 
+mod common;
+
 use assert_cmd::Command;
 use std::path::Path;
 use tempfile::TempDir;
@@ -14,17 +16,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const FIELD_UUID: &str = "b955c4dc-b8a8-48d8-a0c6-b4200788a683";
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env_remove("CLICKUP_CONFIG")
-        .env_remove("CLICKUP_OUTPUT")
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
@@ -222,18 +218,12 @@ async fn custom_id_without_workspace_errors_clearly() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
 
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir.path());
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_WORKSPACE")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_CONFIG")
-        .env_remove("CLICKUP_OUTPUT")
         // Isolate from any real global config.
-        .env("XDG_CONFIG_HOME", dir.path())
-        .env("HOME", dir.path());
+        .env("XDG_CONFIG_HOME", dir.path());
 
     // The exact message depends on whether a config file exists at all
     // ("Not configured" from Config::load vs "No default workspace" from
@@ -331,17 +321,12 @@ async fn time_in_status_autodetected_custom_id_appends_pair() {
     )
     .await;
 
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir.path());
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env("CLICKUP_TASK_ID", "PROJ-42")
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-        .env_remove("CLICKUP_CONFIG")
-        .env_remove("CLICKUP_OUTPUT");
+        .env("CLICKUP_TASK_ID", "PROJ-42");
 
     cmd.args(["task", "time-in-status"]).assert().success();
 }

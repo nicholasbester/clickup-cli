@@ -1,8 +1,9 @@
-use assert_cmd::Command;
+mod common;
+
 use predicates::prelude::*;
 
-fn clickup() -> Command {
-    Command::cargo_bin("clickup-cli").unwrap()
+fn clickup() -> common::Isolated {
+    common::clickup()
 }
 
 #[test]

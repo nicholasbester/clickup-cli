@@ -4,9 +4,11 @@
 //! while it waits at the hidden token prompt. No network, no browser.
 #![cfg(unix)]
 
+mod common;
+
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -42,18 +44,11 @@ fn signal_during_hidden_read(signal: libc::c_int) {
     assert!(echo_on(slave.as_raw_fd()), "a fresh pty starts cooked");
 
     let stdio = |fd: &OwnedFd| Stdio::from(fd.try_clone().unwrap());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_clickup-cli"));
+    let mut command = common::std_command_in("clickup-cli", dir.path());
     command
         .arg("setup")
-        .current_dir(dir.path())
         .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
-        .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
         .stdin(stdio(&slave))
         .stdout(stdio(&slave))
         .stderr(stdio(&slave));

@@ -1,5 +1,7 @@
 //! Regression tests for the correctness bugs reported in issue #161.
 
+mod common;
+
 use assert_cmd::Command;
 use clickup_cli::client::ClickUpClient;
 use clickup_cli::error::CliError;
@@ -21,13 +23,11 @@ fn test_client(server: &MockServer) -> ClickUpClient {
 }
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 

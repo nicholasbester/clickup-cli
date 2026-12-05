@@ -1,3 +1,5 @@
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
@@ -5,23 +7,10 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn cli(dir: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
-        .env("HOME", dir.path())
+    let mut cmd = common::clickup_in(dir.path());
+    cmd.env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("XDG_CONFIG_HOME", dir.path())
-        .env("APPDATA", dir.path())
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_OAUTH_CLIENT_ID")
-        .env_remove("CLICKUP_OAUTH_CLIENT_SECRET")
-        .env_remove("CLICKUP_API_URL")
-        .env_remove("CLICKUP_WORKSPACE")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_CLIENT_SECRET")
-        .env_remove("CLICKUP_CLIENT_ID")
-        .env_remove("CLICKUP_OUTPUT");
+        .env("APPDATA", dir.path());
     cmd
 }
 
@@ -905,27 +894,11 @@ async fn run_login_round_trip(
     envs: &[(&str, &str)],
 ) -> (std::process::ExitStatus, String) {
     use std::io::BufRead;
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_clickup-cli"));
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
-        .env("HOME", dir.path())
+    let mut cmd = common::std_command_in("clickup-cli", dir.path());
+    cmd.env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("XDG_CONFIG_HOME", dir.path())
         .env("APPDATA", dir.path())
         .env("CLICKUP_API_URL", server.uri());
-    for name in [
-        "CLICKUP_TOKEN",
-        "CLICKUP_OAUTH_TOKEN",
-        "CLICKUP_OAUTH_CLIENT_ID",
-        "CLICKUP_OAUTH_CLIENT_SECRET",
-        "CLICKUP_CLIENT_ID",
-        "CLICKUP_CLIENT_SECRET",
-        "CLICKUP_WORKSPACE",
-        "CLICKUP_DRY_RUN",
-        "CLICKUP_READ_ONLY",
-        "CLICKUP_OUTPUT",
-    ] {
-        cmd.env_remove(name);
-    }
     for (k, v) in envs {
         cmd.env(k, v);
     }

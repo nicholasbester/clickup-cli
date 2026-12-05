@@ -8,6 +8,8 @@
 //! Every command runs with HOME / XDG_CONFIG_HOME / CLICKUP_CONFIG inside a
 //! temp dir, a fake token and fake IDs. The real ClickUp API is never called.
 
+mod common;
+
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -17,24 +19,12 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// A command isolated from the developer's real config and env.
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("APPDATA", dir.join("xdg"))
-        .env("CLICKUP_CONFIG", dir.join("config.toml"))
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_CONFIG", dir.join("config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test_180")
         .env("CLICKUP_WORKSPACE", "9001")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_OUTPUT")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_DRY_RUN")
-        .env_remove("CLICKUP_MCP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_PROFILE");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
