@@ -82,8 +82,8 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
-    /// HTTP timeout in seconds
-    #[arg(long, global = true, default_value = "30")]
+    /// HTTP timeout in seconds (at least 1)
+    #[arg(long, global = true, default_value = "30", value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: u64,
 
     #[command(subcommand)]

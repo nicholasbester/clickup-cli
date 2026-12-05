@@ -138,7 +138,7 @@ pub async fn execute(command: AclCommands, cli: &Cli) -> Result<(), CliError> {
                 )
                 .await?;
 
-            if cli.output == "json" {
+            if crate::output::is_json_mode(&cli.output) {
                 crate::output::print_json(&resp);
             } else {
                 output.print_message(&format!("ACL updated for {} {}", object_type, object_id));

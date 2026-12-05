@@ -320,8 +320,13 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             let url = uploaded
                 .get("url")
                 .and_then(|u| u.as_str())
-                .ok_or_else(|| CliError::ServerError {
-                    message: "Upload succeeded but the response contained no attachment URL".into(),
+                // The file was uploaded: retrying would attach it twice.
+                .ok_or_else(|| CliError::ClientError {
+                    message: format!(
+                        "The image was uploaded to task {} but ClickUp returned no attachment URL; check the task's attachments before retrying, or the image will be attached twice",
+                        task.id
+                    ),
+                    status: 0,
                 })?
                 .to_string();
             let alt = alt.unwrap_or_else(|| {

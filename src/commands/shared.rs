@@ -22,7 +22,7 @@ pub async fn execute(command: SharedCommands, cli: &Cli) -> Result<(), CliError>
             let team_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/shared", team_id)).await?;
 
-            if cli.output == "json" {
+            if crate::output::is_json_mode(&cli.output) {
                 crate::output::print_json(&resp);
                 return Ok(());
             }

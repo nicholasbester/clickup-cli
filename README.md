@@ -224,9 +224,9 @@ When a git-tracked branch follows a common naming convention, `clickup-cli` reso
 - ClickUp default IDs — `feat/CU-abc123-foo` → `abc123`
 - Custom task IDs — `PROJ-42-add-login` → `PROJ-42` (auto-injects `custom_task_ids=true&team_id=<ws>`)
 
-Prefixes stripped case-insensitively: `feature/`, `feat/`, `fix/`, `hotfix/`, `bugfix/`, `release/`, `chore/`, `docs/`, `refactor/`, `test/`, `ci/`, `perf/`, `build/`, `style/`. Custom-ID matches whose prefix is `FEATURE`, `FEAT`, `BUGFIX`, `BUG`, `FIX`, `HOTFIX`, `RELEASE`, `CHORE`, `DOCS`, `DOC`, `REFACTOR`, `TEST`, `CI`, `PERF`, `BUILD`, `STYLE`, `WIP`, or `TMP` are rejected.
+Prefixes stripped case-insensitively: `feature/`, `feat/`, `fix/`, `hotfix/`, `bugfix/`, `release/`, `chore/`, `docs/`, `refactor/`, `test/`, `ci/`, `perf/`, `build/`, `style/`. Custom-ID matches whose prefix is `FEATURE`, `FEAT`, `BUGFIX`, `BUG`, `FIX`, `HOTFIX`, `RELEASE`, `CHORE`, `DOCS`, `DOC`, `REFACTOR`, `TEST`, `CI`, `PERF`, `BUILD`, `STYLE`, `WIP`, or `TMP` are rejected, as are a small set of exact technical tokens: `UTF-7/8/16/32`, `UCS-2/4`, `HTTP-1/2/3`, `HTTPS-1/2/3`, `SHA-1/2/3/224/256/384/512`, `MD-4/5`, `CRC-8/16/32/64`, `AES-128/192/256`, `RSA-1024/2048/3072/4096`, `X86-32/64`, `IPV-4/6`, `ISO-8601/8859/9001/27001`, `ES-5/6` and every year from `ES-2015` to `ES-2099`, `TLS-1`, `SSL-2/3`, and any `CVE-…`. Only those exact pairs are skipped, so a real `ES-42` or `MD-7` still resolves. This is a heuristic: other tech-looking branches (`GPT-4-…`, `NODE-18-…`) can still resolve to a bogus ID; pass the ID explicitly or set `CLICKUP_TASK_ID` in that case. When a match is skipped and nothing else resolves, the error names the skipped token. These exclusions apply to branch names only: an explicit ID or `CLICKUP_TASK_ID` such as `BUG-12` is sent as a custom ID.
 
-Resolution order (highest priority first): explicit CLI arg → `CLICKUP_TASK_ID` env var → git branch. Explicit `CU-abc123` is transparently stripped to `abc123`. Destructive or ambiguous commands (`task delete`, `task link`, `task unlink`, `guest share-task`, `guest unshare-task`) never auto-detect — pass the ID explicitly.
+Resolution order (highest priority first): explicit CLI arg → `CLICKUP_TASK_ID` env var → git branch. Explicit `CU-abc123` is transparently stripped to `abc123`. Destructive or ambiguous commands (`task delete`, `task link`, `task unlink`, `guest share-task`, `guest unshare-task`) never auto-detect: they ignore both the branch and `CLICKUP_TASK_ID`, so pass the ID explicitly. `guest share-task`/`unshare-task` strip `CU-` and send custom IDs with `custom_task_ids=true&team_id=<ws>`.
 
 Disable for one invocation with `CLICKUP_GIT_DETECT=0`, or permanently in config:
 
@@ -443,7 +443,9 @@ clickup-cli completions powershell > clickup-cli.ps1
 | `--output json-compact` | Default fields as JSON |
 | `--output csv` | CSV format |
 | `--output tsv` | Tab-separated table columns, untruncated, with `\t` `\n` `\r` `\\` escaped |
-| `-q` / `--quiet` | IDs only, one per line |
+| `-q` / `--quiet` | IDs only, one per line (string or numeric) |
+
+Timestamps show in your local timezone: `YYYY-MM-DD HH:MM` in table, csv and tsv, and RFC 3339 with the offset (`2026-03-10T04:00:00+05:30`) in json-compact and MCP output, so agents can convert them back to Unix ms. A bare date appears only when ClickUp marks the value date-only (`<field>_time: false`). `--output json` keeps ClickUp's raw Unix-millisecond value.
 
 Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clickup.toml` / the global config (`--output` wins over the env var, which wins over config).
 
@@ -464,7 +466,9 @@ Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clic
 | 2 | Auth/permission error (401, 403) |
 | 3 | Not found (404) |
 | 4 | Rate limited (429) |
-| 5 | Server error (5xx) |
+| 5 | Server error (5xx) or request timeout (except a write already answered with a 2xx: exit 1, change applied) |
+
+Retries: a GET (and the read-only `audit-log query` POST) is retried up to 3 times with 1/2/4-second backoff after a 5xx or a transport error (refused or dropped connection, or a response body cut off mid-read); a timeout is retried only once, because `--timeout` applies to each attempt. A write is never replayed after a 5xx or once the request may have reached ClickUp; it is retried only when the connection could not be opened (nothing was sent). A 429 is retried once for every method, uploads included, after waiting for `X-RateLimit-Reset` plus one second (1 second without the header); if the reset is more than 60 seconds away (a few seconds of clock-skew slack allowed) the command fails at once with exit 4 and a `Retry after N seconds` hint. A request timeout exits 5; the error status line shows the real 5xx code. Exception: a write ClickUp already answered with a 2xx whose response body then fails or times out exits 1 and says the change was applied (do not repeat it). Under `--output json` or `json-compact`, errors are printed to stderr as JSON with `message`, `exit_code`, `hint` and, when known, `status`.
 
 ## Related projects
 

@@ -219,9 +219,15 @@ pub async fn execute(command: CommentCommands, cli: &Cli) -> Result<(), CliError
                 },
             )
             .await?;
+            // Shorten the text only for the human table; json, json-compact,
+            // csv and tsv carry the full comment (#170).
+            let truncate = output.mode == "table";
             let truncated: Vec<serde_json::Value> = comments
                 .into_iter()
                 .map(|mut c| {
+                    if !truncate {
+                        return c;
+                    }
                     if let Some(text) = c.get("comment_text").and_then(|v| v.as_str()) {
                         // Truncate by chars (not bytes) so the 60-byte boundary
                         // can't land inside a multibyte UTF-8 codepoint.
