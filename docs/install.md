@@ -22,6 +22,8 @@ If you're upgrading, run `s/clickup /clickup-cli /` in your MCP configs (`.mcp.j
 npm install -g @nick.bester/clickup-cli
 ```
 
+The postinstall step downloads the release archive for your platform and checks it against SHA-256 hashes shipped inside the npm package (recorded from the release when the package was published) before extracting it; a mismatch aborts the install. On x86_64 musl systems (Alpine) it picks the musl build automatically. There is no arm64 musl build: on arm64 Alpine it installs the glibc build, which needs `apk add gcompat`.
+
 ## Homebrew (macOS or Linux)
 
 ```bash
@@ -65,6 +67,21 @@ curl -L https://github.com/nicholasbester/clickup-cli/releases/latest/download/c
 mv clickup-cli clkup /usr/local/bin/
 clickup-cli --version       # Should show: clickup-cli {{ site.version }}
 ```
+
+Every release also publishes `SHA256SUMS` for its archives. To verify a download before installing it, keep the archive on disk instead of piping it to `tar`:
+
+```sh
+base=https://github.com/nicholasbester/clickup-cli/releases/latest/download
+asset=clickup-linux-x86_64-musl.tar.gz
+curl -fLO "$base/$asset"
+curl -fLO "$base/SHA256SUMS"
+grep " $asset\$" SHA256SUMS | sha256sum -c -      # macOS: shasum -a 256 -c -
+tar xzf "$asset"
+```
+
+Releases before `SHA256SUMS` was introduced don't have the file.
+
+`SHA256SUMS` comes from the same release as the archive, so it catches a corrupted or truncated download, not a release whose assets were replaced. The npm package is stronger: its hashes are shipped inside the package itself.
 
 Or inside a Dockerfile:
 
