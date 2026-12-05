@@ -580,13 +580,22 @@ async fn mcp_bare_array_back_compat() {
         &server,
         json!({"applicability": "auth-and-security"}),
     );
+    // MCP compact output renders times as RFC 3339 in the local zone (#170);
+    // compare the instant so the test holds in any TZ.
+    let mut res = res;
+    for (row, n) in res.as_array_mut().unwrap().iter_mut().zip([2, 1]) {
+        let shown = row["eventTime"].as_str().expect("eventTime is a string");
+        let at: jiff::Timestamp = shown.parse().expect("eventTime is RFC 3339");
+        assert_eq!(at.as_millisecond(), ts(n), "{shown}");
+        row["eventTime"] = json!("<checked>");
+    }
     assert_eq!(
         res,
         json!([
             {"id": "ev2", "eventType": "USER_LOGIN", "eventStatus": "success",
-             "userId": "182", "eventTime": ts(2).to_string()},
+             "userId": "182", "eventTime": "<checked>"},
             {"id": "ev1", "eventType": "USER_LOGIN", "eventStatus": "success",
-             "userId": "182", "eventTime": ts(1).to_string()},
+             "userId": "182", "eventTime": "<checked>"},
         ])
     );
     assert_eq!(bodies(&server).await, vec![body(json!({}))]);
