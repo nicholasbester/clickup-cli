@@ -1,3 +1,5 @@
+mod common;
+
 use clickup_cli::config::Config;
 use tempfile::TempDir;
 
@@ -230,11 +232,7 @@ fn test_config_without_auth_table_loads() {
 }
 
 fn clickup_in(dir: &std::path::Path) -> assert_cmd::Command {
-    let mut cmd = assert_cmd::Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE");
-    cmd
+    common::clickup_in(dir)
 }
 
 #[test]

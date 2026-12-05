@@ -1,3 +1,5 @@
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::path::Path;
@@ -6,13 +8,10 @@ use wiremock::matchers::{method, path as path_matcher};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "99")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_WORKSPACE", "99");
     cmd
 }
 

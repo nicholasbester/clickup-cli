@@ -4,19 +4,17 @@
 //! comes inline on GET /v2/task/{id}. These tests lock in that path so we
 //! don't regress to the broken v3 workspace-scoped path (see issue #9).
 
-use assert_cmd::Command;
+mod common;
+
 use wiremock::matchers::{method, path as path_matcher};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn clickup(server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
+fn clickup(server: &MockServer) -> common::Isolated {
+    // The isolated cwd is a fresh temp dir, so branch-detect stays out of it.
+    let mut cmd = common::clickup();
     cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "99")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID")
-        // Force non-repo cwd so branch-detect stays out of it.
-        .current_dir(std::env::temp_dir());
+        .env("CLICKUP_WORKSPACE", "99");
     cmd
 }
 

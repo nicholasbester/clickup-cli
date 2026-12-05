@@ -2,6 +2,8 @@
 //! while Add Dependency still reads JSON. Inspect actual HTTP requests from
 //! both public entry points, including reserved characters and custom IDs.
 
+mod common;
+
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -10,13 +12,11 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 fn command(dir: &TempDir, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir.path());
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 

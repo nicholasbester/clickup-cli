@@ -1,3 +1,5 @@
+mod common;
+
 use assert_cmd::Command;
 use std::path::Path;
 use tempfile::TempDir;
@@ -5,13 +7,10 @@ use wiremock::matchers::{body_json, method, path as path_matcher};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "123")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_WORKSPACE", "123");
     cmd
 }
 
@@ -151,13 +150,10 @@ fn embed_image_without_task_explains_host_task_requirement() {
     // No CLICKUP_TASK_ID, branch detection disabled -> task resolution must
     // fail deterministically. Token comes from env because execute() resolves
     // it before require_task.
-    Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir.path())
+    common::clickup_in(dir.path())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "123")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID")
         .args(["doc", "embed-image", "d1", "p1", img.to_str().unwrap()])
         .assert()
         .failure()

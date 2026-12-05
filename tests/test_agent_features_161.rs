@@ -3,6 +3,8 @@
 //! `api` command, and their MCP counterparts (`clickup_api`,
 //! `mcp serve --read-only` / `--dry-run`).
 
+mod common;
+
 use assert_cmd::Command;
 use clickup_cli::client::ClickUpClient;
 use serde_json::{json, Value};
@@ -17,22 +19,11 @@ const TOKEN: &str = "pk_secret_token_161";
 /// XDG_CONFIG_HOME point into `dir`, and every env var these features read
 /// is cleared.
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", TOKEN)
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_CONFIG")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_OUTPUT")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_DRY_RUN")
-        .env_remove("CLICKUP_MCP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_PROFILE");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
@@ -478,6 +469,35 @@ async fn output_from_global_config_and_project_wins() {
     .unwrap();
     let out = clickup(dir.path(), &server).args(list).output().unwrap();
     assert_eq!(first_line(&out), "id,name");
+}
+
+/// A blank project `output` does not mask the global one (#196 moved this
+/// check from the dead `Config::over` merge to the binary's own resolution).
+#[cfg(not(windows))]
+#[tokio::test]
+async fn blank_project_output_falls_back_to_global() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_task_list(&server).await;
+    for base in [
+        dir.path().join("Library/Application Support"),
+        dir.path().join("xdg"),
+    ] {
+        std::fs::create_dir_all(base.join("clickup-cli")).unwrap();
+        std::fs::write(
+            base.join("clickup-cli/config.toml"),
+            "[defaults]\noutput = \"tsv\"\n",
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.path().join(".clickup.toml"),
+        "[defaults]\noutput = \" \"\n",
+    )
+    .unwrap();
+    let list = ["task", "list", "--list", "L1", "--fields", "id,name"];
+    let out = clickup(dir.path(), &server).args(list).output().unwrap();
+    assert_eq!(first_line(&out), "id\tname");
 }
 
 // ── api ──────────────────────────────────────────────────────────────────────
@@ -1041,17 +1061,11 @@ async fn dry_run_redacts_oauth_code_case_insensitively_and_bracket_keys() {
 #[test]
 fn transport_error_does_not_echo_secret_query_values() {
     let dir = TempDir::new().unwrap();
-    let out = Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+    let out = common::clickup_in(dir.path())
         .env("CLICKUP_API_URL", "http://127.0.0.1:1")
         .env("CLICKUP_TOKEN", TOKEN)
         .env("CLICKUP_WORKSPACE", "99")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
         .args(["--timeout", "5", "api", "POST", "/v2/oauth/token"])
         .args([
             "--query",

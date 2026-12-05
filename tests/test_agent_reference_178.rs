@@ -9,7 +9,8 @@
 //! resulting argv through `Cli::try_parse_from`. Each flag in the
 //! `Global flags:` list is parsed the same way. No request is sent.
 
-use assert_cmd::Command;
+mod common;
+
 use clap::{CommandFactory, Parser};
 use clickup_cli::Cli;
 use std::collections::BTreeSet;
@@ -21,13 +22,9 @@ const END: &str = "<!-- clickup-cli:end -->";
 /// real config is touched.
 fn agent_reference() -> String {
     let home = tempfile::tempdir().unwrap();
-    let out = Command::cargo_bin("clickup-cli")
-        .unwrap()
+    let out = common::clickup_in(home.path())
         .args(["agent-config", "show"])
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .env("CLICKUP_CONFIG", home.path().join("config.toml"))
-        .env_remove("CLICKUP_TOKEN")
         .output()
         .unwrap();
     assert!(out.status.success(), "agent-config show failed");

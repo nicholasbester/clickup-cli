@@ -5,6 +5,8 @@
 //! always UUIDs and task IDs never are, so the swap is detected and the
 //! arguments are reinterpreted, with a breadcrumb on stderr.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::path::Path;
@@ -16,13 +18,11 @@ const FIELD_UUID: &str = "b955c4dc-b8a8-48d8-a0c6-b4200788a683";
 const TASK_ID: &str = "86czkjbtq";
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 

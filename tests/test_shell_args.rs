@@ -15,6 +15,8 @@
 //! (and self-skips where no PowerShell is installed); the POSIX-`sh` test runs
 //! everywhere else and proves the same harness end-to-end.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use wiremock::matchers::{body_json, method, path as path_matcher};
@@ -45,16 +47,14 @@ async fn mount_create_mock(server: &MockServer) {
         .await;
 }
 
-fn binary() -> std::path::PathBuf {
-    assert_cmd::cargo::cargo_bin("clickup-cli")
-}
-
-fn with_env(cmd: &mut Command, server: &MockServer) {
+/// `shell` isolated in `dir` (so the binary it runs inherits the shared
+/// baseline), plus the mock and a fake token; also returns the binary path.
+fn shell(shell: &str, dir: &Path, server: &MockServer) -> (Command, std::path::PathBuf) {
+    let (mut cmd, bin) = common::shell_in(shell, dir);
     cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "99")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_WORKSPACE", "99");
+    (cmd, bin)
 }
 
 fn write_desc_file(dir: &Path) -> std::path::PathBuf {
@@ -139,12 +139,11 @@ async fn at_file_survives_posix_shell_boundary() {
     // `sh -c '<script>' sh <bin> <descfile>` → $0=sh, $1=bin, $2=descfile.
     // Passing paths as positional params avoids interpolating them into the
     // script string. `"@$2"` becomes a single `@<path>` argument.
-    let mut cmd = Command::new("sh");
-    with_env(&mut cmd, &server);
+    let (mut cmd, bin) = shell("sh", dir.path(), &server);
     cmd.arg("-c")
         .arg(r#""$1" task create --list list-1 --name demo --description "@$2""#)
         .arg("sh")
-        .arg(binary())
+        .arg(&bin)
         .arg(&desc);
 
     let out = cmd.output().expect("failed to run sh");
@@ -181,12 +180,11 @@ async fn at_file_survives_powershell_boundary() {
     )
     .unwrap();
 
-    let mut cmd = Command::new(ps);
-    with_env(&mut cmd, &server);
+    let (mut cmd, bin) = shell(ps, dir.path(), &server);
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-Bin")
-        .arg(binary())
+        .arg(&bin)
         .arg("-DescFile")
         .arg(&desc);
 
@@ -208,12 +206,11 @@ async fn markdown_comment_at_file_survives_posix_shell_boundary() {
     mount_markdown_comment_mock(&server).await;
     let md = write_markdown_file(dir.path());
 
-    let mut cmd = Command::new("sh");
-    with_env(&mut cmd, &server);
+    let (mut cmd, bin) = shell("sh", dir.path(), &server);
     cmd.arg("-c")
         .arg(r#""$1" comment create --task t1 --markdown --text "@$2""#)
         .arg("sh")
-        .arg(binary())
+        .arg(&bin)
         .arg(&md);
 
     let out = cmd.output().expect("failed to run sh");
@@ -247,12 +244,11 @@ async fn markdown_comment_at_file_survives_powershell_boundary() {
     )
     .unwrap();
 
-    let mut cmd = Command::new(ps);
-    with_env(&mut cmd, &server);
+    let (mut cmd, bin) = shell(ps, dir.path(), &server);
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-Bin")
-        .arg(binary())
+        .arg(&bin)
         .arg("-MdFile")
         .arg(&md);
 
