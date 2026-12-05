@@ -1321,7 +1321,7 @@ async fn workspace_picker_without_terminal_lists_choices_then_errors() {
     let out = clickup(dir.path(), &server)
         .env_remove("CLICKUP_WORKSPACE")
         .args(["setup", "--token", "pk_test_195"])
-        .write_stdin("2\n")
+        .write_stdin("")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -1367,4 +1367,79 @@ async fn setup_without_token_on_closed_stdin_prints_no_prompt() {
     assert!(stderr.starts_with("Error: No token provided\n"), "{stderr}");
     assert!(!stderr.contains("API Token"), "{stderr}");
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn piped_workspace_choice_is_still_read_without_a_prompt() {
+    let server = MockServer::start().await;
+    mock_two_workspaces(&server).await;
+
+    // JSON mode: the choices note, then the saved config; no prompt.
+    let dir = TempDir::new().unwrap();
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_WORKSPACE")
+        .args(["--output", "json", "setup", "--token", "pk_test_195"])
+        .write_stdin("2\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let lines = stderr_lines(&stderr_of(&out));
+    assert_eq!(
+        codes(&lines),
+        ["authenticated", "workspace_choices", "config_saved"],
+        "{lines:?}"
+    );
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(saved.contains("workspace_id = \"9002\""), "{saved}");
+
+    // Table mode: the list, no prompt, then the saved line.
+    let dir = TempDir::new().unwrap();
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_WORKSPACE")
+        .args(["setup", "--token", "pk_test_195"])
+        .write_stdin("2\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("  [2] Second (ID: 9002)\nConfig saved to "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Select workspace"), "{stderr}");
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(saved.contains("workspace_id = \"9002\""), "{saved}");
+
+    // An out-of-range number: the error on its own line, nothing saved.
+    let dir = TempDir::new().unwrap();
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_WORKSPACE")
+        .args(["--output", "json", "setup", "--token", "pk_test_195"])
+        .write_stdin("9\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let lines = stderr_lines(&stderr_of(&out));
+    assert_eq!(
+        codes(&lines),
+        ["authenticated", "workspace_choices"],
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.last().unwrap()["message"],
+        json!("Selection must be between 1 and 2")
+    );
+    let out = clickup(dir.path(), &server)
+        .env_remove("CLICKUP_WORKSPACE")
+        .args(["setup", "--token", "pk_test_195"])
+        .write_stdin("9\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr_of(&out).contains("\nError: Selection must be between 1 and 2\n"),
+        "{}",
+        stderr_of(&out)
+    );
+    assert!(!dir.path().join("config.toml").exists());
 }

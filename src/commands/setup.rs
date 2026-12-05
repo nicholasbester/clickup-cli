@@ -289,12 +289,13 @@ pub(crate) async fn validate_and_select_workspace(
                 &text,
                 serde_json::json!({ "workspaces": choices }),
             );
-            // No picker without a terminal: a prompt would run into the
-            // error line (and is never answered by an agent) (#195).
-            if !io::stdin().is_terminal() {
-                return Err(no_workspace_selected());
-            }
-            let choice = prompt_choice(teams.len())?;
+            // Without a terminal no prompt is printed (it would run into an
+            // error line, #195): one piped line still picks the workspace.
+            let choice = if io::stdin().is_terminal() {
+                prompt_choice(teams.len())?
+            } else {
+                read_piped_choice(teams.len(), &mut io::stdin().lock())?
+            };
             let ws = &teams[choice - 1];
             ws.get("id")
                 .and_then(|v| v.as_str())
@@ -381,6 +382,21 @@ fn read_choice(
             reprompt()?;
         }
     }
+    parse_choice(&line, max)
+}
+
+/// A workspace choice from a non-terminal stdin, read without a prompt:
+/// one line, where EOF or a blank line means no workspace was chosen.
+fn read_piped_choice(max: usize, input: &mut impl io::BufRead) -> Result<usize, CliError> {
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 || line.trim().is_empty() {
+        return Err(no_workspace_selected());
+    }
+    parse_choice(&line, max)
+}
+
+/// A 1-based choice between 1 and `max`.
+fn parse_choice(line: &str, max: usize) -> Result<usize, CliError> {
     let choice: usize = line
         .trim()
         .parse()
@@ -397,8 +413,8 @@ fn read_choice(
 #[cfg(test)]
 mod tests {
     use super::{
-        choose_method, oauth_login_options, prompt_token_hidden, read_choice, SetupArgs,
-        SetupMethod,
+        choose_method, oauth_login_options, prompt_token_hidden, read_choice, read_piped_choice,
+        SetupArgs, SetupMethod,
     };
     use crate::commands::prompt::testing::FakePrompter;
 
@@ -495,6 +511,27 @@ mod tests {
         let (result, reprompts) = choice("3\n");
         assert!(result.unwrap_err().to_string().contains("between 1 and 2"));
         assert_eq!(reprompts, 0);
+    }
+
+    #[test]
+    fn piped_choice_reads_one_line_without_reprompting() {
+        let piped =
+            |input: &str| read_piped_choice(2, &mut std::io::Cursor::new(input.to_string()));
+        assert_eq!(piped("2\n").unwrap(), 2);
+        for empty in ["", "\n", "  \n2\n"] {
+            assert!(piped(empty)
+                .unwrap_err()
+                .to_string()
+                .contains("No workspace selected"));
+        }
+        assert!(piped("9\n")
+            .unwrap_err()
+            .to_string()
+            .contains("between 1 and 2"));
+        assert!(piped("x\n")
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid selection"));
     }
 
     #[test]
