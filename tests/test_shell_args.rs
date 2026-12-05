@@ -15,6 +15,8 @@
 //! (and self-skips where no PowerShell is installed); the POSIX-`sh` test runs
 //! everywhere else and proves the same harness end-to-end.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use wiremock::matchers::{body_json, method, path as path_matcher};
@@ -46,15 +48,16 @@ async fn mount_create_mock(server: &MockServer) {
 }
 
 fn binary() -> std::path::PathBuf {
-    assert_cmd::cargo::cargo_bin("clickup-cli")
+    common::bin_path("clickup-cli")
 }
 
-fn with_env(cmd: &mut Command, server: &MockServer) {
+/// The shell (and so the binary it runs) gets the shared isolated baseline
+/// in `dir`, plus the mock and a fake token.
+fn with_env(cmd: &mut Command, dir: &Path, server: &MockServer) {
+    common::isolate(cmd, dir);
     cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "99")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_WORKSPACE", "99");
 }
 
 fn write_desc_file(dir: &Path) -> std::path::PathBuf {
@@ -140,7 +143,7 @@ async fn at_file_survives_posix_shell_boundary() {
     // Passing paths as positional params avoids interpolating them into the
     // script string. `"@$2"` becomes a single `@<path>` argument.
     let mut cmd = Command::new("sh");
-    with_env(&mut cmd, &server);
+    with_env(&mut cmd, dir.path(), &server);
     cmd.arg("-c")
         .arg(r#""$1" task create --list list-1 --name demo --description "@$2""#)
         .arg("sh")
@@ -182,7 +185,7 @@ async fn at_file_survives_powershell_boundary() {
     .unwrap();
 
     let mut cmd = Command::new(ps);
-    with_env(&mut cmd, &server);
+    with_env(&mut cmd, dir.path(), &server);
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-Bin")
@@ -209,7 +212,7 @@ async fn markdown_comment_at_file_survives_posix_shell_boundary() {
     let md = write_markdown_file(dir.path());
 
     let mut cmd = Command::new("sh");
-    with_env(&mut cmd, &server);
+    with_env(&mut cmd, dir.path(), &server);
     cmd.arg("-c")
         .arg(r#""$1" comment create --task t1 --markdown --text "@$2""#)
         .arg("sh")
@@ -248,7 +251,7 @@ async fn markdown_comment_at_file_survives_powershell_boundary() {
     .unwrap();
 
     let mut cmd = Command::new(ps);
-    with_env(&mut cmd, &server);
+    with_env(&mut cmd, dir.path(), &server);
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-Bin")

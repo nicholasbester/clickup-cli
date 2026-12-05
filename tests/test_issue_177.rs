@@ -2,6 +2,8 @@
 //! existing `.mcp.json`, and a failed @mention roster lookup must be
 //! surfaced instead of silently posting `@Name` as plain text.
 
+mod common;
+
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -14,13 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// Run `agent-config init --mcp` in `dir` with HOME and config redirected
 /// into the temp dir so nothing outside it is read or written.
 fn init_mcp(dir: &Path) -> std::process::Output {
-    Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE")
+    common::clickup_in(dir)
         .args(["agent-config", "init", "--mcp"])
         .output()
         .unwrap()
@@ -109,15 +105,11 @@ fn fixture_config(dir: &Path) {
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
     fixture_config(dir);
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "9001")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
@@ -225,11 +217,7 @@ fn mcp_call_with(
     let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":tool,"arguments":args}});
     let input = format!("{init}\n{call}\n");
-    let out = Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+    let out = common::clickup_in(dir)
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "9001")
@@ -684,16 +672,13 @@ fn init_mcp_repoints_a_native_entry_with_global_flags_before_mcp_serve() {
 fn init_mcp_new_file_respects_the_umask() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();
-    let bin = assert_cmd::cargo::cargo_bin("clickup-cli");
-    let out = std::process::Command::new("/bin/sh")
+    let bin = common::bin_path("clickup-cli");
+    let mut sh = std::process::Command::new("/bin/sh");
+    common::isolate(&mut sh, dir.path());
+    let out = sh
         .arg("-c")
         .arg("umask 027 && exec \"$0\" agent-config init --mcp")
         .arg(&bin)
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);

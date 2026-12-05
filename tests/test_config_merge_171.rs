@@ -8,6 +8,8 @@
 //! CLICKUP_CONFIG) are Unix-only: on Windows that location ignores env vars
 //! and would be the developer's real config.
 
+mod common;
+
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -17,24 +19,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const SECRET: &str = "pk_secret_fixture_171_ABCDEFGH";
 
 fn clickup(dir: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("APPDATA", dir.join("xdg"))
-        .env("CLICKUP_CONFIG", dir.join("config.toml"))
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_WORKSPACE")
-        .env_remove("CLICKUP_API_URL")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_OUTPUT")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_DRY_RUN")
-        .env_remove("CLICKUP_MCP_READ_ONLY")
-        .env_remove("CLICKUP_MCP_PROFILE");
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_CONFIG", dir.join("config.toml"));
     cmd
 }
 

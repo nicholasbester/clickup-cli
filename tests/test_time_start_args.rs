@@ -3,6 +3,8 @@
 //! subcommands' local `--start` (String). The pagination pair `--start` /
 //! `--start-id` is now scoped to the comment commands that actually use it.
 
+mod common;
+
 use assert_cmd::Command;
 use std::path::Path;
 use tempfile::TempDir;
@@ -10,13 +12,11 @@ use wiremock::matchers::{method, path as path_matcher, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 

@@ -78,6 +78,9 @@ impl TokenStorage {
 pub struct DefaultsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// Read per file by `lib.rs::config_output`, which names the file the
+    /// value came from in its warning; the merged config from
+    /// `load_optional` leaves it `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
 }
@@ -153,7 +156,9 @@ impl Config {
     /// a keychain marker), so a commit-safe, token-less project file can
     /// still set the workspace, output and `[git]` settings. `[oauth]` is
     /// global-only (`auth login` saves and reads it there), so a project
-    /// file's `[oauth]` is ignored.
+    /// file's `[oauth]` is ignored. `[defaults] output` is left `None`: the
+    /// binary reads it per file through `lib.rs::config_output`, so a merged
+    /// copy here would be dead.
     pub fn load_optional() -> Result<Option<Self>, CliError> {
         let global = Self::config_path()?;
         let mut oauth = OAuthAppConfig::default();
@@ -168,6 +173,7 @@ impl Config {
             .reduce(|higher, lower| higher.over(lower));
         Ok(merged.map(|mut config| {
             config.oauth = oauth;
+            config.defaults.output = None;
             config
         }))
     }
@@ -208,7 +214,8 @@ impl Config {
             },
             defaults: DefaultsConfig {
                 workspace_id: pick(self.defaults.workspace_id, lower.defaults.workspace_id),
-                output: pick(self.defaults.output, lower.defaults.output),
+                // Resolved from the raw layers by `lib.rs::config_output`.
+                output: None,
             },
             git: GitConfig {
                 enabled: self.git.enabled.or(lower.git.enabled),
@@ -395,7 +402,8 @@ mod tests {
         let merged = project.over(global);
         assert_eq!(merged.auth.token, "pk_global");
         assert_eq!(merged.defaults.workspace_id.as_deref(), Some("222"));
-        assert_eq!(merged.defaults.output.as_deref(), Some("json"));
+        // `[defaults] output` is resolved per file by lib.rs::config_output.
+        assert_eq!(merged.defaults.output, None);
         assert_eq!(merged.git.enabled, Some(false));
         assert_eq!(merged.git.verbose, Some(false));
         // [oauth] is global-only; load_optional restores it from the global file.
@@ -419,7 +427,7 @@ mod tests {
         let global = parse("[defaults]\nworkspace_id = '111'\noutput = 'csv'\n");
         let merged = project.over(global);
         assert_eq!(merged.defaults.workspace_id.as_deref(), Some("111"));
-        assert_eq!(merged.defaults.output.as_deref(), Some("csv"));
+        assert_eq!(merged.defaults.output, None);
     }
 
     #[test]

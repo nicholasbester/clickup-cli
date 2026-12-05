@@ -3,10 +3,10 @@
 //! auth/permission errors (401/403). Bad input — including unparseable
 //! invocations — is documented as exit code 1.
 
-use assert_cmd::Command;
+mod common;
 
-fn clickup() -> Command {
-    Command::cargo_bin("clickup-cli").unwrap()
+fn clickup() -> common::Isolated {
+    common::clickup()
 }
 
 #[test]
@@ -58,8 +58,7 @@ fn version_exits_0_on_stdout() {
 /// The short alias binary shares main.rs and must behave identically.
 #[test]
 fn clkup_unknown_subcommand_exits_1() {
-    Command::cargo_bin("clkup")
-        .unwrap()
+    common::bin("clkup")
         .arg("bogus-cmd")
         .assert()
         .code(1)

@@ -37,6 +37,7 @@ A local ClickUp token is useful for manual testing but not required for tests â€
 
 - **Keep changes focused.** One logical change per PR. Refactors go in separate PRs from feature work.
 - **Tests required for behavior changes.** Existing patterns live in `tests/test_*.rs`; mirror them.
+- **Spawn the binary through `tests/common`.** Add `mod common;` to the test file and build the command with `common::clickup_in(dir)` (you own the `TempDir`), `common::clickup()` (it owns one; use `.dir()` for its path), `common::bin("clkup")`, or `common::std_command_in` / `common::isolate` for a `std::process::Command` (a pty or a shell). Each sets `HOME`, `XDG_CONFIG_HOME` and `APPDATA` to the temp dir, runs in it, and removes every `CLICKUP_*` variable; add back only what the test needs (`CLICKUP_API_URL`, `CLICKUP_TOKEN`, `CLICKUP_CONFIG`, ...). `tests/test_env_isolation_196.rs` fails on a direct `cargo_bin` / `CARGO_BIN_EXE_*` spawn, and on a new `CLICKUP_*` variable missing from `common::CLICKUP_ENV_VARS`.
 - **No unrelated formatting or dependency bumps.** Dependabot handles deps; `cargo fmt` on touched lines only.
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `docs:`, `ci:`, `refactor:`, `test:`). Subject under ~70 chars.
 - **CI must pass** â€” build, test, `cargo deny check`, Alpine smoke-test all run automatically on push.

@@ -5,6 +5,8 @@
 //! current state and merge. Each case is checked for the CLI and its MCP
 //! twin against a local mock server.
 
+mod common;
+
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -13,16 +15,11 @@ use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("CLICKUP_API_URL", server.uri())
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "9001")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env("HOME", dir)
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 

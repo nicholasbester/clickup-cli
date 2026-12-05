@@ -9,6 +9,8 @@
 //! Related: `guest share-task` / `unshare-task` (CLI and MCP) strip `CU-` and
 //! send custom IDs with `custom_task_ids=true&team_id=<ws>`.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::path::Path;
@@ -34,18 +36,12 @@ fn git_init_with_branch(dir: &Path, branch: &str) {
 }
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join(".config"))
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("XDG_CONFIG_HOME", dir.join(".config"))
         .env("CLICKUP_CONFIG", dir.join("no-config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
-        .env("CLICKUP_WORKSPACE", "9001")
-        .env_remove("CLICKUP_GIT_DETECT")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_DRY_RUN")
-        .env_remove("CLICKUP_READ_ONLY");
+        .env("CLICKUP_WORKSPACE", "9001");
     cmd
 }
 

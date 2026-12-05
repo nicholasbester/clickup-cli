@@ -1,5 +1,7 @@
 //! Final union: previews, offset-based spacing and corrected mentions share
 //! actual CLI/MCP payloads. Only loopback HTTP and isolated fake credentials.
+mod common;
+
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -20,18 +22,11 @@ fn preview(mode: &str) -> Value {
     }
 }
 fn cli(dir: &TempDir, server: &MockServer, oauth: bool) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir.path())
-        .env("CLICKUP_CONFIG", dir.path().join("missing-config.toml"))
+    let mut cmd = common::clickup_in(dir.path());
+    cmd.env("CLICKUP_CONFIG", dir.path().join("missing-config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_WORKSPACE", "99")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_TASK_ID")
-        .env_remove("CLICKUP_TOKEN")
-        .env_remove("CLICKUP_OAUTH_TOKEN")
-        .env_remove("CLICKUP_MCP_PROFILE")
-        .env_remove("CLICKUP_MCP_GROUPS")
-        .env_remove("CLICKUP_MCP_TOOLS")
         .env(
             if oauth {
                 "CLICKUP_OAUTH_TOKEN"

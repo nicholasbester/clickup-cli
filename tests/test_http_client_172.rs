@@ -3,6 +3,8 @@
 //! status, `--timeout 0`, JSON errors under `json-compact`, and retries
 //! after transport errors.
 
+mod common;
+
 use assert_cmd::Command;
 use clickup_cli::client::{ClickUpClient, MAX_RATE_LIMIT_WAIT_SECS};
 use clickup_cli::error::CliError;
@@ -29,17 +31,13 @@ fn fast_client(base_url: &str, timeout_secs: u64) -> ClickUpClient {
 }
 
 fn clickup(dir: &Path, server: &MockServer) -> Command {
-    let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir)
+    let mut cmd = common::clickup_in(dir);
+    cmd.env("XDG_CONFIG_HOME", dir)
         .env("CLICKUP_CONFIG", dir.join("config.toml"))
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "9001")
-        .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_OUTPUT")
-        .env_remove("CLICKUP_TASK_ID");
+        .env("CLICKUP_GIT_DETECT", "0");
     cmd
 }
 
@@ -701,17 +699,13 @@ async fn write_body_read_timeout_says_applied() {
 fn transport_error_prints_no_status_zero() {
     let (url, _count) = hang_up_server();
     let dir = TempDir::new().unwrap();
-    let out = Command::cargo_bin("clickup-cli")
-        .unwrap()
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
+    let out = common::clickup_in(dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
         .env("CLICKUP_CONFIG", dir.path().join("config.toml"))
         .env("CLICKUP_API_URL", &url)
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "9001")
         .env("CLICKUP_GIT_DETECT", "0")
-        .env_remove("CLICKUP_OUTPUT")
         .args(["api", "POST", "/v2/list/1/task", "--body", "{}"])
         .output()
         .unwrap();
