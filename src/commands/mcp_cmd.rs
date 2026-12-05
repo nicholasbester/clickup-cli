@@ -71,7 +71,12 @@ pub async fn execute(command: McpCommands, cli: &crate::Cli) -> Result<(), CliEr
                 tools: tools.or_else(|| env_list("CLICKUP_MCP_TOOLS")),
                 exclude_tools: exclude_tools.or_else(|| env_list("CLICKUP_MCP_EXCLUDE_TOOLS")),
             };
-            let filter = Filter::resolve(raw).map_err(|e| CliError::ConfigError(e.to_string()))?;
+            // A bad --profile / --groups / --tools value is a usage error,
+            // not a missing token: no "run setup" hint (#175).
+            let filter = Filter::resolve(raw).map_err(|e| CliError::ClientError {
+                message: e.to_string(),
+                status: 0,
+            })?;
             let token = crate::commands::auth::resolve_token(cli)?;
             let options = crate::mcp::ServeOptions {
                 timeout: cli.timeout,
@@ -80,7 +85,10 @@ pub async fn execute(command: McpCommands, cli: &crate::Cli) -> Result<(), CliEr
             };
             crate::mcp::serve_with_options(filter, token, options)
                 .await
-                .map_err(|e| CliError::ConfigError(e.to_string()))
+                .map_err(|e| CliError::ClientError {
+                    message: e.to_string(),
+                    status: 0,
+                })
         }
     }
 }

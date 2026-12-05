@@ -325,7 +325,7 @@ By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this 
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
-| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` |
+| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` (109 tools: no destructive tools, and none that overwrite wholesale, change access, send data off-host, upload local files or mint credentials) |
 | `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses writes at the HTTP client layer. Because `CLICKUP_READ_ONLY=1` implies it, combining that env var with `--profile all`/`safe` is a startup error |
 | `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
@@ -359,7 +359,7 @@ Task-focused agent (task + comment + time groups only):
 }
 ```
 
-Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter.
+Filtered tools are rejected at `tools/call` as well as hidden from `tools/list`, so a misbehaving agent can't smuggle a destructive call past the filter. Tool arguments are type-checked against each tool's input schema before anything is sent, and an id-less `tools/call` (a JSON-RPC notification) is never executed. The full `safe` list and the protocol details are in the [MCP documentation](https://clickup-cli.com/mcp).
 
 The raw-request tool `clickup_api` can send any method (a `DELETE`, or a `POST .../merge`), so it is classed destructive: the `read` and `safe` profiles hide it entirely. A narrower `--exclude-tools`/`--exclude-groups` list does not constrain what it can reach; exclude `clickup_api` (or the `api` group) too.
 

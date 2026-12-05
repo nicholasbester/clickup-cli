@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use crate::mcp::classify::{classify, Class, ToolMeta, ALL_GROUPS};
+use crate::mcp::classify::{classify, excluded_from_safe, Class, ToolMeta, ALL_GROUPS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -34,6 +34,12 @@ impl Profile {
             (Profile::Safe, Class::Destructive) => false,
             (Profile::Safe, _) => true,
         }
+    }
+
+    /// Whether this profile exposes the named tool of the given class. The
+    /// `safe` profile also hides the write tools in `SAFE_EXCLUDED` (#175).
+    fn allows_tool(self, name: &str, class: Class) -> bool {
+        self.allows_class(class) && !(self == Profile::Safe && excluded_from_safe(name))
     }
 
     pub fn as_str(self) -> &'static str {
@@ -187,7 +193,7 @@ impl Filter {
         if let Some(tools) = &raw.tools {
             for t in tools {
                 if let Some(meta) = all_names.iter().find(|(n, _)| n == t).map(|(_, m)| m) {
-                    if !profile.allows_class(meta.class) {
+                    if !profile.allows_tool(t, meta.class) {
                         return Err(FilterError::ToolExcludedByProfile {
                             tool: t.clone(),
                             profile: profile_label.into(),
@@ -200,7 +206,7 @@ impl Filter {
         // 6. Build the allowed set via the pipeline.
         let mut allowed: HashSet<String> = all_names
             .iter()
-            .filter(|(_, m)| profile.allows_class(m.class))
+            .filter(|(n, m)| profile.allows_tool(n, m.class))
             .map(|(n, _)| n.clone())
             .collect();
 

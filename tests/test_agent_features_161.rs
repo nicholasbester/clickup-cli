@@ -942,7 +942,8 @@ async fn mcp_clickup_api_rejects_non_container_body() {
             resp["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("body must be a JSON object or array"),
+                // Rejected by the schema check before dispatch (#175).
+                .contains("body must be an object or an array"),
             "{resp}"
         );
     }
