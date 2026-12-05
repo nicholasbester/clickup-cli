@@ -13,17 +13,32 @@ pub enum CliError {
         message: String,
         resource_id: String,
     },
-    #[error("{message}")]
+    /// `Display` (used by MCP tool errors) appends the retry delay when known.
+    #[error("{message}{}", retry_suffix(.retry_after))]
     RateLimited {
         message: String,
         retry_after: Option<u64>,
     },
-    #[error("{message}")]
-    ServerError { message: String },
+    /// A 5xx response (`status` is the real code), or no usable response
+    /// such as a request timeout (`status` is `None`). `Display` (used by MCP
+    /// tool errors) appends the status when known.
+    #[error("{}", server_display(.message, .status))]
+    ServerError {
+        message: String,
+        status: Option<u16>,
+    },
     #[error("{0}")]
     ConfigError(String),
     #[error("{message}")]
     BranchDetect { message: String, hint: String },
+    /// A config file that exists but cannot be read or parsed. `malformed`
+    /// marks invalid TOML / non-UTF-8, which setup and login may replace.
+    #[error("{message}")]
+    ConfigFile {
+        message: String,
+        hint: String,
+        malformed: bool,
+    },
     /// The OAuth code exchange was answered with a non-2xx status. The code
     /// is single-use, so the hint is to authorize again, not to retry.
     #[error("{message}")]
@@ -32,7 +47,37 @@ pub enum CliError {
     IoError(#[from] std::io::Error),
 }
 
+fn retry_suffix(retry_after: &Option<u64>) -> String {
+    retry_after
+        .map(|s| format!(" (retry after {} seconds)", s))
+        .unwrap_or_default()
+}
+
+/// `message (HTTP 502)`; when the message ends with the write-state warning,
+/// the status goes before it: `message (HTTP 502) (the request was not ...)`.
+fn server_display(message: &str, status: &Option<u16>) -> String {
+    let Some(status) = status else {
+        return message.to_string();
+    };
+    let warning = crate::client::WRITE_STATE_UNKNOWN;
+    match message.strip_suffix(warning) {
+        Some(head) => format!("{} (HTTP {}){}", head, status, warning),
+        None => format!("{} (HTTP {})", message, status),
+    }
+}
+
 impl CliError {
+    /// The message without the status / retry suffix that `Display` adds;
+    /// the CLI prints those as separate lines or JSON fields.
+    pub fn message(&self) -> String {
+        match self {
+            CliError::RateLimited { message, .. } | CliError::ServerError { message, .. } => {
+                message.clone()
+            }
+            other => other.to_string(),
+        }
+    }
+
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::ClientError { .. } => 1,
@@ -43,6 +88,7 @@ impl CliError {
             CliError::ServerError { .. } => 5,
             CliError::ConfigError(_) => 1,
             CliError::BranchDetect { .. } => 1,
+            CliError::ConfigFile { .. } => 1,
             CliError::OAuthExchange { status, .. } => match status {
                 401 | 403 => 2,
                 404 => 3,
@@ -55,17 +101,21 @@ impl CliError {
     }
 
     pub fn print(&self, output_mode: &str) {
-        if output_mode == "json" {
-            let json = serde_json::json!({
+        if crate::output::is_json_mode(output_mode) {
+            let mut json = serde_json::json!({
                 "error": true,
-                "message": self.to_string(),
+                "message": self.message(),
                 "exit_code": self.exit_code(),
                 "hint": self.hint(),
             });
+            // Status 0 marks "no HTTP response", not a status.
+            if let Some(status) = self.status().filter(|s| *s != 0) {
+                json["status"] = serde_json::json!(status);
+            }
             eprintln!("{}", serde_json::to_string_pretty(&json).unwrap());
         } else {
-            eprintln!("Error: {}", self);
-            if let Some(status) = self.status() {
+            eprintln!("Error: {}", self.message());
+            if let Some(status) = self.status().filter(|s| *s != 0) {
                 eprintln!("  Status:  {}", status);
             }
             if let Some(hint) = self.hint() {
@@ -81,7 +131,7 @@ impl CliError {
             CliError::Forbidden { .. } => Some(403),
             CliError::NotFound { .. } => Some(404),
             CliError::RateLimited { .. } => Some(429),
-            CliError::ServerError { .. } => Some(500),
+            CliError::ServerError { status, .. } => *status,
             CliError::OAuthExchange { status, .. } => Some(*status),
             _ => None,
         }
@@ -118,6 +168,9 @@ impl CliError {
             CliError::RateLimited { retry_after, .. } => {
                 retry_after.map(|s| format!("Rate limited. Retry after {} seconds", s))
             }
+            CliError::ServerError { status: None, .. } => {
+                Some("No usable response from ClickUp (the request timed out or the response was incomplete). --timeout applies to each attempt: try again or raise it; after a failed write, first check whether the change was applied.".into())
+            }
             CliError::ServerError { .. } => {
                 Some("ClickUp server error. Try again in a few seconds; after a failed write, first check whether the change was applied.".into())
             }
@@ -125,6 +178,7 @@ impl CliError {
                 Some("Run 'clickup-cli setup' for a personal token or 'clickup-cli auth login' for OAuth".into())
             }
             CliError::BranchDetect { hint, .. } => Some(hint.clone()),
+            CliError::ConfigFile { hint, .. } => Some(hint.clone()),
             CliError::OAuthExchange { .. } => Some(
                 "Authorization codes are single-use: run 'clickup-cli auth login' again, or get a new code before repeating 'auth oauth-token'".into(),
             ),
