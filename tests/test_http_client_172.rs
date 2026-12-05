@@ -453,7 +453,8 @@ async fn json_compact_workspace_plan_is_json() {
         .unwrap();
     assert!(out.status.success());
     let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(body["plan_name"], "Business");
+    // json-compact is the compact row (#174), not the raw object.
+    assert_eq!(body[0]["plan_name"], "Business");
 }
 
 #[tokio::test]

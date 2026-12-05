@@ -125,7 +125,9 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
         WorkspaceCommands::Plan => {
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/plan", ws_id)).await?;
-            if crate::output::is_json_mode(&cli.output) {
+            // Raw response only for `json`; json-compact gets the compact
+            // row like every other command (#174).
+            if cli.output == "json" {
                 crate::output::print_json(&resp);
             } else {
                 // The API answers `{plan_id: <integer>, plan_name: "..."}`.
