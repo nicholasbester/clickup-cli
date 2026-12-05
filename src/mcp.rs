@@ -2546,8 +2546,14 @@ async fn call_tool(
             "note": "No writes were sent; reads still ran.",
             "requests": plan,
         });
-        if let Err(e) = &result {
-            out["error_after_plan"] = json!(e);
+        match &result {
+            Err(e) => out["error_after_plan"] = json!(e),
+            // Keep a tool's warning (e.g. unresolved @mentions, #177).
+            Ok(v) => {
+                if let Some(w) = v.get("warning") {
+                    out["warning"] = w.clone();
+                }
+            }
         }
         return tool_result(out.to_string());
     }

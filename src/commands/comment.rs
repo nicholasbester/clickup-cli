@@ -175,12 +175,21 @@ pub(crate) async fn comment_body_enriched(
     if text.contains('@') {
         match mention_users(client, workspace_id).await {
             Ok(users) => body = crate::markdown_ops::apply_mentions_to_body(body, &users),
-            Err(e) => {
+            // Only warn when there is a text mention the lookup would have
+            // resolved: not for email addresses, nor when the only mentions
+            // are `[@Name](user:id)` links, which need no lookup.
+            Err(e) if crate::markdown_ops::has_text_mention_candidate(&body) => {
+                let mut err = e.to_string();
+                if err.chars().count() > 200 {
+                    err = format!("{}…", err.chars().take(200).collect::<String>());
+                }
                 warning = Some(format!(
-                    "could not load workspace members to resolve @mentions ({e}); \
-                     any @Name in the text is sent as plain text and notifies nobody"
+                    "could not load workspace members ({err}); @Name, @id and <@id> text \
+                     mentions were not resolved and will notify nobody \
+                     ([@Name](user:id) links are unaffected)"
                 ))
             }
+            Err(_) => {}
         }
     }
     (body, warning)
