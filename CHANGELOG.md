@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- HTTP client error handling (#172). Uploads now share the status mapping of other requests: a 403 exits 2 with the plan hint, a 429 is retried once, and a `{"message": …}` error body is shown instead of "HTTP 400". The 429 wait for `X-RateLimit-Reset` is capped at 60 seconds: a later reset fails at once with exit 4 instead of blocking (under `mcp serve`, every other tool call too), and rate-limit errors now carry the `Retry after N seconds` hint. Server errors report their real status (a 502 printed `Status: 500`). `--timeout 0`, which made every request time out before it was sent, is rejected. `--output json-compact` now prints errors as JSON like `--output json`, and `workspace plan`, `acl update`, `task time-in-status`, `shared list` and plain status messages print JSON under it. GETs (and the read-only `audit-log query` POST) are retried with the 1/2/4-second backoff after a transport error (timeout, refused or dropped connection); a write is retried only when the connection could not be opened, so nothing was sent. A request timeout now exits 5 instead of 1.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

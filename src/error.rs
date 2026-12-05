@@ -18,8 +18,13 @@ pub enum CliError {
         message: String,
         retry_after: Option<u64>,
     },
+    /// A 5xx response (`status` is the real code) or a request timeout
+    /// (`status` is `None`).
     #[error("{message}")]
-    ServerError { message: String },
+    ServerError {
+        message: String,
+        status: Option<u16>,
+    },
     #[error("{0}")]
     ConfigError(String),
     #[error("{message}")]
@@ -55,7 +60,7 @@ impl CliError {
     }
 
     pub fn print(&self, output_mode: &str) {
-        if output_mode == "json" {
+        if crate::output::is_json_mode(output_mode) {
             let json = serde_json::json!({
                 "error": true,
                 "message": self.to_string(),
@@ -81,7 +86,7 @@ impl CliError {
             CliError::Forbidden { .. } => Some(403),
             CliError::NotFound { .. } => Some(404),
             CliError::RateLimited { .. } => Some(429),
-            CliError::ServerError { .. } => Some(500),
+            CliError::ServerError { status, .. } => *status,
             CliError::OAuthExchange { status, .. } => Some(*status),
             _ => None,
         }

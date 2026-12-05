@@ -1146,7 +1146,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/{}/time_in_status{}", task.id, q))
                     .await?;
-                if cli.output == "json" {
+                if crate::output::is_json_mode(&cli.output) {
                     crate::output::print_json(&resp);
                 } else {
                     // Print status durations
@@ -1208,7 +1208,7 @@ pub async fn execute(command: TaskCommands, cli: &Cli) -> Result<(), CliError> {
                 let resp = client
                     .get(&format!("/v2/task/bulk_time_in_status/task_ids?{}", query))
                     .await?;
-                if cli.output == "json" {
+                if crate::output::is_json_mode(&cli.output) {
                     crate::output::print_json(&resp);
                 } else {
                     // Print per-task summary

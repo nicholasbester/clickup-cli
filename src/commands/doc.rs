@@ -322,6 +322,7 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
                 .and_then(|u| u.as_str())
                 .ok_or_else(|| CliError::ServerError {
                     message: "Upload succeeded but the response contained no attachment URL".into(),
+                    status: None,
                 })?
                 .to_string();
             let alt = alt.unwrap_or_else(|| {

@@ -460,7 +460,9 @@ Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clic
 | 2 | Auth/permission error (401, 403) |
 | 3 | Not found (404) |
 | 4 | Rate limited (429) |
-| 5 | Server error (5xx) |
+| 5 | Server error (5xx) or request timeout |
+
+Retries: a GET (and the read-only `audit-log query` POST) is retried up to 3 times with 1/2/4-second backoff after a 5xx or a transport error (timeout, refused connection, dropped connection). A write is never replayed after a 5xx or once the request may have reached ClickUp; it is retried only when the connection could not be opened (nothing was sent). A 429 is retried once for every method, uploads included, after waiting for `X-RateLimit-Reset`; if the reset is more than 60 seconds away the command fails at once with exit 4 and a `Retry after N seconds` hint. A request timeout exits 5; the error status line shows the real 5xx code. Under `--output json` or `json-compact`, errors are printed to stderr as JSON.
 
 ## Related projects
 

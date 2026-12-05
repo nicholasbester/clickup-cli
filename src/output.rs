@@ -4,6 +4,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Every `--output` mode the CLI accepts.
 pub const OUTPUT_MODES: &[&str] = &["table", "json", "json-compact", "csv", "tsv"];
 
+/// Whether `mode` emits JSON (`json` or `json-compact`): errors and
+/// non-tabular results must then be JSON too.
+pub fn is_json_mode(mode: &str) -> bool {
+    matches!(mode, "json" | "json-compact")
+}
+
 /// Number of writes the CLI's `--dry-run` printed as plan entries instead of
 /// sending. While non-zero, command result rendering is suppressed: the
 /// response is synthetic, so a table of `-` cells would only mislead.
@@ -153,7 +159,7 @@ impl OutputConfig {
         if results_suppressed() {
             return;
         }
-        if self.mode == "json" {
+        if is_json_mode(&self.mode) {
             println!("{}", serde_json::json!({ "message": message }));
         } else {
             println!("{}", message);
