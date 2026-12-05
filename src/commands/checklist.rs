@@ -72,6 +72,39 @@ pub enum ChecklistCommands {
     },
 }
 
+/// Pick the item `add-item` just created out of the checklist ClickUp
+/// returns (the endpoint answers with the whole checklist, not the item,
+/// #174). Matches on `name`, preferring the newest `date_created` so an
+/// older item with the same text is not reported; nested `children` are
+/// searched too. `None` when no item matches.
+pub(crate) fn find_added_item(
+    checklist: &serde_json::Value,
+    name: &str,
+) -> Option<serde_json::Value> {
+    fn walk<'a>(items: &'a [serde_json::Value], name: &str, out: &mut Vec<&'a serde_json::Value>) {
+        for item in items {
+            if item.get("name").and_then(|v| v.as_str()) == Some(name) {
+                out.push(item);
+            }
+            if let Some(children) = item.get("children").and_then(|c| c.as_array()) {
+                walk(children, name, out);
+            }
+        }
+    }
+    let created = |item: &serde_json::Value| -> i64 {
+        match item.get("date_created") {
+            Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
+            Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
+            _ => 0,
+        }
+    };
+    let items = checklist.get("items")?.as_array()?;
+    let mut matches = Vec::new();
+    walk(items, name, &mut matches);
+    // max_by_key keeps the last of equal keys, i.e. the later item.
+    matches.into_iter().max_by_key(|i| created(i)).cloned()
+}
+
 pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
     let client = ClickUpClient::from_cli(&token, cli)?;
@@ -121,7 +154,14 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
                 .post(&format!("/v2/checklist/{}/checklist_item", id), &body)
                 .await?;
             let checklist = resp.get("checklist").cloned().unwrap_or(resp);
-            output.print_single(&checklist, &["id", "name"], "id");
+            // Print the new item (its id feeds update-item/delete-item), not
+            // the parent checklist (#174).
+            match find_added_item(&checklist, &name) {
+                Some(item) => {
+                    output.print_single(&item, &["id", "name", "resolved", "assignee"], "id")
+                }
+                None => output.print_single(&checklist, &["id", "name"], "id"),
+            }
             Ok(())
         }
         ChecklistCommands::UpdateItem {

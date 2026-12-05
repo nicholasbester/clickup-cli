@@ -100,7 +100,7 @@ it out of shell history; it is never printed. `-q` prints just the token.
 ```bash
 clickup-cli workspace list     # List workspaces
 clickup-cli workspace seats    # Show seat usage
-clickup-cli workspace plan     # Show current plan
+clickup-cli workspace plan     # Show current plan (plan_name, plan_id; honours --output)
 ```
 
 ```
@@ -294,6 +294,8 @@ clickup-cli checklist add-item <ID> --name NAME [--assignee USER_ID]
 clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true|false]] [--assignee USER_ID] [--parent ITEM_ID]
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
+
+`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`.
 
 ---
 
@@ -529,6 +531,8 @@ clickup-cli doc edit-page <DOC_ID> <PAGE_ID> --content TEXT [--mode replace|appe
 clickup-cli doc embed-image <DOC_ID> <PAGE_ID> <FILE> [--via-task TASK_ID] [--alt TEXT] [--mode append|prepend]
 ```
 
+`doc pages` lists subpages too: the page tree is flattened depth-first, with a `parent_page_id` column. `doc list` / `get` / `create` show `public` (ClickUp has no `visibility` field on docs).
+
 `create`: `--parent-type` and `--parent-id` must be given together (the type is sent as its number: SPACE=4, FOLDER=5, LIST=6, EVERYTHING=7, WORKSPACE=12; the number itself is also accepted). `--visibility` is case-insensitive and sent uppercase. `pages` lists page metadata via `/page_listing`; `--content` switches to `/pages`, which returns page bodies. `--max-depth` applies to both.
 
 `embed-image` uploads a local image and embeds it inline in a doc page. The ClickUp API has no doc-level upload, so the image is stored as an attachment on a host task (`--via-task`, auto-detected from the current git branch like other task-scoped commands) and referenced from the page as `![alt](url)` markdown, which ClickUp converts into a native inline image block. `--alt` defaults to the file name. `--mode` is `append` (default) or `prepend`; `replace` is intentionally unsupported — use `edit-page` to rewrite a page. Output shows the CDN url, page_id, and mode; `-q` prints just the URL.
@@ -598,7 +602,7 @@ clickup-cli group delete <ID>
 ## role (Enterprise)
 
 ```bash
-clickup-cli role list
+clickup-cli role list    # id, name, inherited_role (the built-in role it extends)
 ```
 
 ---

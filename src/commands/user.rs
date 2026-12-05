@@ -70,8 +70,8 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .post(&format!("/v2/team/{}/user", ws_id), &body)
                 .await?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            let user = member.get("user").cloned().unwrap_or(member);
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            let user = crate::output::unwrap_member_user(resp, "member", Some(&email));
             output.print_single(&user, USER_FIELDS, "id");
             Ok(())
         }

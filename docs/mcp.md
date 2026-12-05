@@ -229,7 +229,10 @@ Argument notes:
 - `chat_dm`: `user_ids` are strings (numbers are accepted and stringified).
 - `chat_message_send`: `type` is `message` (default) or `post`.
 - `doc_create`: `parent` needs both `id` (string) and `type` (integer: 4=space, 5=folder, 6=list, 7=everything, 12=workspace); `visibility` is `PUBLIC`, `PRIVATE`, `PERSONAL`, or `HIDDEN`.
-- `doc_pages`: `content: true` reads `/pages` (page bodies); otherwise `/page_listing` (metadata).
+- `doc_pages`: `content: true` reads `/pages` and returns each page's `content`; otherwise `/page_listing` (metadata). Subpages are included: the tree is flattened depth-first and each subpage carries `parent_page_id`.
+- `task_get`: besides the flat fields, returns `parent` (when set), `tags` (names), `checklists` (`id`, `name`, `items[]` with `id`, `name`, `resolved`, `parent`), `custom_fields` that hold a value (`id`, `name`, `type`, raw `value`), and `subtasks` when `include_subtasks: true`.
+- `checklist_add_item`: returns the new item (`id`, `name`, `resolved`, `assignee`), not the whole checklist.
+- `user_get` / `guest_get` / `user_invite` / `guest_invite`: return the user's `id`, `username`, `email`, `role` (and `custom_role` when set).
 - `webhook_create`: `space_id` / `folder_id` / `list_id` are numeric (a numeric string is accepted); `task_id` is a string.
 - `view_create`: `scope` must be `team`, `space`, `folder`, or `list`.
 - `tag_update`: without both `tag_fg` and `tag_bg`, the tag is looked up (exact name first, then case-insensitively) to keep its current colours and name, and its stored name is used in the request path; an unknown tag is a tool error.

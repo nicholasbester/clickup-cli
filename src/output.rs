@@ -173,6 +173,42 @@ pub fn unwrap_key(resp: serde_json::Value, key: &str) -> serde_json::Value {
     }
 }
 
+/// Return the `user` object from a workspace member/guest response, so the
+/// `id`/`username`/`email`/`role` columns resolve (#174). Handles every
+/// shape the spec documents:
+///
+/// - `{member: {user: {...}}}` / `{guest: {user: {...}}}` (get, update,
+///   share/unshare) — unwrap `wrapper_key`, then `user`;
+/// - `{team: {members: [{user: {...}}, ...]}}` (user and guest invite) —
+///   pick the member whose email matches `email`, else the last member.
+///
+/// Anything else comes back unchanged.
+pub fn unwrap_member_user(
+    resp: serde_json::Value,
+    wrapper_key: &str,
+    email: Option<&str>,
+) -> serde_json::Value {
+    if let Some(members) = resp
+        .get("team")
+        .and_then(|t| t.get("members"))
+        .and_then(|m| m.as_array())
+    {
+        let by_email = email.and_then(|e| {
+            members.iter().find(|m| {
+                m.get("user")
+                    .and_then(|u| u.get("email"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case(e))
+            })
+        });
+        if let Some(member) = by_email.or_else(|| members.last()) {
+            return unwrap_key(member.clone(), "user");
+        }
+        return resp;
+    }
+    unwrap_key(unwrap_key(resp, wrapper_key), "user")
+}
+
 /// Webhook objects report their state as `health.status`, not a top-level
 /// `status`; copy it up so the `status` column is populated.
 pub fn normalize_webhook(mut webhook: serde_json::Value) -> serde_json::Value {

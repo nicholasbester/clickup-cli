@@ -1399,7 +1399,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_checklist_add_item",
-            "description": "Append a new item to an existing ClickUp checklist on a task. The item starts unresolved. To edit or resolve items use clickup_checklist_update_item; to remove them use clickup_checklist_delete_item. Returns the updated checklist object (with all items).",
+            "description": "Append a new item to an existing ClickUp checklist on a task. The item starts unresolved. To edit or resolve items use clickup_checklist_update_item; to remove them use clickup_checklist_delete_item. Returns the new item (id, name, resolved, assignee); pass its id as item_id to those tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2518,6 +2518,90 @@ pub fn compact_custom_fields(fields: &[Value]) -> Value {
     Value::Array(compacted)
 }
 
+/// Add the parts of a task that `clickup_task_get`'s flat projection would
+/// drop or mangle (#174): `tags` (names), `checklists` (with item IDs, for
+/// the checklist item tools), `custom_fields` that hold a value (raw value
+/// kept), and `subtasks` when they were requested. Each key appears only
+/// when the task has something to show.
+fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subtasks: bool) {
+    let array = |key: &str| {
+        task.get(key)
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+    };
+
+    if let Some(tags) = array("tags") {
+        let names: Vec<Value> = tags.iter().filter_map(|t| t.get("name").cloned()).collect();
+        out.insert("tags".into(), Value::Array(names));
+    }
+
+    if let Some(checklists) = array("checklists") {
+        fn items(list: &[Value], seen: &mut Vec<String>, out: &mut Vec<Value>) {
+            for item in list {
+                let id = flatten_value(item.get("id"));
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id.clone());
+                let mut entry = json!({
+                    "id": id,
+                    "name": flatten_value(item.get("name")),
+                    "resolved": item.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false),
+                });
+                if let Some(parent) = item.get("parent").filter(|p| !p.is_null()) {
+                    entry["parent"] = json!(flatten_value(Some(parent)));
+                }
+                out.push(entry);
+                if let Some(children) = item.get("children").and_then(|c| c.as_array()) {
+                    items(children, seen, out);
+                }
+            }
+        }
+        let compacted: Vec<Value> = checklists
+            .iter()
+            .map(|c| {
+                let mut list = Vec::new();
+                if let Some(raw) = c.get("items").and_then(|i| i.as_array()) {
+                    items(raw, &mut Vec::new(), &mut list);
+                }
+                json!({
+                    "id": flatten_value(c.get("id")),
+                    "name": flatten_value(c.get("name")),
+                    "items": list,
+                })
+            })
+            .collect();
+        out.insert("checklists".into(), Value::Array(compacted));
+    }
+
+    if let Some(fields) = array("custom_fields") {
+        let set: Vec<Value> = fields
+            .iter()
+            .filter_map(|f| {
+                let value = f.get("value").filter(|v| !v.is_null())?;
+                Some(json!({
+                    "id": flatten_value(f.get("id")),
+                    "name": flatten_value(f.get("name")),
+                    "type": flatten_value(f.get("type")),
+                    "value": value,
+                }))
+            })
+            .collect();
+        if !set.is_empty() {
+            out.insert("custom_fields".into(), Value::Array(set));
+        }
+    }
+
+    if subtasks {
+        if let Some(list) = array("subtasks") {
+            out.insert(
+                "subtasks".into(),
+                compact_items(list, &["id", "custom_id?", "name", "status", "assignees"]),
+            );
+        }
+    }
+}
+
 // ── Tool execution ────────────────────────────────────────────────────────────
 
 async fn call_tool(
@@ -2802,11 +2886,16 @@ async fn dispatch_tool(
                 "assignees",
                 "due_date",
                 "description",
+                "parent?",
             ];
             if include_markdown {
                 fields.push("markdown_description");
             }
-            Ok(compact_items(&[resp], &fields))
+            let mut out = compact_items(std::slice::from_ref(&resp), &fields);
+            if let Some(obj) = out.get_mut(0).and_then(|o| o.as_object_mut()) {
+                task_get_extras(&resp, obj, include_subtasks);
+            }
+            Ok(out)
         }
 
         "clickup_task_create" => {
@@ -3331,7 +3420,14 @@ async fn dispatch_tool(
                 .and_then(|p| p.as_array())
                 .cloned()
                 .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
-            Ok(compact_items(&pages, &["id", "name"]))
+            // Flatten the tree so subpage IDs are reachable, and keep the
+            // content the caller asked for (#174).
+            let pages = crate::commands::doc::flatten_doc_pages(&pages);
+            let mut fields = vec!["id", "name", "parent_page_id?"];
+            if content {
+                fields.push("content?");
+            }
+            Ok(compact_items(&pages, &fields))
         }
 
         "clickup_tag_list" => {
@@ -4650,8 +4746,16 @@ async fn dispatch_tool(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            let item = resp.get("checklist").cloned().unwrap_or(resp);
-            Ok(compact_items(&[item], &["id", "name"]))
+            let checklist = resp.get("checklist").cloned().unwrap_or(resp);
+            // The API returns the whole checklist; report the new item so
+            // its id can feed update_item/delete_item (#174).
+            match crate::commands::checklist::find_added_item(&checklist, name) {
+                Some(item) => Ok(compact_items(
+                    &[item],
+                    &["id", "name", "resolved", "assignee"],
+                )),
+                None => Ok(compact_items(&[checklist], &["id", "name"])),
+            }
         }
 
         "clickup_checklist_update_item" => {
@@ -4715,8 +4819,11 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/user/{}", team_id, user_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            Ok(compact_items(&[member], &["user", "role"]))
+            let user = crate::output::unwrap_member_user(resp, "member", None);
+            Ok(compact_items(
+                &[user],
+                &["id", "username", "email", "role", "custom_role?"],
+            ))
         }
 
         "clickup_workspace_seats" => {
@@ -4951,8 +5058,11 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/guest/{}", team_id, guest_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            Ok(compact_items(&[guest], &["user", "role"]))
+            let user = crate::output::unwrap_member_user(resp, "guest", None);
+            Ok(compact_items(
+                &[user],
+                &["id", "username", "email", "role", "custom_role?"],
+            ))
         }
 
         "clickup_task_time_in_status" => {
@@ -5325,7 +5435,7 @@ async fn dispatch_tool(
                 &cargs,
                 client,
                 &["data"],
-                &["reaction", "user", "date"],
+                &["reaction", "user_id", "date"],
                 |cursor| match cursor {
                     Some(c) => format!(
                         "/v3/workspaces/{}/chat/messages/{}/reactions?cursor={}",
@@ -5629,8 +5739,8 @@ async fn dispatch_tool(
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            let user = guest.get("user").cloned().unwrap_or(guest);
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            let user = crate::output::unwrap_member_user(resp, "guest", Some(email));
             Ok(compact_items(&[user], &["id", "email"]))
         }
 
@@ -5805,8 +5915,8 @@ async fn dispatch_tool(
                 .post(&format!("/v2/team/{}/user", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            let user = member.get("user").cloned().unwrap_or(member);
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            let user = crate::output::unwrap_member_user(resp, "member", Some(email));
             Ok(compact_items(&[user], &["id", "username", "email"]))
         }
 

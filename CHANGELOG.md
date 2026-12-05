@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Commands and MCP tools that printed `-` or dropped data because they read the wrong level of ClickUp's response (#174). `guest get`/`update`/`invite`/`share-*` and `user invite` now show the user's id, username, email and role (invites read `team.members[]`, picking the invited email); MCP `clickup_user_get`/`clickup_guest_get` return `id`, `username`, `email`, `role`, `custom_role`, and `clickup_user_invite`/`clickup_guest_invite` return the invited user. `workspace plan` reads the integer `plan_id` and `plan_name` and honours `--output` (it always printed `Plan: -`; table output is now a `plan_name`/`plan_id` table). `checklist add-item` and `clickup_checklist_add_item` return the new item (its id feeds update/delete-item) instead of the checklist. `doc pages` and `clickup_doc_pages` list subpages (flattened, with `parent_page_id`), and the MCP tool returns `content` when asked. `clickup_task_get` now returns `subtasks` (with `include_subtasks`), `parent`, `tags`, `checklists` with item ids, and set `custom_fields`. Columns that never existed in the API are replaced: docs show `public` (not `visibility`), chat reactions `user_id` (not `user`), and `role list` `inherited_role` (not `custom`).
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

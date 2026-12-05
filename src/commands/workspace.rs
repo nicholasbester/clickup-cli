@@ -124,12 +124,10 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
             if cli.output == "json" {
                 crate::output::print_json(&resp);
             } else {
-                let plan_name = resp
-                    .get("plan_id")
-                    .or_else(|| resp.get("plan_name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-");
-                println!("Plan: {}", plan_name);
+                // The API answers `{plan_id: <integer>, plan_name: "..."}`.
+                // An earlier version read `plan_id` as a string, always
+                // printed `Plan: -`, and ignored --output (#174).
+                output.print_single(&resp, &["plan_name", "plan_id"], "plan_name");
             }
             Ok(())
         }
