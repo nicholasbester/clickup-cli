@@ -89,7 +89,7 @@ const EXCLUDED_TECH_TOKENS: &[(&str, &[&str])] = &[
 
 /// Is this branch match a technical token rather than a task ID? `CVE-<year>`
 /// is excluded for any number (a CVE ID always starts with a year), and
-/// `ES-5`, `ES-6`, `ES-2015`..`ES-2025` are ECMAScript editions.
+/// `ES-5`, `ES-6`, `ES-2015`..`ES-2099` are ECMAScript editions (every 4-digit year from 2015).
 fn is_tech_token(prefix: &str, number: &str) -> bool {
     if prefix == "CVE" {
         return true;
@@ -98,7 +98,7 @@ fn is_tech_token(prefix: &str, number: &str) -> bool {
         return matches!(number, "5" | "6")
             || number
                 .parse::<u32>()
-                .is_ok_and(|n| (2015..=2025).contains(&n) && number.len() == 4);
+                .is_ok_and(|n| (2015..=2099).contains(&n) && number.len() == 4);
     }
     EXCLUDED_TECH_TOKENS
         .iter()
@@ -351,6 +351,18 @@ fn no_task_id_error(allow_branch: bool) -> CliError {
             hint: "Pass the task ID explicitly.".into(),
         };
     }
+    // `detect_enabled` never fails: an unreadable config falls back to the
+    // default (enabled).
+    if !detect_enabled() {
+        return CliError::BranchDetect {
+            message: "No task ID provided, and git branch auto-detect is disabled \
+                      (CLICKUP_GIT_DETECT=0/false or [git] enabled = false in config)."
+                .into(),
+            hint: "Pass the task ID explicitly or set CLICKUP_TASK_ID; to re-enable branch \
+                   detection, unset CLICKUP_GIT_DETECT and remove [git] enabled = false."
+                .into(),
+        };
+    }
     match current_branch() {
         Some(b) => match first_excluded_match(&b) {
             Some(skipped) => CliError::BranchDetect {
@@ -543,6 +555,8 @@ mod tests {
             "CVE-2024-1234-patch",
             "ES-2020-target",
             "MD-5-hash",
+            "ES-2026-target",
+            "ES-2099-target",
         ] {
             assert_eq!(extract(b), None, "{b} should not resolve");
         }

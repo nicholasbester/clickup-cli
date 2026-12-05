@@ -224,11 +224,50 @@ async fn branch_bug_prefix_still_excluded() {
         .stderr(predicates::str::contains("CLICKUP_TASK_ID=BUG-12"));
 }
 
+#[tokio::test]
+async fn detect_disabled_error_says_so_not_exclusion() {
+    // Branch has an excluded match, but detection is off: the error must say
+    // detection is disabled, not blame the exclusion list.
+    let dir = TempDir::new().unwrap();
+    git_init_with_branch(dir.path(), "BUG-12-crash");
+    let server = MockServer::start().await;
+
+    clickup(dir.path(), &server)
+        .env("CLICKUP_GIT_DETECT", "0")
+        .args(["task", "get"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("auto-detect is disabled"))
+        .stderr(predicates::str::contains("unset CLICKUP_GIT_DETECT"))
+        .stderr(predicates::str::contains("ignored on purpose").not());
+}
+
+#[tokio::test]
+async fn detect_disabled_in_config_error_says_so() {
+    let dir = TempDir::new().unwrap();
+    git_init_with_branch(dir.path(), "feat/CU-abc123-foo");
+    let cfg = dir.path().join("cfg.toml");
+    std::fs::write(&cfg, "[git]\nenabled = false\n").unwrap();
+    let server = MockServer::start().await;
+
+    clickup(dir.path(), &server)
+        .env("CLICKUP_CONFIG", &cfg)
+        .args(["task", "get"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("auto-detect is disabled"));
+}
+
 // ── 3. tech tokens in branch names are not custom IDs ───────────────────────
 
 #[tokio::test]
 async fn tech_token_branches_do_not_resolve() {
-    for branch in ["UTF-8-fix", "HTTP-2-support", "SHA-256-check"] {
+    for branch in [
+        "UTF-8-fix",
+        "HTTP-2-support",
+        "SHA-256-check",
+        "ES-2026-target",
+    ] {
         let dir = TempDir::new().unwrap();
         git_init_with_branch(dir.path(), branch);
         let server = MockServer::start().await;
