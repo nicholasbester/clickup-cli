@@ -1097,7 +1097,9 @@ fn usage_errors_are_one_json_line() {
         json!("unexpected argument '--bogus' found")
     );
     let hint = lines[0]["hint"].as_str().unwrap();
-    assert!(hint.contains("Usage: clickup-cli task get"), "{hint}");
+    // clap names the binary as invoked (`clickup-cli.exe` on Windows).
+    assert!(hint.contains("Usage: clickup-cli"), "{hint}");
+    assert!(hint.contains(" task get"), "{hint}");
     assert!(hint.contains("--help"), "{hint}");
 
     let mut cmd = common::clickup_in(dir.path());
@@ -1132,7 +1134,9 @@ fn usage_errors_are_one_json_line() {
         json!("the following required arguments were not provided:\n  --list <LIST>")
     );
     let hint = lines[0]["hint"].as_str().unwrap();
-    assert!(hint.starts_with("Usage: clickup-cli task create"), "{hint}");
+    // clap names the binary as invoked (`clickup-cli.exe` on Windows).
+    assert!(hint.starts_with("Usage: clickup-cli"), "{hint}");
+    assert!(hint.contains(" task create"), "{hint}");
     assert!(!hint.contains("required arguments"), "{hint}");
     assert_eq!(stderr_of(&out).lines().count(), 1);
 
