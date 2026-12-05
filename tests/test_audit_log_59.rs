@@ -1342,8 +1342,9 @@ async fn full_unsortable_page_without_progress_stops_on_repeat() {
     assert_eq!(p["truncated"], json!(true), "{p}");
 }
 
-/// Any pagination block carries the assumed direction; a bare call and a
-/// limit-only MCP call send none.
+/// Any pagination block carries the assumed direction, including an MCP
+/// call with only `limit` (its envelope has a resume hint); a bare call
+/// sends none.
 #[tokio::test]
 async fn assumed_direction_is_sent_with_any_pagination_block() {
     let dir = TempDir::new().unwrap();
@@ -1368,7 +1369,7 @@ async fn assumed_direction_is_sent_with_any_pagination_block() {
         vec![
             body(json!({})),
             before_t9.clone(),
-            body(json!({})),
+            body(json!({"pageDirection": "before"})),
             before_t9
         ]
     );
