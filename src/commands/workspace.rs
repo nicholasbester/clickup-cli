@@ -95,16 +95,17 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0)
                 };
-                let items = vec![serde_json::json!({
+                // One summary row, not a list: `--limit` must not blank it.
+                let item = serde_json::json!({
                     "filled_seats": seat("members", "filled_members_seats"),
                     "total_seats": seat("members", "total_member_seats"),
                     "empty_seats": seat("members", "empty_member_seats"),
                     "filled_guest_seats": seat("guests", "filled_guest_seats"),
                     "total_guest_seats": seat("guests", "total_guest_seats"),
                     "empty_guest_seats": seat("guests", "empty_guest_seats"),
-                })];
-                output.print_items(
-                    &items,
+                });
+                output.print_single(
+                    &item,
                     &[
                         "filled_seats",
                         "total_seats",

@@ -29,11 +29,13 @@
 //! report incomplete results on **stderr**:
 //! - `warning: stopped after 100 pages ...` when `--all` hits the page cap
 //!   while the server still has more, with the flags to resume from;
-//! - `warning: page N repeated earlier results ...` when a page adds no new
-//!   IDs (a server ignoring the page parameter), which also ends the walk;
-//! - `note: more results exist ...` when a single page (no `--all`) is not
-//!   the last one, naming the `--page` / `--cursor` / `--start` value for the
-//!   next page.
+//! - `warning: pages N-1 and N repeated earlier results ...` when two pages
+//!   in a row add no new IDs (a server ignoring the page parameter), which
+//!   ends the walk; a single repeated page is dropped and the walk goes on;
+//! - `note: more results ...` when the server signals that a single page
+//!   (no `--all`) is not the last one, naming the `--page` / `--cursor` /
+//!   `--start` / `--page-timestamp` value for the next page. Endpoints with
+//!   no such signal (task templates) get no note.
 
 use crate::client::{encode_query_value, ClickUpClient};
 use crate::error::CliError;
@@ -60,23 +62,33 @@ fn extract_array(resp: &Value, keys: &[&str]) -> Option<Vec<Value>> {
     None
 }
 
-/// Safety net against a server that keeps returning the same page (for
-/// example one that ignores `page=`): remembers every item ID seen and
-/// reports a page whose items are *all* already seen. A page with an item
+/// What [`RepeatGuard::observe`] concluded about a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageCheck {
+    /// The page has at least one new ID (or an item without one): keep it.
+    New,
+    /// Every ID was already seen. Drop the page's items (they are
+    /// duplicates) but keep walking: one such page can be a benign overlap.
+    Repeat,
+    /// A second fully repeated page in a row: the server is looping (for
+    /// example ignoring `page=`). Stop the walk.
+    Stop,
+}
+
+/// Safety net against a server that keeps returning the same page:
+/// remembers every item ID seen. A page whose items are *all* already seen
+/// is a repeat; two repeats in a row stop the walk. A page with an item
 /// lacking an `id` is never treated as a repeat, so ID-less endpoints walk
 /// exactly as before. Shared with `crate::mcp::pagination`.
 #[derive(Default)]
 pub struct RepeatGuard {
     seen: HashSet<String>,
+    consecutive: usize,
 }
 
 impl RepeatGuard {
-    /// Record `items` and return true when the page is non-empty and every
-    /// item's `id` was already seen on an earlier page.
-    pub fn is_repeat(&mut self, items: &[Value]) -> bool {
-        if items.is_empty() {
-            return false;
-        }
+    /// Record `items` and classify the page.
+    pub fn observe(&mut self, items: &[Value]) -> PageCheck {
         let ids: Option<Vec<String>> = items
             .iter()
             .map(|item| match item.get("id") {
@@ -85,12 +97,37 @@ impl RepeatGuard {
                 _ => None,
             })
             .collect();
-        let Some(ids) = ids else {
-            return false;
+        let repeat = match ids {
+            Some(ids) if !ids.is_empty() => {
+                let all_seen = ids.iter().all(|id| self.seen.contains(id));
+                self.seen.extend(ids);
+                all_seen
+            }
+            _ => false,
         };
-        let repeat = ids.iter().all(|id| self.seen.contains(id));
-        self.seen.extend(ids);
-        repeat
+        if !repeat {
+            self.consecutive = 0;
+            return PageCheck::New;
+        }
+        self.consecutive += 1;
+        if self.consecutive >= 2 {
+            PageCheck::Stop
+        } else {
+            PageCheck::Repeat
+        }
+    }
+}
+
+/// Quote a value for a POSIX shell when it holds anything beyond a safe
+/// set of characters, so a printed `--cursor` hint can be pasted as-is.
+pub fn shell_quote(s: &str) -> String {
+    let safe = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_=.:/+,@%".contains(c));
+    if safe {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
     }
 }
 
@@ -103,7 +140,8 @@ fn warn_cap(resume: &str) {
 
 fn warn_repeat(page_no: usize) {
     eprintln!(
-        "warning: page {} repeated earlier results (no new IDs); stopping the walk",
+        "warning: pages {} and {} repeated earlier results (no new IDs); stopped the walk, results may be incomplete",
+        page_no - 1,
         page_no
     );
 }
@@ -138,26 +176,27 @@ where
     let mut current_page = start_page;
     let mut pages_fetched = 0usize;
     let mut guard = RepeatGuard::default();
-    // Whether the server reported more pages after the last one we kept,
-    // and whether it said so explicitly (`last_page`) or we inferred it from
-    // a non-empty page (task templates send no `last_page`).
+    // Whether the server explicitly said (`last_page: false`) that more
+    // pages follow the last one fetched. Endpoints that send no `last_page`
+    // (task templates) never get a "more results" note.
     let mut more: bool;
-    let mut more_known: bool;
 
     loop {
         let resp = client.get(&build_path(current_page)).await?;
         let items = extract_array(&resp, &[items_key, "data"]).unwrap_or_default();
         let reported = resp.get("last_page").and_then(|v| v.as_bool());
-        more_known = reported.is_some();
         let last_page = reported.unwrap_or(items.is_empty());
+        more = reported == Some(false);
         pages_fetched += 1;
-        if guard.is_repeat(&items) {
-            warn_repeat(pages_fetched);
-            more = false;
-            break;
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                warn_repeat(pages_fetched);
+                more = false;
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
         }
-        collected.extend(items);
-        more = !last_page;
 
         if !cli.all || last_page {
             break;
@@ -176,8 +215,7 @@ where
     let limit_hit = apply_limit(cli, &mut collected);
     if more && !limit_hit {
         eprintln!(
-            "note: more results {}; next page: --page {} (or --all)",
-            if more_known { "exist" } else { "may exist" },
+            "note: more results exist; next page: --page {} (or --all)",
             current_page + 1
         );
     }
@@ -217,12 +255,15 @@ where
             .filter(|s| !s.is_empty())
             .map(String::from);
         pages_fetched += 1;
-        if guard.is_repeat(&items) {
-            warn_repeat(pages_fetched);
-            next_cursor = None;
-            break;
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                warn_repeat(pages_fetched);
+                next_cursor = None;
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
         }
-        collected.extend(items);
 
         if !cli.all || next_cursor.is_none() {
             break;
@@ -232,7 +273,7 @@ where
         }
         if pages_fetched >= MAX_PAGES {
             if let Some(c) = &next_cursor {
-                warn_cap(&format!("--cursor {} --all", c));
+                warn_cap(&format!("--cursor {} --all", shell_quote(c)));
             }
             next_cursor = None;
             break;
@@ -245,7 +286,7 @@ where
         if !limit_hit {
             eprintln!(
                 "note: more results exist; next page: --cursor {} (or --all)",
-                c
+                shell_quote(&c)
             );
         }
     }
@@ -309,12 +350,15 @@ where
         });
 
         pages_fetched += 1;
-        if guard.is_repeat(&items) {
-            warn_repeat(pages_fetched);
-            resume = None;
-            break;
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                warn_repeat(pages_fetched);
+                resume = None;
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
         }
-        collected.extend(items);
         resume = if count < PAGE_HINT {
             None
         } else {
@@ -331,7 +375,11 @@ where
             break;
         }
         if pages_fetched >= MAX_PAGES {
-            warn_cap(&format!("--start {} --start-id {} --all", d, i));
+            warn_cap(&format!(
+                "--start {} --start-id {} --all",
+                d,
+                shell_quote(&i)
+            ));
             resume = None;
             break;
         }
@@ -344,7 +392,8 @@ where
         if !limit_hit {
             eprintln!(
                 "note: more results may exist (full page); next page: --start {} --start-id {} (or --all)",
-                d, i
+                d,
+                shell_quote(&i)
             );
         }
     }
@@ -355,6 +404,9 @@ where
 /// `base_body() + pagination block`; advance via `next_timestamp(last_item)`.
 /// `extra_pagination` lets the caller pre-populate `pageRows` /
 /// `pageDirection` fields the helper doesn't manage directly.
+///
+/// Without `--all`, a page holding `pageRows` items (only known when the
+/// caller set it) gets a stderr note naming the next `--page-timestamp`.
 ///
 /// The 8-arg signature is intentional: collapsing the four
 /// caller-provided behaviours (URL, body, pagination state, advance) into
@@ -374,10 +426,16 @@ where
     BB: Fn() -> Value,
     NT: Fn(&Value) -> Option<i64>,
 {
+    let page_rows = extra_pagination
+        .get("pageRows")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
     let mut current_timestamp = start_timestamp;
     let mut collected: Vec<Value> = Vec::new();
     let mut pages_fetched = 0usize;
     let mut guard = RepeatGuard::default();
+    // Next boundary after a single full page (no `--all`), for the note.
+    let mut resume: Option<i64> = None;
 
     loop {
         let mut body = base_body();
@@ -391,16 +449,25 @@ where
 
         let resp = client.post_read(path, &body).await?;
         let items = extract_array(&resp, items_keys).unwrap_or_default();
+        let count = items.len();
         let next = items.last().and_then(&next_timestamp);
         pages_fetched += 1;
-        if guard.is_repeat(&items) {
-            warn_repeat(pages_fetched);
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                warn_repeat(pages_fetched);
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
+        }
+
+        if !cli.all {
+            if page_rows.is_some_and(|rows| rows > 0 && count >= rows) {
+                resume = next;
+            }
             break;
         }
-        let empty = items.is_empty();
-        collected.extend(items);
-
-        if !cli.all || empty {
+        if count == 0 {
             break;
         }
         let Some(t) = next else {
@@ -416,7 +483,15 @@ where
         current_timestamp = Some(t);
     }
 
-    apply_limit(cli, &mut collected);
+    let limit_hit = apply_limit(cli, &mut collected);
+    if let Some(t) = resume {
+        if !limit_hit {
+            eprintln!(
+                "note: more results may exist (full page); next page: --page-timestamp {} (or --all)",
+                t
+            );
+        }
+    }
     Ok(collected)
 }
 
@@ -513,15 +588,39 @@ mod tests {
     }
 
     #[test]
-    fn repeat_guard_flags_only_fully_repeated_pages() {
+    fn repeat_guard_stops_on_two_consecutive_repeated_pages() {
         let mut g = RepeatGuard::default();
-        assert!(!g.is_repeat(&[json!({"id": "a"}), json!({"id": 2})]));
+        assert_eq!(
+            g.observe(&[json!({"id": "a"}), json!({"id": 2})]),
+            PageCheck::New
+        );
         // Partial overlap is not a repeat.
-        assert!(!g.is_repeat(&[json!({"id": "a"}), json!({"id": "b"})]));
-        assert!(g.is_repeat(&[json!({"id": "b"}), json!({"id": 2})]));
+        assert_eq!(
+            g.observe(&[json!({"id": "a"}), json!({"id": "b"})]),
+            PageCheck::New
+        );
+        // One fully repeated page is tolerated; a new page resets the count.
+        assert_eq!(
+            g.observe(&[json!({"id": "b"}), json!({"id": 2})]),
+            PageCheck::Repeat
+        );
+        assert_eq!(g.observe(&[json!({"id": "c"})]), PageCheck::New);
+        assert_eq!(g.observe(&[json!({"id": "c"})]), PageCheck::Repeat);
+        assert_eq!(g.observe(&[json!({"id": "a"})]), PageCheck::Stop);
         // Empty pages and ID-less items are never repeats.
-        assert!(!g.is_repeat(&[]));
-        assert!(!g.is_repeat(&[json!({"name": "x"})]));
-        assert!(!g.is_repeat(&[json!({"name": "x"})]));
+        let mut g = RepeatGuard::default();
+        assert_eq!(g.observe(&[]), PageCheck::New);
+        assert_eq!(g.observe(&[]), PageCheck::New);
+        assert_eq!(g.observe(&[json!({"name": "x"})]), PageCheck::New);
+        assert_eq!(g.observe(&[json!({"name": "x"})]), PageCheck::New);
+    }
+
+    #[test]
+    fn shell_quote_only_when_needed() {
+        assert_eq!(shell_quote("abc=="), "abc==");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("a$b;c"), "'a$b;c'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote(""), "''");
     }
 }

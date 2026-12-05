@@ -730,14 +730,15 @@ pub fn tool_list() -> Value {
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string", "description": "Task ID whose members to list. Obtain from clickup_task_list (field: id). Mutually exclusive with list_id."},
-                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."}
+                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."},
+                    "limit": {"type": "integer", "minimum": 1, "description": "Cap members returned. When given, the response becomes {items, pagination} with pagination.truncated=true if members were dropped."}
                 },
                 "required": []
             }
         },
         {
             "name": "clickup_template_list",
-            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it; `page` is rejected).",
+            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it and returns the `{items, pagination}` envelope with `truncated`; `page` is rejected).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3428,7 +3429,11 @@ async fn dispatch_tool(
                 .and_then(|m| m.as_array())
                 .cloned()
                 .unwrap_or_default();
-            Ok(compact_items(&members, &["id", "username", "email"]))
+            Ok(pagination::limit_unpaginated(
+                members,
+                &["id", "username", "email"],
+                args,
+            ))
         }
 
         "clickup_template_list" => {
@@ -3451,15 +3456,12 @@ async fn dispatch_tool(
                     .get(&format!("/v2/team/{}/{}", team_id, endpoint))
                     .await
                     .map_err(|e| e.to_string())?;
-                let mut items = resp
+                let items = resp
                     .get("templates")
                     .and_then(|t| t.as_array())
                     .cloned()
                     .unwrap_or_default();
-                if let Some(limit) = args.get("limit").and_then(|v| v.as_u64()) {
-                    items.truncate(limit as usize);
-                }
-                return Ok(compact_items(&items, &["id", "name"]));
+                return Ok(pagination::limit_unpaginated(items, &["id", "name"], args));
             }
             let pargs = pagination::PageArgs::from_args(args);
             pagination::page_dispatch(&pargs, client, "templates", &["id", "name"], |page| {

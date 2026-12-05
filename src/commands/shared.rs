@@ -44,12 +44,13 @@ pub async fn execute(command: SharedCommands, cli: &Cli) -> Result<(), CliError>
                 .map(|a| a.len())
                 .unwrap_or(0);
 
-            let summary = vec![serde_json::json!({
+            // One summary row, not a list: `--limit` must not blank it.
+            let summary = serde_json::json!({
                 "tasks": tasks,
                 "lists": lists,
                 "folders": folders,
-            })];
-            output.print_items(&summary, &["tasks", "lists", "folders"], "tasks");
+            });
+            output.print_single(&summary, &["tasks", "lists", "folders"], "tasks");
             Ok(())
         }
     }
