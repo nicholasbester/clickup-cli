@@ -289,7 +289,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_task_get",
-            "description": "Fetch the full object for a single ClickUp task — name, description, status, assignees, tags, custom fields, checklists, due date, time estimates, dependencies, and more. Returns the task object. Includes the task's custom_id when one is set. Use clickup_task_list or clickup_task_search to find a task_id.",
+            "description": "Fetch a single ClickUp task as a compact object: id, custom_id (when set), name, status, priority, assignees, due_date, time_estimate (ms, when set), description, parent (when set), tags (names), checklists (with item ids), custom_fields that hold a value (users/tasks/attachments compacted, drop_down/labels as option names), and subtasks when include_subtasks is true. Use clickup_task_list or clickup_task_search to find a task_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -666,7 +666,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_doc_pages",
-            "description": "List the pages inside a ClickUp doc, including any nested subpages. Returns an array of page objects (id, name, sub_title, parent_page_id, and optionally content). Pages are ordered by their tree position.",
+            "description": "List the pages inside a ClickUp doc, including any nested subpages. Returns a flat array of page objects (id, name, parent_page_id for subpages, and content when content is true), in depth-first tree order.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -730,14 +730,15 @@ pub fn tool_list() -> Value {
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string", "description": "Task ID whose members to list. Obtain from clickup_task_list (field: id). Mutually exclusive with list_id."},
-                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."}
+                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."},
+                    "limit": {"type": "integer", "minimum": 1, "description": "Cap members returned. When given, the response becomes {items, pagination} with pagination.truncated=true if members were dropped."}
                 },
                 "required": []
             }
         },
         {
             "name": "clickup_template_list",
-            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it; `page` is rejected).",
+            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it and returns the `{items, pagination}` envelope with `truncated`; `page` is rejected).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1399,7 +1400,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_checklist_add_item",
-            "description": "Append a new item to an existing ClickUp checklist on a task. The item starts unresolved. To edit or resolve items use clickup_checklist_update_item; to remove them use clickup_checklist_delete_item. Returns the updated checklist object (with all items).",
+            "description": "Append a new item to an existing ClickUp checklist on a task. The item starts unresolved. To edit or resolve items use clickup_checklist_update_item; to remove them use clickup_checklist_delete_item. Returns the new item (id, name, resolved, assignee); pass its id as item_id to those tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1440,7 +1441,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_get",
-            "description": "Fetch the profile of a specific member of a ClickUp workspace — username, email, color, profile picture, role. Returns the user object. Use clickup_member_list for task/list members; use clickup_whoami for the authenticated user.",
+            "description": "Fetch a specific member of a ClickUp workspace. Returns id, username, email, role, and custom_role when set. Use clickup_member_list for task/list members; use clickup_whoami for the authenticated user.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1627,7 +1628,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_guest_get",
-            "description": "Fetch the profile of a specific guest user in a ClickUp workspace — email, permissions (can_edit_tags, can_see_time_spent, can_create_views), and shared items. Guests are external collaborators with limited access. Requires Enterprise plan. Returns the guest object.",
+            "description": "Fetch a specific guest user in a ClickUp workspace. Guests are external collaborators with limited access. Requires Enterprise plan. Returns the guest's user fields: id, username, email, role, and custom_role when set.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1639,7 +1640,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_task_time_in_status",
-            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns an object mapping status names to total-time and since-timestamp values (all times in milliseconds).",
+            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns current_status and status_history entries; total_time.by_minute is a duration in minutes and total_time.since is a Unix timestamp in milliseconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2004,7 +2005,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_guest_invite",
-            "description": "Invite a new external guest user to a ClickUp workspace by email. Guests have limited access and don't consume paid member seats (they use guest seats). The invitation email is sent automatically; the guest must accept before they can log in. Share specific items with them via clickup_guest_share_task / _share_list / _share_folder. Requires Enterprise plan. Returns the created guest object including its new id.",
+            "description": "Invite a new external guest user to a ClickUp workspace by email. Guests have limited access and don't consume paid member seats (they use guest seats). The invitation email is sent automatically; the guest must accept before they can log in. Share specific items with them via clickup_guest_share_task / _share_list / _share_folder. Requires Enterprise plan. Returns the invited user (id, username, email, role, custom_role when set), or {invited, note} when the invitee cannot be identified in ClickUp's response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2052,7 +2053,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to share. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "ID of the task to share (regular, CU-prefixed, or custom like PROJ-42). Obtain from clickup_task_list (field: id) or clickup_task_search."},
                     "guest_id": {"type": "integer", "description": "Numeric ID of the guest user. Obtain from clickup_guest_get or clickup_guest_invite (response.id)."},
                     "permission": {"type": "string", "description": "Access level: 'read' (view only), 'comment' (view + comment), 'create' (comment + create subtasks), 'edit' (full edit rights on this task)."}
                 },
@@ -2065,7 +2067,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "Task ID"},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
                     "guest_id": {"type": "integer", "description": "Guest user ID"}
                 },
                 "required": ["task_id", "guest_id"]
@@ -2123,7 +2126,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_invite",
-            "description": "Invite a new paid member to a ClickUp workspace by email. Consumes a member seat (see clickup_workspace_seats for availability). For external collaborators who shouldn't have full access, use clickup_guest_invite instead. Returns the created user object.",
+            "description": "Invite a new paid member to a ClickUp workspace by email. Consumes a member seat (see clickup_workspace_seats for availability). For external collaborators who shouldn't have full access, use clickup_guest_invite instead. Returns the invited user (id, username, email, role, custom_role when set), or {invited, note} when the invitee cannot be identified in ClickUp's response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2518,6 +2521,168 @@ pub fn compact_custom_fields(fields: &[Value]) -> Value {
     Value::Array(compacted)
 }
 
+/// Add the parts of a task that `clickup_task_get`'s flat projection would
+/// drop or mangle (#174): `tags` (names), `checklists` (with item IDs, for
+/// the checklist item tools), `custom_fields` that hold a value (raw value
+/// kept), and `subtasks` when they were requested. Each key appears only
+/// when the task has something to show.
+fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subtasks: bool) {
+    let array = |key: &str| {
+        task.get(key)
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+    };
+
+    if let Some(tags) = array("tags") {
+        let names: Vec<Value> = tags.iter().filter_map(|t| t.get("name").cloned()).collect();
+        out.insert("tags".into(), Value::Array(names));
+    }
+
+    if let Some(checklists) = array("checklists") {
+        fn items(list: &[Value], seen: &mut Vec<String>, out: &mut Vec<Value>) {
+            for item in list {
+                let id = flatten_value(item.get("id"));
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id.clone());
+                let mut entry = json!({
+                    "id": id,
+                    "name": flatten_value(item.get("name")),
+                    "resolved": item.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false),
+                });
+                if let Some(parent) = item.get("parent").filter(|p| !p.is_null()) {
+                    entry["parent"] = json!(flatten_value(Some(parent)));
+                }
+                out.push(entry);
+                if let Some(children) = item.get("children").and_then(|c| c.as_array()) {
+                    items(children, seen, out);
+                }
+            }
+        }
+        let compacted: Vec<Value> = checklists
+            .iter()
+            .map(|c| {
+                let mut list = Vec::new();
+                if let Some(raw) = c.get("items").and_then(|i| i.as_array()) {
+                    items(raw, &mut Vec::new(), &mut list);
+                }
+                json!({
+                    "id": flatten_value(c.get("id")),
+                    "name": flatten_value(c.get("name")),
+                    "items": list,
+                })
+            })
+            .collect();
+        out.insert("checklists".into(), Value::Array(compacted));
+    }
+
+    if let Some(fields) = array("custom_fields") {
+        let set: Vec<Value> = fields
+            .iter()
+            .filter_map(|f| {
+                let value = f.get("value").filter(|v| !v.is_null())?;
+                Some(json!({
+                    "id": flatten_value(f.get("id")),
+                    "name": flatten_value(f.get("name")),
+                    "type": flatten_value(f.get("type")),
+                    "value": compact_field_value(f, value),
+                }))
+            })
+            .collect();
+        if !set.is_empty() {
+            out.insert("custom_fields".into(), Value::Array(set));
+        }
+    }
+
+    /// Shrink a custom field value for `clickup_task_get`: drop_down and
+    /// labels values become option names (raw value when no option
+    /// matches); arrays of users/tasks/attachments keep only identifying
+    /// keys, chosen by the field type. Anything else is returned as-is.
+    fn compact_field_value(field: &Value, value: &Value) -> Value {
+        let options = field
+            .get("type_config")
+            .and_then(|c| c.get("options"))
+            .and_then(|o| o.as_array());
+        let option_name = |v: &Value| -> Option<Value> {
+            options?
+                .iter()
+                .find(|o| {
+                    o.get("id") == Some(v)
+                        || (v.is_number()
+                            && o.get("orderindex").and_then(|i| i.as_i64()) == v.as_i64())
+                })
+                .and_then(|o| o.get("name").or_else(|| o.get("label")))
+                .cloned()
+        };
+        match field.get("type").and_then(|t| t.as_str()) {
+            Some("drop_down") => return option_name(value).unwrap_or_else(|| value.clone()),
+            Some("labels") => {
+                if let Some(ids) = value.as_array() {
+                    return Value::Array(
+                        ids.iter()
+                            .map(|v| option_name(v).unwrap_or_else(|| v.clone()))
+                            .collect(),
+                    );
+                }
+                return value.clone();
+            }
+            _ => {}
+        }
+        let Some(list) = value.as_array() else {
+            return value.clone();
+        };
+        let pick = |obj: &Value, keys: &[&str]| -> Value {
+            let mut m = serde_json::Map::new();
+            for k in keys {
+                if let Some(v) = obj.get(*k) {
+                    m.insert((*k).to_string(), v.clone());
+                }
+            }
+            Value::Object(m)
+        };
+        // The field type decides the keys kept; item keys are only a guess
+        // for types not listed here.
+        let keys: Option<&[&str]> = match field.get("type").and_then(|t| t.as_str()) {
+            // People fields may hold user groups: a name, no username.
+            Some("users") | Some("people") => Some(&["id", "username", "name"]),
+            Some("tasks") | Some("list_relationship") => Some(&["id", "name"]),
+            Some("attachment") => Some(&["id", "title", "url"]),
+            _ => None,
+        };
+        Value::Array(
+            list.iter()
+                .map(|item| {
+                    if !item.is_object() {
+                        item.clone()
+                    } else if let Some(keys) = keys {
+                        pick(item, keys)
+                    } else if item.get("username").is_some() {
+                        pick(item, &["id", "username"])
+                    } else if item.get("name").is_some() {
+                        // Task relationships ({id, name, status, url, ...}).
+                        pick(item, &["id", "name"])
+                    } else if item.get("url").is_some() || item.get("title").is_some() {
+                        // Attachments ({id, title, url, thumbnail_*, ...}).
+                        pick(item, &["id", "title", "url"])
+                    } else {
+                        item.clone()
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    if subtasks {
+        if let Some(list) = array("subtasks") {
+            out.insert(
+                "subtasks".into(),
+                compact_items(list, &["id", "custom_id?", "name", "status", "assignees"]),
+            );
+        }
+    }
+}
+
 // ── Tool execution ────────────────────────────────────────────────────────────
 
 async fn call_tool(
@@ -2807,12 +2972,18 @@ async fn dispatch_tool(
                 "priority",
                 "assignees",
                 "due_date",
+                "time_estimate?",
                 "description",
+                "parent?",
             ];
             if include_markdown {
                 fields.push("markdown_description");
             }
-            Ok(compact_items(&[resp], &fields))
+            let mut out = compact_items(std::slice::from_ref(&resp), &fields);
+            if let Some(obj) = out.get_mut(0).and_then(|o| o.as_object_mut()) {
+                task_get_extras(&resp, obj, include_subtasks);
+            }
+            Ok(out)
         }
 
         "clickup_task_create" => {
@@ -3378,7 +3549,14 @@ async fn dispatch_tool(
                 .and_then(|p| p.as_array())
                 .cloned()
                 .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
-            Ok(compact_items(&pages, &["id", "name"]))
+            // Flatten the tree so subpage IDs are reachable, and keep the
+            // content the caller asked for (#174).
+            let pages = crate::commands::doc::flatten_doc_pages(&pages);
+            let mut fields = vec!["id", "name", "parent_page_id?"];
+            if content {
+                fields.push("content?");
+            }
+            Ok(compact_items(&pages, &fields))
         }
 
         "clickup_tag_list" => {
@@ -3475,7 +3653,11 @@ async fn dispatch_tool(
                 .and_then(|m| m.as_array())
                 .cloned()
                 .unwrap_or_default();
-            Ok(compact_items(&members, &["id", "username", "email"]))
+            Ok(pagination::limit_unpaginated(
+                members,
+                &["id", "username", "email"],
+                args,
+            ))
         }
 
         "clickup_template_list" => {
@@ -3498,15 +3680,12 @@ async fn dispatch_tool(
                     .get(&format!("/v2/team/{}/{}", team_id, endpoint))
                     .await
                     .map_err(|e| e.to_string())?;
-                let mut items = resp
+                let items = resp
                     .get("templates")
                     .and_then(|t| t.as_array())
                     .cloned()
                     .unwrap_or_default();
-                if let Some(limit) = args.get("limit").and_then(|v| v.as_u64()) {
-                    items.truncate(limit as usize);
-                }
-                return Ok(compact_items(&items, &["id", "name"]));
+                return Ok(pagination::limit_unpaginated(items, &["id", "name"], args));
             }
             let pargs = pagination::PageArgs::from_args(args);
             pagination::page_dispatch(&pargs, client, "templates", &["id", "name"], |page| {
@@ -4403,7 +4582,12 @@ async fn dispatch_tool(
             let url = uploaded
                 .get("url")
                 .and_then(|u| u.as_str())
-                .ok_or("Upload succeeded but the response contained no attachment URL")?
+                .ok_or_else(|| {
+                    format!(
+                        "The image was uploaded to task {} but ClickUp returned no attachment URL; check the task's attachments before retrying, or the image will be attached twice",
+                        task_id
+                    )
+                })?
                 .to_string();
             let alt = args
                 .get("alt")
@@ -4764,8 +4948,18 @@ async fn dispatch_tool(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            let item = resp.get("checklist").cloned().unwrap_or(resp);
-            Ok(compact_items(&[item], &["id", "name"]))
+            let checklist = resp.get("checklist").cloned().unwrap_or(resp);
+            // The API returns the whole checklist; report the new item so
+            // its id can feed update_item/delete_item (#174).
+            match crate::commands::checklist::find_added_item(&checklist, name) {
+                Some(item) => Ok(compact_items(
+                    &[item],
+                    &["id", "name", "resolved", "assignee"],
+                )),
+                None => Ok(json!({
+                    "message": crate::commands::checklist::added_item_missing_note(checklist_id, name),
+                })),
+            }
         }
 
         "clickup_checklist_update_item" => {
@@ -4836,8 +5030,11 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/user/{}", team_id, user_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            Ok(compact_items(&[member], &["user", "role"]))
+            let user = crate::output::unwrap_member_user(resp, "member");
+            Ok(compact_items(
+                &[user],
+                &["id", "username", "email", "role", "custom_role?"],
+            ))
         }
 
         "clickup_workspace_seats" => {
@@ -5087,8 +5284,11 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/guest/{}", team_id, guest_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            Ok(compact_items(&[guest], &["user", "role"]))
+            let user = crate::output::unwrap_member_user(resp, "guest");
+            Ok(compact_items(
+                &[user],
+                &["id", "username", "email", "role", "custom_role?"],
+            ))
         }
 
         "clickup_task_time_in_status" => {
@@ -5468,7 +5668,7 @@ async fn dispatch_tool(
                 &cargs,
                 client,
                 &["data"],
-                &["reaction", "user", "date"],
+                &["reaction", "user_id", "date"],
                 |cursor| match cursor {
                     Some(c) => format!(
                         "/v3/workspaces/{}/chat/messages/{}/reactions?cursor={}",
@@ -5624,9 +5824,16 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/time_entries/current", team_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let data = resp.get("data").cloned().unwrap_or(resp);
+            // No running timer is `{"data": null}` or no `data` key: return
+            // an empty list, not a row of "-" placeholders (#170).
+            let items: Vec<Value> = resp
+                .get("data")
+                .filter(|d| !d.is_null())
+                .cloned()
+                .into_iter()
+                .collect();
             Ok(compact_items(
-                &[data],
+                &items,
                 &["id", "task", "duration", "start", "billable"],
             ))
         }
@@ -5771,9 +5978,17 @@ async fn dispatch_tool(
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            let user = guest.get("user").cloned().unwrap_or(guest);
-            Ok(compact_items(&[user], &["id", "email"]))
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            match crate::output::invited_user(&resp, "guest", email) {
+                Some(user) => Ok(compact_items(
+                    &[user],
+                    &["id", "username", "email", "role", "custom_role?"],
+                )),
+                None => Ok(json!({
+                    "invited": email,
+                    "note": crate::output::invite_unidentified_note(email),
+                })),
+            }
         }
 
         "clickup_guest_update" => {
@@ -5823,10 +6038,9 @@ async fn dispatch_tool(
         }
 
         "clickup_guest_share_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            // #169: strip CU- and pass custom IDs with custom_task_ids/team_id.
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
@@ -5837,23 +6051,34 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: permission")?;
             let body = json!({"permission_level": permission});
             client
-                .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
+                .post(
+                    &format!(
+                        "/v2/task/{}/guest/{}{}",
+                        encode_path_segment(&task_id),
+                        guest_id,
+                        q
+                    ),
+                    &body,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Task {} shared with guest {}", task_id, guest_id)}))
         }
 
         "clickup_guest_unshare_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
                 .ok_or("Missing required parameter: guest_id")?;
             client
-                .delete(&format!("/v2/task/{}/guest/{}", task_id, guest_id))
+                .delete(&format!(
+                    "/v2/task/{}/guest/{}{}",
+                    encode_path_segment(&task_id),
+                    guest_id,
+                    q
+                ))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Guest {} unshared from task {}", guest_id, task_id)}))
@@ -5954,9 +6179,17 @@ async fn dispatch_tool(
                 .post(&format!("/v2/team/{}/user", team_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            let member = resp.get("member").cloned().unwrap_or(resp);
-            let user = member.get("user").cloned().unwrap_or(member);
-            Ok(compact_items(&[user], &["id", "username", "email"]))
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            match crate::output::invited_user(&resp, "member", email) {
+                Some(user) => Ok(compact_items(
+                    &[user],
+                    &["id", "username", "email", "role", "custom_role?"],
+                )),
+                None => Ok(json!({
+                    "invited": email,
+                    "note": crate::output::invite_unidentified_note(email),
+                })),
+            }
         }
 
         "clickup_user_update" => {
@@ -6735,10 +6968,26 @@ pub async fn serve_with_options(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = options.timeout;
     // Resolve workspace: CLICKUP_WORKSPACE env > config file
-    let workspace_id = std::env::var("CLICKUP_WORKSPACE")
+    // A missing config means no default workspace. An unreadable or invalid
+    // one is named in a warning (stderr; stdout is the protocol), and the
+    // server starts with no default workspace rather than refusing to start.
+    let workspace_id = match std::env::var("CLICKUP_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
-        .or_else(|| Config::load().ok().and_then(|c| c.defaults.workspace_id));
+    {
+        Some(ws) => Some(ws),
+        None => match Config::load_optional() {
+            Ok(config) => config.and_then(|c| c.defaults.workspace_id),
+            Err(e) => {
+                eprintln!(
+                    "warning: {}; starting with no default workspace ({})",
+                    e,
+                    e.hint().unwrap_or_default()
+                );
+                None
+            }
+        },
+    };
 
     let mut client = ClickUpClient::new(&token, timeout)
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?

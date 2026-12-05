@@ -160,8 +160,49 @@ pub(crate) fn validate_doc_parent(parent: &serde_json::Value) -> Result<serde_js
     Ok(serde_json::json!({"id": id, "type": ty}))
 }
 
-const DOC_FIELDS: &[&str] = &["id", "name", "visibility", "date_created"];
+const DOC_FIELDS: &[&str] = &["id", "name", "public", "date_created"];
 const PAGE_FIELDS: &[&str] = &["id", "name", "date_created", "date_updated"];
+/// `doc pages --content` columns (`/pages` carries the dates).
+const PAGE_CONTENT_FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "parent_page_id",
+    "date_created",
+    "date_updated",
+];
+/// `doc pages` columns: `/page_listing` returns no dates.
+const PAGE_LISTING_FIELDS: &[&str] = &["id", "name", "parent_page_id"];
+
+/// Flatten a doc's page tree (`/pages` and `/page_listing` nest subpages
+/// under each page's `pages` array) into one depth-first list, so subpage
+/// IDs are reachable (#174). Each entry drops its nested `pages` and gains
+/// `parent_page_id` when the API left it out.
+pub(crate) fn flatten_doc_pages(pages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    fn walk(pages: &[serde_json::Value], parent: Option<&str>, out: &mut Vec<serde_json::Value>) {
+        for page in pages {
+            let mut entry = page.clone();
+            let children = entry
+                .as_object_mut()
+                .and_then(|o| o.remove("pages"))
+                .and_then(|p| match p {
+                    serde_json::Value::Array(a) => Some(a),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if let (Some(obj), Some(parent)) = (entry.as_object_mut(), parent) {
+                if obj.get("parent_page_id").is_none_or(|v| v.is_null()) {
+                    obj.insert("parent_page_id".into(), serde_json::json!(parent));
+                }
+            }
+            let id = entry.get("id").and_then(|v| v.as_str()).map(str::to_string);
+            out.push(entry);
+            walk(&children, id.as_deref(), out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(pages, None, &mut out);
+    out
+}
 
 pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;
@@ -239,15 +280,21 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .get(&format!("{}/{}/{}{}", base, id, endpoint, query))
                 .await?;
-            let mut pages = resp
+            let top = resp
                 .get("pages")
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_else(|| resp.as_array().cloned().unwrap_or_default());
+            let mut pages = flatten_doc_pages(&top);
             if let Some(limit) = cli.limit {
                 pages.truncate(limit);
             }
-            output.print_items(&pages, PAGE_FIELDS, "id");
+            let fields = if content {
+                PAGE_CONTENT_FIELDS
+            } else {
+                PAGE_LISTING_FIELDS
+            };
+            output.print_items(&pages, fields, "id");
             Ok(())
         }
         DocCommands::AddPage {
@@ -320,8 +367,13 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             let url = uploaded
                 .get("url")
                 .and_then(|u| u.as_str())
-                .ok_or_else(|| CliError::ServerError {
-                    message: "Upload succeeded but the response contained no attachment URL".into(),
+                // The file was uploaded: retrying would attach it twice.
+                .ok_or_else(|| CliError::ClientError {
+                    message: format!(
+                        "The image was uploaded to task {} but ClickUp returned no attachment URL; check the task's attachments before retrying, or the image will be attached twice",
+                        task.id
+                    ),
+                    status: 0,
                 })?
                 .to_string();
             let alt = alt.unwrap_or_else(|| {

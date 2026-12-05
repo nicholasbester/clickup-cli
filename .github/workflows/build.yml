@@ -5,17 +5,40 @@ on:
     tags:
       - "v*"
 
+# Read-only by default. Each job that publishes asks for exactly the write
+# scope it needs, so the build matrix (which runs dependency build scripts)
+# never holds a token that can alter the release or mint an npm publish
+# credential.
 permissions:
-  contents: write
-  packages: write
-  # Required so the npm CLI can request an OIDC token from GitHub for
-  # the npm Trusted Publishing exchange. Replaces the long-lived
-  # NPM_TOKEN secret. See:
-  # https://docs.npmjs.com/trusted-publishers
-  id-token: write
+  contents: read
 
 jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A release tag (vX.Y.Z) must equal the Cargo.toml version. A
+      # prerelease tag (vX.Y.Z-rc1) may sit on a commit whose Cargo.toml
+      # still says X.Y.Z or already says X.Y.Z-rc1 (CONTRIBUTING.md); only
+      # its X.Y.Z core has to match. Prereleases are never published to
+      # crates.io, npm, Homebrew or AUR.
+      - name: Tag must match Cargo.toml version
+        run: |
+          CARGO_VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/^version = "\(.*\)"/\1/')
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${CARGO_VERSION}" = "${TAG_VERSION}" ]; then
+            echo "tag ${GITHUB_REF_NAME} matches Cargo.toml version ${CARGO_VERSION}"
+          elif [ "${TAG_VERSION}" != "${TAG_VERSION%%-*}" ] && [ "${CARGO_VERSION}" = "${TAG_VERSION%%-*}" ]; then
+            echo "prerelease tag ${GITHUB_REF_NAME} matches Cargo.toml version ${CARGO_VERSION}"
+          else
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${CARGO_VERSION}"
+            exit 1
+          fi
+
   build:
+    needs: check-version
     strategy:
       matrix:
         include:
@@ -42,11 +65,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install cross-compilation tools (Linux ARM)
@@ -63,7 +87,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
@@ -80,7 +104,7 @@ jobs:
           cd ../../..
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}.*
@@ -90,7 +114,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download musl artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: clickup-linux-x86_64-musl
 
@@ -109,43 +133,78 @@ jobs:
             ./clkup --version
             echo "Alpine musl smoke test passed"'
 
-  release:
+  publish-crates:
     needs: [build, verify-alpine]
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
 
       - name: Publish to crates.io
-        if: ${{ !contains(github.ref_name, '-') }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          # Runs before artifact download so the workspace is clean; no
-          # --allow-dirty needed. Earlier v0.8.0 attempt packaged the
+          # Runs on a clean checkout (no release artifacts), so no
+          # --allow-dirty is needed. An earlier v0.8.0 attempt packaged the
           # downloaded release artifacts and exceeded crates.io's 10 MB cap.
           if curl -sf "https://crates.io/api/v1/crates/clickup-cli/${VERSION}" >/dev/null; then
             echo "::notice::crates.io: version ${VERSION} already exists, skipping"
           else
-            cargo publish
+            cargo publish --locked
           fi
 
+  release:
+    # crates.io goes first, as before the job split: if `cargo publish`
+    # (which also verify-builds the crate) fails, nothing else is
+    # published. For prereleases publish-crates is skipped, which is fine.
+    needs: [build, verify-alpine, publish-crates]
+    if: >-
+      ${{ !cancelled() &&
+          needs.build.result == 'success' &&
+          needs.verify-alpine.result == 'success' &&
+          (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    # The only job that can create or edit the GitHub release.
+    permissions:
+      contents: write
+    steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
           path: artifacts
 
+      # SHA256SUMS lets installers (npm/install.js) verify the archive they
+      # download. Plain `sha256sum` format: "<hex>  <file name>".
+      - name: Write SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum \
+            clickup-macos-arm64.tar.gz \
+            clickup-macos-x86_64.tar.gz \
+            clickup-linux-x86_64.tar.gz \
+            clickup-linux-arm64.tar.gz \
+            clickup-linux-x86_64-musl.tar.gz \
+            clickup-windows-x86_64.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      # overwrite_files: false keeps published assets immutable. A re-run
+      # rebuilds the binaries (builds are not bit-for-bit reproducible), and
+      # replacing the archives would break the hashes that npm and Homebrew
+      # already recorded.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          overwrite_files: false
           files: |
             artifacts/clickup-macos-arm64.tar.gz
             artifacts/clickup-macos-x86_64.tar.gz
@@ -153,10 +212,41 @@ jobs:
             artifacts/clickup-linux-arm64.tar.gz
             artifacts/clickup-linux-x86_64-musl.tar.gz
             artifacts/clickup-windows-x86_64.zip
+            artifacts/SHA256SUMS
+
+      # What is on the release must agree with its SHA256SUMS: after a
+      # partial earlier run, kept assets and a fresh SHA256SUMS could
+      # differ. Fail here, before npm and Homebrew record any hash; the
+      # fix is to delete the release and re-run.
+      - name: Verify published assets against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir published
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --dir published
+          cd published
+          sha256sum -c SHA256SUMS
+
+  publish-npm:
+    # After the release: the package records the release's hashes, and its
+    # postinstall downloads the archive from the release.
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # GitHub Packages publish with GITHUB_TOKEN.
+      packages: write
+      # Required so the npm CLI can request an OIDC token from GitHub for
+      # the npm Trusted Publishing exchange. Replaces the long-lived
+      # NPM_TOKEN secret. See: https://docs.npmjs.com/trusted-publishers
+      id-token: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -173,17 +263,44 @@ jobs:
       # 11.5.1 Trusted-Publishing floor; this step only tracks latest for
       # OIDC-flow fixes.
       - name: Upgrade npm to a Trusted-Publishing-capable version
-        if: ${{ !contains(github.ref_name, '-') }}
         run: npm install -g npm@latest
 
+      # The installer checks archives against hashes shipped INSIDE the
+      # package (npm/checksums.json), not against a file fetched from the
+      # release at install time, so replacing a release asset (and its
+      # SHA256SUMS) can't make a modified binary pass. The hashes come from
+      # the published release's SHA256SUMS, which the release job just
+      # verified against the published archives.
+      - name: Embed release checksums in the npm package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern SHA256SUMS --dir "${RUNNER_TEMP}"
+          node npm/write-checksums.js "${RUNNER_TEMP}/SHA256SUMS" npm/checksums.json
+          cat npm/checksums.json
+
       - name: Publish to npm
-        if: ${{ !contains(github.ref_name, '-') }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           cd npm
+          # Never publish a package that can't verify its downloads.
+          test -s checksums.json
           npm version "${VERSION}" --no-git-tag-version --allow-same-version
           if npm view "@nick.bester/clickup-cli@${VERSION}" version >/dev/null 2>&1; then
             echo "::notice::npm: version ${VERSION} already exists, skipping"
+            # The published package must still agree with the release: if
+            # the release was recreated after npm published, every install
+            # of this version would fail its checksum check.
+            mkdir -p "${RUNNER_TEMP}/published-npm"
+            npm pack "@nick.bester/clickup-cli@${VERSION}" --pack-destination "${RUNNER_TEMP}/published-npm" >/dev/null
+            if ! tar -xzf "${RUNNER_TEMP}"/published-npm/*.tgz -C "${RUNNER_TEMP}/published-npm" package/checksums.json; then
+              echo "::error::the published npm ${VERSION} has no checksums.json, so it can't be checked against this release"
+              exit 1
+            fi
+            if ! cmp -s checksums.json "${RUNNER_TEMP}/published-npm/package/checksums.json"; then
+              echo "::error::npm ${VERSION} was published with different checksums than this release's assets; installs of ${VERSION} will fail. Publish a new patch version."
+              exit 1
+            fi
           else
             # --provenance attaches a build attestation; required by npm's
             # trusted-publishing flow.
@@ -191,15 +308,13 @@ jobs:
           fi
 
       - name: Setup Node.js (GitHub Packages)
-        if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://npm.pkg.github.com
           scope: '@nicholasbester'
 
       - name: Publish to GitHub Packages
-        if: ${{ !contains(github.ref_name, '-') }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -214,16 +329,40 @@ jobs:
             npm publish --access public
           fi
 
+  publish-homebrew:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    # Pushes to the tap with HOMEBREW_TAP_TOKEN; GITHUB_TOKEN only reads
+    # the release.
+    steps:
+      # Hashes come from the published release's SHA256SUMS (verified
+      # against the published archives by the release job), so the formula
+      # always matches what users download, even on a re-run that rebuilt
+      # the binaries.
+      - name: Fetch release SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern SHA256SUMS
+
       - name: Update Homebrew formula
-        if: ${{ !contains(github.ref_name, '-') }}
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          SHA_ARM64=$(sha256sum artifacts/clickup-macos-arm64.tar.gz | cut -d' ' -f1)
-          SHA_X86_64=$(sha256sum artifacts/clickup-macos-x86_64.tar.gz | cut -d' ' -f1)
-          SHA_LINUX_X86_64=$(sha256sum artifacts/clickup-linux-x86_64.tar.gz | cut -d' ' -f1)
-          SHA_LINUX_ARM64=$(sha256sum artifacts/clickup-linux-arm64.tar.gz | cut -d' ' -f1)
+          sum() {
+            local h
+            h=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' SHA256SUMS)
+            if ! printf '%s' "$h" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::SHA256SUMS has no entry for $1" >&2
+              exit 1
+            fi
+            printf '%s' "$h"
+          }
+          SHA_ARM64=$(sum clickup-macos-arm64.tar.gz)
+          SHA_X86_64=$(sum clickup-macos-x86_64.tar.gz)
+          SHA_LINUX_X86_64=$(sum clickup-linux-x86_64.tar.gz)
+          SHA_LINUX_ARM64=$(sum clickup-linux-arm64.tar.gz)
 
           git clone "https://x-access-token:${GH_TOKEN}@github.com/nicholasbester/homebrew-clickup-cli.git" tap
           cd tap
@@ -233,7 +372,7 @@ jobs:
             desc "CLI for the ClickUp API, optimized for AI agents"
             homepage "https://github.com/nicholasbester/clickup-cli"
             version "${VERSION}"
-            license "BUSL-1.1"
+            license "Apache-2.0"
 
             on_macos do
               if Hardware::CPU.arm?
@@ -273,5 +412,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/clickup-cli.rb
+          # A re-run keeps the release assets, so the formula can be
+          # byte-identical; that is success, not "nothing to commit".
+          if git diff --cached --quiet; then
+            echo "::notice::Homebrew formula already up to date for ${VERSION}"
+            exit 0
+          fi
           git commit -m "Update clickup-cli to ${VERSION}"
           git push

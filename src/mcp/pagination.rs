@@ -39,7 +39,11 @@
 //!       "page_direction": "before",      // body style only, echoes caller input
 //!       "has_more": true,
 //!       "returned": 42,
-//!       "all": false
+//!       "all": false,
+//!       "truncated": false               // true when `limit` dropped items,
+//!                                        // `all` stopped at the 100-page cap, or
+//!                                        // the walk stopped on repeated pages
+//!       "stopped_on_repeat": true        // only present after a repeat stop
 //!     }
 //!   }
 //!   ```
@@ -50,6 +54,7 @@
 //! [`start_id_dispatch`] / [`body_pagination_dispatch`] to run the fetch loop.
 
 use crate::client::{encode_query_value, ClickUpClient};
+use crate::commands::pagination::{PageCheck, RepeatGuard};
 use crate::output::compact_items;
 use serde_json::{json, Value};
 
@@ -225,6 +230,11 @@ where
     #[allow(unused_assignments)]
     let mut last_page = false;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    // Stopped by the MAX_PAGES guard while the server still had more.
+    let mut capped = false;
+    // Stopped because the server repeated already-returned pages.
+    let mut repeated = false;
 
     loop {
         let path = build_path(current_page);
@@ -237,29 +247,36 @@ where
             .and_then(|v| v.as_bool())
             .unwrap_or(items.is_empty());
 
-        collected.extend(items);
         pages_fetched += 1;
+        // Two pages in a row of only already-seen IDs means the server is
+        // repeating itself (e.g. ignoring `page=`): stop, keep the server's
+        // `last_page`, and report `truncated`.
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                repeated = true;
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
+        }
 
         // Stop conditions: page-only mode (no `all`), reached `last_page`,
         // exceeded `limit`, or hit the page-cap guard.
-        if !args.all {
+        if !args.all || last_page {
             break;
         }
-        if last_page || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = true;
+            break;
         }
         current_page += 1;
     }
 
     // Honour caller-provided `limit` after collection.
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped || repeated;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -278,7 +295,7 @@ where
     // page= request. Telling them has_more=false in that case is misleading.
     let has_more = !last_page;
     let last_observed_page = if args.all { current_page } else { start_page };
-    Ok(json!({
+    let mut envelope = json!({
         "items": compact_arr,
         "pagination": {
             "style": "page",
@@ -287,8 +304,13 @@ where
             "has_more": has_more,
             "returned": returned,
             "all": args.all,
+            "truncated": truncated,
         }
-    }))
+    });
+    if repeated {
+        envelope["pagination"]["stopped_on_repeat"] = json!(true);
+    }
+    Ok(envelope)
 }
 
 /// Run a cursor-based pagination loop. `build_path(cursor)` should return a
@@ -315,6 +337,9 @@ where
     #[allow(unused_assignments)]
     let mut next_cursor: Option<String> = None;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
+    let mut repeated = false;
 
     loop {
         let encoded = cursor.as_deref().map(encode_query_value);
@@ -329,26 +354,30 @@ where
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        collected.extend(items);
         pages_fetched += 1;
-
-        if !args.all {
-            break;
-        }
-        if next_cursor.is_none() || pages_fetched >= MAX_PAGES {
-            break;
-        }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                repeated = true;
                 break;
             }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
+        }
+
+        if !args.all || next_cursor.is_none() {
+            break;
+        }
+        if limit_reached(args.limit, &collected) {
+            break;
+        }
+        if pages_fetched >= MAX_PAGES {
+            capped = true;
+            break;
         }
         cursor = next_cursor.clone();
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped || repeated;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -368,7 +397,12 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
-    if let Some(c) = next_cursor {
+    pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
+    // After a repeat stop the cursor only leads back into repeated pages.
+    if let Some(c) = next_cursor.filter(|_| !repeated) {
         pagination.insert("next_cursor".into(), json!(c));
     }
     Ok(json!({
@@ -420,6 +454,9 @@ where
     // and there might still be more on the server. Drives `has_more`.
     let mut reached_end = false;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
+    let mut repeated = false;
 
     loop {
         let encoded = current_start_id.as_deref().map(encode_query_value);
@@ -445,7 +482,6 @@ where
             next_boundary = None;
         }
 
-        collected.extend(items);
         pages_fetched += 1;
 
         // A short or empty page means the server has no more results — record
@@ -455,16 +491,24 @@ where
             reached_end = true;
         }
 
-        if !args.all {
-            break;
-        }
-        if reached_end || pages_fetched >= MAX_PAGES {
-            break;
-        }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                repeated = true;
                 break;
             }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
+        }
+
+        if !args.all || reached_end {
+            break;
+        }
+        if limit_reached(args.limit, &collected) {
+            break;
+        }
+        if pages_fetched >= MAX_PAGES {
+            capped = next_boundary.is_some();
+            break;
         }
 
         // Advance to next page. If we somehow have no boundary (e.g. last item
@@ -479,9 +523,7 @@ where
         }
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped || repeated;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -502,7 +544,12 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
-    if let Some((d, i)) = next_boundary {
+    pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
+    // After a repeat stop the boundary only leads back into repeated pages.
+    if let Some((d, i)) = next_boundary.filter(|_| !repeated) {
         pagination.insert("next_start".into(), json!(d));
         pagination.insert("next_start_id".into(), json!(i));
     }
@@ -553,6 +600,9 @@ where
     #[allow(unused_assignments)]
     let mut next_boundary: Option<i64> = None;
     let mut pages_fetched = 0usize;
+    let mut guard = RepeatGuard::default();
+    let mut capped = false;
+    let mut repeated = false;
 
     loop {
         // Build the body fresh each iteration: the base body, plus a
@@ -585,23 +635,29 @@ where
         // into the collected vec.
         next_boundary = items.last().and_then(&next_timestamp);
 
-        collected.extend(items);
         pages_fetched += 1;
+        match guard.observe(&items) {
+            PageCheck::Stop => {
+                repeated = true;
+                break;
+            }
+            PageCheck::Repeat => {}
+            PageCheck::New => collected.extend(items),
+        }
 
         if count == 0 {
             reached_end = true;
         }
 
-        if !args.all {
+        if !args.all || reached_end {
             break;
         }
-        if reached_end || pages_fetched >= MAX_PAGES {
+        if limit_reached(args.limit, &collected) {
             break;
         }
-        if let Some(limit) = args.limit {
-            if collected.len() >= limit {
-                break;
-            }
+        if pages_fetched >= MAX_PAGES {
+            capped = next_boundary.is_some();
+            break;
         }
 
         // Advance: walk in caller's chosen direction by updating
@@ -616,9 +672,7 @@ where
         }
     }
 
-    if let Some(limit) = args.limit {
-        collected.truncate(limit);
-    }
+    let truncated = apply_limit(args.limit, &mut collected) || capped || repeated;
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -635,7 +689,12 @@ where
     pagination.insert("has_more".into(), json!(has_more));
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
-    if let Some(t) = next_boundary {
+    pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
+    // After a repeat stop the boundary only leads back into repeated pages.
+    if let Some(t) = next_boundary.filter(|_| !repeated) {
         pagination.insert("next_page_timestamp".into(), json!(t));
     }
     if let Some(d) = args.page_direction.as_deref() {
@@ -645,6 +704,51 @@ where
         "items": compact_arr,
         "pagination": Value::Object(pagination),
     }))
+}
+
+/// Apply `limit` to a non-paginated list (one ClickUp response holds every
+/// item). Without `limit` the compact bare array is returned unchanged; with
+/// it, the same `{items, pagination}` envelope as the paginated tools, with
+/// `style: "none"`, `has_more: false` and `truncated` when items were dropped.
+pub fn limit_unpaginated(mut items: Vec<Value>, compact_fields: &[&str], args: &Value) -> Value {
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+    let Some(limit) = limit else {
+        return compact_items(&items, compact_fields);
+    };
+    let truncated = apply_limit(Some(limit), &mut items);
+    let compact = compact_items(&items, compact_fields);
+    let compact_arr = compact.as_array().cloned().unwrap_or_default();
+    json!({
+        "items": compact_arr,
+        "pagination": {
+            "style": "none",
+            "has_more": false,
+            "returned": compact_arr.len(),
+            "all": false,
+            "truncated": truncated,
+        }
+    })
+}
+
+/// Whether `collected` already holds at least `limit` items.
+fn limit_reached(limit: Option<usize>, collected: &[Value]) -> bool {
+    limit.is_some_and(|l| collected.len() >= l)
+}
+
+/// Apply the caller's `limit`; true when it dropped items, which the
+/// envelope reports as `truncated` (separate from `has_more`, which only
+/// reflects server state).
+fn apply_limit(limit: Option<usize>, collected: &mut Vec<Value>) -> bool {
+    match limit {
+        Some(l) if collected.len() > l => {
+            collected.truncate(l);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Extract an array from a JSON response, trying multiple candidate keys in
@@ -1303,5 +1407,260 @@ mod tests {
     fn extract_array_returns_none_when_no_match() {
         let resp = json!({"foo": "bar"});
         assert!(extract_array(&resp, &["data", "tasks"]).is_none());
+    }
+
+    /// Endless page-style endpoint: one new task per page, never last.
+    struct EndlessPages;
+
+    impl wiremock::Respond for EndlessPages {
+        fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+            let page = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "page")
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "tasks": [{"id": format!("t{page}")}],
+                "last_page": false,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn page_dispatch_cap_sets_truncated_and_has_more() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/list/L1/task"))
+            .respond_with(EndlessPages)
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = PageArgs::from_args(&json!({"all": true}));
+        let result = page_dispatch(&args, &client, "tasks", &["id"], |p| {
+            format!("/v2/list/L1/task?page={}", p)
+        })
+        .await
+        .unwrap();
+        let p = &result["pagination"];
+        assert_eq!(result["items"].as_array().unwrap().len(), MAX_PAGES);
+        assert_eq!(p["has_more"], json!(true));
+        assert_eq!(p["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn page_dispatch_stops_on_repeated_page() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/team/T/taskTemplate"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "templates": [{"id": "a"}, {"id": "b"}],
+            })))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = PageArgs::from_args(&json!({"all": true}));
+        let result = page_dispatch(&args, &client, "templates", &["id"], |p| {
+            format!("/v2/team/T/taskTemplate?page={}", p)
+        })
+        .await
+        .unwrap();
+        // Duplicates are dropped; two repeated pages in a row stop the walk.
+        assert_eq!(result["items"].as_array().unwrap().len(), 2);
+        let p = &result["pagination"];
+        // The repeat stop is reported, and the server's own signal (no
+        // `last_page`, non-empty page) is not rewritten into `last_page: true`.
+        assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
+        assert_eq!(p["last_page"], json!(false));
+        assert_eq!(p["has_more"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn cursor_dispatch_limit_sets_truncated() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v3/x"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"id": "1"}, {"id": "2"}],
+                "next_cursor": null,
+            })))
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = CursorArgs::from_args(&json!({"limit": 1}));
+        let result = cursor_dispatch(&args, &client, &["data"], &["id"], |_| "/v3/x".into())
+            .await
+            .unwrap();
+        assert_eq!(result["pagination"]["has_more"], json!(false));
+        assert_eq!(result["pagination"]["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn cursor_dispatch_repeat_stop_sets_truncated_and_drops_cursor() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v3/x"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"id": "1"}],
+                "next_cursor": "again",
+            })))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = CursorArgs::from_args(&json!({"all": true}));
+        let result = cursor_dispatch(&args, &client, &["data"], &["id"], |c| match c {
+            Some(c) => format!("/v3/x?cursor={}", c),
+            None => "/v3/x".into(),
+        })
+        .await
+        .unwrap();
+        let p = &result["pagination"];
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["has_more"], json!(true), "server still sent a cursor");
+        assert_eq!(p["stopped_on_repeat"], json!(true));
+        assert!(p.get("next_cursor").is_none(), "{p}");
+    }
+
+    fn full_comment_page() -> Value {
+        let page: Vec<Value> = (0..25)
+            .map(|i| json!({"id": format!("c{i}"), "date": format!("{}", 1_700_000_000_000_u64 + i)}))
+            .collect();
+        json!({ "comments": page })
+    }
+
+    fn comment_path(start: Option<i64>, start_id: Option<&str>) -> String {
+        match (start, start_id) {
+            (Some(s), Some(i)) => format!("/v2/task/T1/comment?start={}&start_id={}", s, i),
+            _ => "/v2/task/T1/comment".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_id_dispatch_limit_sets_truncated() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/task/T1/comment"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(full_comment_page()))
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = StartIdArgs::from_args(&json!({"limit": 10}));
+        let result = start_id_dispatch(&args, &client, "comments", &["id"], comment_path)
+            .await
+            .unwrap();
+        assert_eq!(result["pagination"]["truncated"], json!(true));
+
+        let args = StartIdArgs::from_args(&json!({"limit": 30}));
+        let result = start_id_dispatch(&args, &client, "comments", &["id"], comment_path)
+            .await
+            .unwrap();
+        assert_eq!(result["pagination"]["truncated"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn start_id_dispatch_repeat_stop_omits_next_boundary() {
+        let server = MockServer::start().await;
+        // A server ignoring start/start_id: the same full page every time.
+        Mock::given(method("GET"))
+            .and(path("/v2/task/T1/comment"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(full_comment_page()))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let args = StartIdArgs::from_args(&json!({"all": true}));
+        let result = start_id_dispatch(&args, &client, "comments", &["id"], comment_path)
+            .await
+            .unwrap();
+        let p = &result["pagination"];
+        assert_eq!(result["items"].as_array().unwrap().len(), 25);
+        assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
+        assert!(p.get("next_start").is_none(), "{p}");
+        assert!(p.get("next_start_id").is_none(), "{p}");
+    }
+
+    #[tokio::test]
+    async fn body_dispatch_truncated_on_limit_and_repeat() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/workspaces/W1/auditlogs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [audit_event("e1", 10), audit_event("e2", 20)],
+            })))
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let run = |args: Value| {
+            let client = &client;
+            async move {
+                body_pagination_dispatch(
+                    &BodyPaginationArgs::from_args(&args),
+                    client,
+                    "/v3/workspaces/W1/auditlogs",
+                    &["data"],
+                    &["id"],
+                    || json!({}),
+                    |item| item.get("eventTime").and_then(|v| v.as_i64()),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let limited = run(json!({"limit": 1})).await;
+        assert_eq!(limited["pagination"]["truncated"], json!(true));
+        assert_eq!(limited["pagination"]["next_page_timestamp"], json!(20));
+        assert!(limited["pagination"].get("stopped_on_repeat").is_none());
+
+        // The server ignores pageTimestamp: repeat stop after 3 requests.
+        let repeated = run(json!({"all": true})).await;
+        let p = &repeated["pagination"];
+        assert_eq!(repeated["items"].as_array().unwrap().len(), 2);
+        assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
+        assert!(p.get("next_page_timestamp").is_none(), "{p}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+
+    /// Endless body-style endpoint: one new event per request.
+    struct EndlessAudit(std::sync::atomic::AtomicI64);
+
+    impl wiremock::Respond for EndlessAudit {
+        fn respond(&self, _req: &wiremock::Request) -> ResponseTemplate {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": [audit_event(&format!("e{n}"), n)],
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn body_dispatch_cap_sets_truncated() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/a"))
+            .respond_with(EndlessAudit(std::sync::atomic::AtomicI64::new(1)))
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        let client = test_client(&server);
+        let result = body_pagination_dispatch(
+            &BodyPaginationArgs::from_args(&json!({"all": true})),
+            &client,
+            "/v3/a",
+            &["data"],
+            &["id"],
+            || json!({}),
+            |item| item.get("eventTime").and_then(|v| v.as_i64()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["pagination"]["truncated"], json!(true));
+        assert_eq!(result["pagination"]["has_more"], json!(true));
     }
 }

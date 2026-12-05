@@ -295,12 +295,20 @@ pub async fn execute(command: TimeCommands, cli: &Cli) -> Result<(), CliError> {
             let resp = client
                 .get(&format!("/v2/team/{}/time_entries/current", ws_id))
                 .await?;
+            // No running timer comes back as `{"data": null}` (or without a
+            // `data` key): say so in the table and return an empty list
+            // elsewhere, instead of a row of dashes / `[null]` (#170).
             let entry = resp
                 .get("data")
-                .cloned()
-                .map(flatten_task_field)
-                .unwrap_or(resp);
-            output.print_single(&entry, TIME_FIELDS, "id");
+                .filter(|d| !d.is_null())
+                .map(|d| flatten_task_field(d.clone()));
+            match entry {
+                Some(entry) => output.print_single(&entry, TIME_FIELDS, "id"),
+                None if output.mode == "table" && !output.quiet => {
+                    output.print_message("No timer running")
+                }
+                None => output.print_items(&[], TIME_FIELDS, "id"),
+            }
             Ok(())
         }
         TimeCommands::Create {

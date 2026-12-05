@@ -109,6 +109,40 @@ async fn embed_image_edit_failure_reports_uploaded_url() {
         .stderr(predicates::str::contains("https://cdn.test/i.png"));
 }
 
+// The upload succeeded, so the error must not suggest a plain retry (that
+// would attach the image twice) and must not look like a timeout (#172).
+#[tokio::test]
+async fn embed_image_upload_without_url_warns_against_reupload() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let img = write_image(dir.path(), "i.png");
+
+    Mock::given(method("POST"))
+        .and(path_matcher("/v2/task/t1/attachment"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "a1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let out = clickup(dir.path(), &server)
+        .args([
+            "doc",
+            "embed-image",
+            "d1",
+            "p1",
+            img.to_str().unwrap(),
+            "--via-task",
+            "t1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("check the task's attachments"), "{stderr}");
+    assert!(!stderr.contains("timed out"), "{stderr}");
+    assert!(!stderr.contains("Status:"), "{stderr}");
+}
+
 #[test]
 fn embed_image_without_task_explains_host_task_requirement() {
     let dir = TempDir::new().unwrap();

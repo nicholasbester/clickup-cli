@@ -12,7 +12,7 @@ pub enum RoleCommands {
     List,
 }
 
-const ROLE_FIELDS: &[&str] = &["id", "name", "custom"];
+const ROLE_FIELDS: &[&str] = &["id", "name", "inherited_role"];
 
 pub async fn execute(command: RoleCommands, cli: &Cli) -> Result<(), CliError> {
     let token = resolve_token(cli)?;

@@ -30,6 +30,7 @@ fn test_rate_limited_exit_code() {
 fn test_server_error_exit_code() {
     let err = CliError::ServerError {
         message: "Internal error".into(),
+        status: Some(502),
     };
     assert_eq!(err.exit_code(), 5);
 }

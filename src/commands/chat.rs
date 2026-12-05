@@ -463,7 +463,7 @@ pub async fn execute(command: ChatCommands, cli: &Cli) -> Result<(), CliError> {
                     }
                 })
                 .await?;
-            output.print_items(&reactions, &["reaction", "user", "date"], "reaction");
+            output.print_items(&reactions, &["reaction", "user_id", "date"], "reaction");
             Ok(())
         }
         ChatCommands::ReactionAdd { msg_id, emoji } => {

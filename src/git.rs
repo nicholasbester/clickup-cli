@@ -2,9 +2,9 @@
 //!
 //! Resolves task IDs from three sources in priority order: explicit CLI arg, the
 //! `CLICKUP_TASK_ID` env var, then the current git branch name. Destructive
-//! commands (`task delete`, `task link`, etc.) opt out of branch resolution.
+//! commands (`task delete`, `task link`, etc.) opt out of both implicit sources.
 
-use crate::config::Config;
+use crate::config::{Config, GitConfig};
 use crate::error::CliError;
 use crate::Cli;
 use regex::Regex;
@@ -62,6 +62,66 @@ const EXCLUDED_CUSTOM_PREFIXES: &[&str] = &[
     "FEATURE", "FEAT", "BUGFIX", "BUG", "FIX", "HOTFIX", "RELEASE", "CHORE", "DOCS", "DOC",
     "REFACTOR", "TEST", "CI", "PERF", "BUILD", "STYLE", "WIP", "TMP",
 ];
+
+/// Exact uppercase technical tokens that take the `PREFIX-NUMBER` shape
+/// (`UTF-8`, `HTTP-2`, `SHA-256`, `X86-64`...). Branch names such as
+/// `UTF-8-fix` or `HTTP-2-support` would otherwise resolve to bogus custom
+/// task IDs (#169). Only these exact (prefix, number) pairs are skipped, so a
+/// real custom prefix like `ES-42` or `MD-7` still resolves. This is a
+/// heuristic: other tech-looking tokens (`GPT-4`, `NODE-18`) still match.
+/// Like `EXCLUDED_CUSTOM_PREFIXES`, it applies to branch detection only.
+const EXCLUDED_TECH_TOKENS: &[(&str, &[&str])] = &[
+    ("UTF", &["7", "8", "16", "32"]),
+    ("UCS", &["2", "4"]),
+    ("HTTP", &["1", "2", "3"]),
+    ("HTTPS", &["1", "2", "3"]),
+    ("SHA", &["1", "2", "3", "224", "256", "384", "512"]),
+    ("MD", &["4", "5"]),
+    ("CRC", &["8", "16", "32", "64"]),
+    ("AES", &["128", "192", "256"]),
+    ("RSA", &["1024", "2048", "3072", "4096"]),
+    ("X86", &["32", "64"]),
+    ("IPV", &["4", "6"]),
+    ("ISO", &["8601", "8859", "9001", "27001"]),
+    ("TLS", &["1"]),
+    ("SSL", &["2", "3"]),
+];
+
+/// Is this branch match a technical token rather than a task ID? `CVE-<year>`
+/// is excluded for any number (a CVE ID always starts with a year), and
+/// `ES-5`, `ES-6`, `ES-2015`..`ES-2099` are ECMAScript editions (every 4-digit year from 2015).
+fn is_tech_token(prefix: &str, number: &str) -> bool {
+    if prefix == "CVE" {
+        return true;
+    }
+    if prefix == "ES" {
+        return matches!(number, "5" | "6")
+            || number
+                .parse::<u32>()
+                .is_ok_and(|n| (2015..=2099).contains(&n) && number.len() == 4);
+    }
+    EXCLUDED_TECH_TOKENS
+        .iter()
+        .any(|(p, nums)| *p == prefix && nums.contains(&number))
+}
+
+/// Is this `PREFIX-NUMBER` branch match excluded (workflow keyword or
+/// technical token)?
+fn is_excluded_branch_match(matched: &str) -> bool {
+    let (prefix, number) = matched.split_once('-').unwrap_or((matched, ""));
+    EXCLUDED_CUSTOM_PREFIXES.contains(&prefix) || is_tech_token(prefix, number)
+}
+
+/// The first custom-ID-shaped match in a branch that the exclusion lists
+/// skipped on purpose, for the no-task-id error message.
+fn first_excluded_match(branch: &str) -> Option<String> {
+    let stripped = strip_prefix(branch);
+    custom_regex()
+        .captures_iter(stripped)
+        .map(|m| m.get(1).unwrap().as_str())
+        .find(|m| is_excluded_branch_match(m))
+        .map(str::to_string)
+}
 
 fn cu_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -122,8 +182,7 @@ pub fn extract_task_id(branch: &str) -> Option<ResolvedTask> {
 
     for m in custom_regex().captures_iter(stripped) {
         let matched = m.get(1).unwrap().as_str();
-        let prefix = matched.split('-').next().unwrap_or("");
-        if EXCLUDED_CUSTOM_PREFIXES.contains(&prefix) {
+        if is_excluded_branch_match(matched) {
             continue;
         }
         return Some(ResolvedTask {
@@ -140,6 +199,11 @@ pub fn extract_task_id(branch: &str) -> Option<ResolvedTask> {
 /// Normalize an explicit CLI arg. Strips `CU-` transparently; detects
 /// `PREFIX-NUMBER` as custom. Never fails — any string becomes a `ResolvedTask`
 /// with source `Explicit`.
+///
+/// The workflow-keyword and tech-token exclusions are NOT applied here: they
+/// guard against false positives in branch names, but an ID the caller typed
+/// (or set in `CLICKUP_TASK_ID`) is deliberate, so `BUG-12` is a custom ID in
+/// a workspace whose prefix is `BUG` (#169).
 pub fn parse_task_id(arg: &str) -> ResolvedTask {
     let arg = arg.trim();
 
@@ -158,8 +222,7 @@ pub fn parse_task_id(arg: &str) -> ResolvedTask {
 
     if let Some(m) = custom_regex().captures(arg) {
         let matched = m.get(1).unwrap().as_str();
-        let prefix = matched.split('-').next().unwrap_or("");
-        if matched.len() == arg.len() && !EXCLUDED_CUSTOM_PREFIXES.contains(&prefix) {
+        if matched.len() == arg.len() {
             return ResolvedTask {
                 id: arg.to_string(),
                 raw: arg.to_string(),
@@ -191,30 +254,41 @@ pub fn custom_id_unsupported(raw: &str, operation: &str, lookup: &str) -> String
     )
 }
 
-/// Is branch detection enabled? Checks `CLICKUP_GIT_DETECT=0` env override,
-/// then `[git] enabled` in config. Defaults to true.
-fn detect_enabled() -> bool {
-    if let Ok(v) = std::env::var("CLICKUP_GIT_DETECT") {
-        if v == "0" || v.eq_ignore_ascii_case("false") {
-            return false;
-        }
-    }
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.enabled.unwrap_or(true)
+/// `CLICKUP_GIT_DETECT=0` (or `false`) turns branch detection off for one call.
+fn detect_disabled_by_env() -> bool {
+    std::env::var("CLICKUP_GIT_DETECT").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
-fn verbose_enabled() -> bool {
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.verbose.unwrap_or(true)
+/// The `[git]` settings that decide whether a task ID found in `branch` is
+/// used. Detection is on by default but fails closed: a config that exists
+/// and cannot be read is an error, never "enabled". Only called once the
+/// branch has yielded a candidate, so a broken config does not affect
+/// commands run outside a repo or on a branch without a task ID.
+fn git_settings(branch: &str, task: &ResolvedTask) -> Result<GitConfig, CliError> {
+    match Config::load_optional() {
+        Ok(config) => Ok(config.unwrap_or_default().git),
+        Err(e) => Err(CliError::BranchDetect {
+            message: format!(
+                "Branch \"{}\" names task {}, but branch detection cannot check [git] enabled: {}",
+                branch, task.raw, e
+            ),
+            hint: format!(
+                "Pass the task ID explicitly or set CLICKUP_GIT_DETECT=0. {}",
+                e.hint().unwrap_or_default()
+            )
+            .trim_end()
+            .to_string(),
+        }),
+    }
 }
 
 /// Emit the "resolved task X from branch Y" breadcrumb to stderr, unless
 /// suppressed by `-q`, a non-table output mode, or `[git] verbose = false`.
-fn maybe_print_breadcrumb(cli: &Cli, task: &ResolvedTask) {
+fn maybe_print_breadcrumb(cli: &Cli, git: &GitConfig, task: &ResolvedTask) {
     if cli.quiet || cli.output != "table" {
         return;
     }
-    if !verbose_enabled() {
+    if !git.verbose.unwrap_or(true) {
         return;
     }
     if let TaskSource::Branch(branch) = &task.source {
@@ -227,7 +301,9 @@ fn maybe_print_breadcrumb(cli: &Cli, task: &ResolvedTask) {
 ///
 /// `allow_branch` should be `false` for destructive or ambiguous commands
 /// (`task delete`, `task link`, `task unlink`, `guest share-task`,
-/// `guest unshare-task`).
+/// `guest unshare-task`). It disables every implicit source — the
+/// `CLICKUP_TASK_ID` env var as well as the branch — so only an explicit
+/// argument resolves (#169).
 pub fn resolve_task(
     cli: &Cli,
     explicit: Option<&str>,
@@ -238,6 +314,10 @@ pub fn resolve_task(
         return Ok(Some(t));
     }
 
+    if !allow_branch {
+        return Ok(None);
+    }
+
     if let Ok(v) = std::env::var("CLICKUP_TASK_ID") {
         if !v.is_empty() {
             let mut t = parse_task_id(&v);
@@ -246,19 +326,21 @@ pub fn resolve_task(
         }
     }
 
-    if !allow_branch || !detect_enabled() {
+    if detect_disabled_by_env() {
         return Ok(None);
     }
-
-    let branch = match current_branch() {
-        Some(b) => b,
-        None => return Ok(None),
+    let Some(branch) = current_branch() else {
+        return Ok(None);
     };
-    let resolved = extract_task_id(&branch);
-    if let Some(t) = &resolved {
-        maybe_print_breadcrumb(cli, t);
+    let Some(task) = extract_task_id(&branch) else {
+        return Ok(None);
+    };
+    let git = git_settings(&branch, &task)?;
+    if !git.enabled.unwrap_or(true) {
+        return Ok(None);
     }
-    Ok(resolved)
+    maybe_print_breadcrumb(cli, &git, &task);
+    Ok(Some(task))
 }
 
 /// Like `resolve_task`, but errors with a helpful hint when nothing resolves.
@@ -276,19 +358,51 @@ pub fn require_task(
 fn no_task_id_error(allow_branch: bool) -> CliError {
     if !allow_branch {
         return CliError::BranchDetect {
-            message: "No task ID provided. This command does not auto-detect from branch.".into(),
+            message: "No task ID provided. This command does not auto-detect from branch \
+                      or CLICKUP_TASK_ID."
+                .into(),
             hint: "Pass the task ID explicitly.".into(),
         };
     }
-    match current_branch() {
-        Some(b) => CliError::BranchDetect {
-            message: format!(
-                "No task ID on the command line and none detected in branch \"{}\".",
-                b
-            ),
-            hint: "Name your branch like feat/CU-abc123-... or PROJ-42-..., or pass the ID \
-                   explicitly."
+    // Disabled by env, or by a readable config with `[git] enabled = false`.
+    // An unreadable config is not reported here: it only matters once a
+    // branch names a task, and `resolve_task` errors on it then (#171).
+    let disabled_in_config = matches!(
+        Config::load_optional(),
+        Ok(Some(c)) if c.git.enabled == Some(false)
+    );
+    if detect_disabled_by_env() || disabled_in_config {
+        return CliError::BranchDetect {
+            message: "No task ID provided, and git branch auto-detect is disabled \
+                      (CLICKUP_GIT_DETECT=0/false or [git] enabled = false in config)."
                 .into(),
+            hint: "Pass the task ID explicitly or set CLICKUP_TASK_ID; to re-enable branch \
+                   detection, unset CLICKUP_GIT_DETECT and remove [git] enabled = false."
+                .into(),
+        };
+    }
+    match current_branch() {
+        Some(b) => match first_excluded_match(&b) {
+            Some(skipped) => CliError::BranchDetect {
+                message: format!(
+                    "No task ID on the command line, and \"{}\" in branch \"{}\" was ignored on \
+                     purpose (it looks like a workflow keyword or technical token, not a task ID).",
+                    skipped, b
+                ),
+                hint: format!(
+                    "If {} really is a task ID, pass it explicitly or set CLICKUP_TASK_ID={}.",
+                    skipped, skipped
+                ),
+            },
+            None => CliError::BranchDetect {
+                message: format!(
+                    "No task ID on the command line and none detected in branch \"{}\".",
+                    b
+                ),
+                hint: "Name your branch like feat/CU-abc123-... or PROJ-42-..., or pass the ID \
+                   explicitly."
+                    .into(),
+            },
         },
         None => CliError::BranchDetect {
             message: "No task ID provided and not inside a git repository.".into(),
@@ -438,11 +552,61 @@ mod tests {
     }
 
     #[test]
-    fn parse_explicit_excluded_prefix_not_custom() {
-        // FEATURE-123 as an explicit arg is not treated as custom — passes through.
-        let t = parse_task_id("FEATURE-123");
-        assert_eq!(t.id, "FEATURE-123");
-        assert!(!t.is_custom);
+    fn parse_explicit_workflow_prefix_is_custom() {
+        // #169: the workflow-keyword exclusion is for branch names only. An
+        // explicit BUG-12 is a custom ID (workspace prefix `BUG`).
+        for id in ["BUG-12", "FEATURE-123", "TEST-7", "SHA-256"] {
+            let t = parse_task_id(id);
+            assert_eq!(t.id, id);
+            assert!(t.is_custom, "{id} should be custom");
+        }
+    }
+
+    #[test]
+    fn tech_tokens_in_branch_are_not_custom_ids() {
+        // #169: uppercase technical tokens in branch names are not task IDs.
+        for b in [
+            "UTF-8-fix",
+            "HTTP-2-support",
+            "SHA-256-check",
+            "fix/X86-64-build",
+            "CVE-2024-1234-patch",
+            "ES-2020-target",
+            "MD-5-hash",
+            "ES-2026-target",
+            "ES-2099-target",
+        ] {
+            assert_eq!(extract(b), None, "{b} should not resolve");
+        }
+    }
+
+    #[test]
+    fn tech_prefix_with_other_number_is_custom_id() {
+        // Only exact tokens are skipped: a real `ES`/`MD`/`SHA` prefix resolves.
+        for (b, id) in [
+            ("ES-42-search", "ES-42"),
+            ("MD-7-render", "MD-7"),
+            ("SHA-12-cleanup", "SHA-12"),
+            ("ARM-12-port", "ARM-12"),
+            ("ISO-3-dates", "ISO-3"),
+        ] {
+            assert_eq!(extract(b), Some((id.into(), true)), "{b}");
+        }
+    }
+
+    #[test]
+    fn first_excluded_match_reports_skipped_token() {
+        assert_eq!(first_excluded_match("UTF-8-fix"), Some("UTF-8".into()));
+        assert_eq!(
+            first_excluded_match("fix/BUG-12-crash"),
+            Some("BUG-12".into())
+        );
+        assert_eq!(first_excluded_match("main"), None);
+    }
+
+    #[test]
+    fn tech_token_then_real_custom_id_in_branch() {
+        assert_eq!(extract("UTF-8-PROJ-42-fix"), Some(("PROJ-42".into(), true)));
     }
 
     #[test]

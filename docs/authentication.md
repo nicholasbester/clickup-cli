@@ -67,7 +67,7 @@ Both the CLI and MCP resolve credentials in this order:
 1. `--token TOKEN` (personal by default; pair with `--token-kind oauth` for OAuth).
 2. Nonempty `CLICKUP_TOKEN` (personal).
 3. Nonempty `CLICKUP_OAUTH_TOKEN` (OAuth).
-4. The nearest ancestor `.clickup.toml` with credentials, otherwise global config.
+4. The nearest ancestor `.clickup.toml` with credentials, otherwise global config. A token-less `.clickup.toml` still supplies its workspace, output and `[git]` settings on top of the global config.
 
 The nearest project config's auth section uses its `storage` selector: `file` (default) reads the file token, while `keychain` reads only the keychain record. A missing or locked selected keychain fails; there is no fallback to another token. Token kind is explicit, never inferred from a token prefix. Old configurations default to personal/file.
 

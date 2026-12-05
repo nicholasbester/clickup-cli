@@ -78,11 +78,15 @@ Run the MCP server as a Docker container:
 # Build
 docker build -t clickup-cli .
 
-# Run MCP server (stdio)
+# Run MCP server (stdio) with your existing config file
 docker run -i --rm \
-  -v ~/.config/clickup-cli:/root/.config/clickup-cli \
+  --user "$(id -u):$(id -g)" \
+  -e CLICKUP_CONFIG=/config/config.toml \
+  -v ~/.config/clickup-cli/config.toml:/config/config.toml:ro \
   clickup-cli mcp serve
 ```
+
+The image runs as the unprivileged user `clickup` (uid 10001) with `/home/clickup` as its home and working directory. Running it with your own uid (`--user`) lets it read your `chmod 600` config, and `CLICKUP_CONFIG` points it at the mounted file. Before this image ran as root, the documented mount target was `/root/.config/clickup-cli`; that path is no longer read, and a config that is not readable shows up as "Not configured". On macOS the config is at `~/Library/Application Support/clickup-cli/config.toml`.
 
 Or configure with environment variable:
 
@@ -232,7 +236,10 @@ Argument notes:
 - `chat_dm`: `user_ids` are strings (numbers are accepted and stringified).
 - `chat_message_send`: `type` is `message` (default) or `post`.
 - `doc_create`: `parent` needs both `id` (string) and `type` (integer: 4=space, 5=folder, 6=list, 7=everything, 12=workspace); `visibility` is `PUBLIC`, `PRIVATE`, `PERSONAL`, or `HIDDEN`.
-- `doc_pages`: `content: true` reads `/pages` (page bodies); otherwise `/page_listing` (metadata).
+- `doc_pages`: `content: true` reads `/pages` and returns each page's `content`; otherwise `/page_listing` (metadata). Subpages are included: the tree is flattened depth-first and each subpage carries `parent_page_id`.
+- `task_get`: besides the flat fields (including `time_estimate` when set), returns `parent` (when set), `tags` (names), `checklists` (`id`, `name`, `items[]` with `id`, `name`, `resolved`, `parent`), `custom_fields` that hold a value (`id`, `name`, `type`, `value`; user values shrink to `id`/`username` (or `id`/`name` for a user group), task values to `id`/`name`, attachments to `id`/`title`/`url`, and `drop_down`/`labels` values become option names), and `subtasks` when `include_subtasks: true`.
+- `checklist_add_item`: returns the new item (`id`, `name`, `resolved`, `assignee`), not the whole checklist. The item is the one whose name matches (exact, then trimmed; the newest if several match), so items added in parallel under other names are never reported; only with no name match is the newest dated item used. If none can be identified (no items, or no dates to compare), it returns `{"message": ...}`.
+- `user_get` / `guest_get` / `user_invite` / `guest_invite`: return the user's `id`, `username`, `email`, `role` (and `custom_role` when set). An invite response is the workspace and may list other members; the invitee is the member whose email matches (trimmed, case-insensitive), or a lone member with no email. The owner (role 1) is never taken. Otherwise the tool returns `{"invited": email, "note": ...}` instead of guessing.
 - `webhook_create`: `events` must be a non-empty array of non-blank names (`["*"]` for all); `space_id` / `folder_id` / `list_id` are numeric (a numeric string is accepted); `task_id` is a string.
 - `view_create`: `scope` must be `team`, `space`, `folder`, or `list`.
 - `tag_update`: without both `tag_fg` and `tag_bg`, the tag is looked up (exact name first, then case-insensitively) to keep its current colours and name, and its stored name is used in the request path; an unknown tag is a tool error.
@@ -290,7 +297,9 @@ The contract is **opt-in and non-breaking**:
       "page_direction": "before",      // body-style only, echoes caller input
       "has_more": true,
       "returned": 42,
-      "all": false
+      "all": false,
+      "truncated": false,             // true when `limit` dropped items, the 100-page cap stopped `all`, or the walk stopped on repeated pages
+      "stopped_on_repeat": true        // only present when the walk stopped on repeated pages
     }
   }
   ```
@@ -301,15 +310,23 @@ With `all=true` the server walks pages until natural termination:
 - **start-id-style**: the returned page is shorter than ClickUp's documented page size (25).
 - **body-style**: the server returns an empty response.
 
-…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints.
+…or `limit` is reached. A hard cap of 100 pages prevents runaway loops on misbehaving endpoints, and the walk also ends when two pages in a row contain only IDs already returned (a server ignoring the page parameter); a single repeated page is dropped and the walk continues.
 
 `has_more` reports purely whether the **server** has additional pages — not whether `limit` truncated the response. A `limit`-capped call with more results available still surfaces `next_cursor` / `next_start` / `next_page_timestamp` so callers who want to continue from where the server left off (rather than from where the helper cut the buffer) have what they need.
 
-The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically.
+`truncated` is the separate signal that the returned items may not be everything the request reached. It is `true` when:
+
+- `limit` dropped items (a `limit: 1` call on a 3-item last page returns `has_more: false, truncated: true`);
+- `all=true` stopped at the 100-page cap while the server still had more (`has_more` is then also `true`);
+- the walk stopped on repeated pages. The envelope then also carries `"stopped_on_repeat": true`. `has_more` and `last_page` still report what the server last said, but the resume pointers (`next_cursor`, `next_start`/`next_start_id`, `next_page_timestamp`) are omitted, because they lead back into the repeated pages. After a repeat stop, `has_more: true` does **not** mean "try `page` + 1" (or the same cursor): the server is ignoring the paging parameter, so further requests return the same items.
+
+Non-paginated list tools that accept `limit` (`clickup_member_list`, and `clickup_template_list` with `type` `list` or `folder`) return the same envelope when `limit` is given, with `style: "none"`, `has_more: false` and `truncated`; without `limit` they return the bare array. Other non-paginated MCP list tools take no `limit`.
+
+The CLI side mirrors this contract on every paginated command via the matching flags: the global `--all`, `--page`, `--cursor`, and `--limit`, plus `--start` + `--start-id` locally on the comment commands. CLI output stays as plain table/JSON/CSV — no envelope — but pagination state is honoured identically, and truncation (the page cap, a repeated page, or more pages after a single one) is reported on stderr.
 
 ## How It Works
 
-The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values.
+The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values. Timestamps come back as RFC 3339 with the server machine's local offset (e.g. `2026-03-10T04:00:00+05:30`, `Z` for UTC; a bare `YYYY-MM-DD` only when ClickUp marks the value date-only), so convert them back to Unix ms before passing a time to a tool.
 
 ```
 LLM ↔ JSON-RPC (stdio) ↔ clickup-cli mcp serve ↔ ClickUp API

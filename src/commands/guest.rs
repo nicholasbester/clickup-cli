@@ -1,4 +1,4 @@
-use crate::client::ClickUpClient;
+use crate::client::{encode_path_segment, ClickUpClient};
 use crate::commands::auth::resolve_token;
 use crate::commands::workspace::resolve_workspace;
 use crate::error::CliError;
@@ -134,8 +134,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
-            output.print_single(&guest, GUEST_FIELDS, "id");
+            // Spec: invite answers `{team: {members: [{user}]}}` (#174).
+            output.print_invited(&resp, "guest", &email, GUEST_FIELDS);
             Ok(())
         }
         GuestCommands::Get { id } => {
@@ -143,7 +143,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .get(&format!("/v2/team/{}/guest/{}", team_id, id))
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -180,7 +180,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &serde_json::Value::Object(body),
                 )
                 .await?;
-            let guest = resp.get("guest").cloned().unwrap_or(resp);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -197,20 +197,40 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             guest_id,
             permission,
         } => {
+            // #169: explicit ID only (never auto-detected), but CU- is
+            // stripped and custom IDs get custom_task_ids/team_id.
+            let task = crate::git::require_task(cli, Some(&task_id), false)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
             let body = serde_json::json!({ "permission_level": permission });
             let resp = client
-                .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
+                .post(
+                    &format!(
+                        "/v2/task/{}/guest/{}{}",
+                        encode_path_segment(&task.id),
+                        guest_id,
+                        q
+                    ),
+                    &body,
+                )
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareTask { task_id, guest_id } => {
+            let task = crate::git::require_task(cli, Some(&task_id), false)?;
+            let q = crate::commands::workspace::custom_task_query(cli, &task)?;
             client
-                .delete(&format!("/v2/task/{}/guest/{}", task_id, guest_id))
+                .delete(&format!(
+                    "/v2/task/{}/guest/{}{}",
+                    encode_path_segment(&task.id),
+                    guest_id,
+                    q
+                ))
                 .await?;
             output.print_message(&format!(
                 "Guest {} unshared from task {}",
-                guest_id, task_id
+                guest_id, task.raw
             ));
             Ok(())
         }
@@ -223,7 +243,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/list/{}/guest/{}", list_id, guest_id), &body)
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareList { list_id, guest_id } => {
@@ -248,7 +269,8 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &body,
                 )
                 .await?;
-            output.print_single(&resp, GUEST_FIELDS, "id");
+            let guest = crate::output::unwrap_member_user(resp, "guest");
+            output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
         GuestCommands::UnshareFolder {
