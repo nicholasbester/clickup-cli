@@ -108,7 +108,7 @@ Download `clickup-windows-x86_64.zip` from the [latest release](https://github.c
 
 ## From crates.io
 
-Requires [Rust](https://rustup.rs/) 1.70+:
+Requires [Rust](https://rustup.rs/) 1.88+:
 
 ```bash
 cargo install clickup-cli
@@ -146,7 +146,7 @@ clickup-cli setup --token pk_your_token_here
 clickup-cli setup --oauth
 ```
 
-Config is saved to `~/.config/clickup-cli/config.toml`.
+Config is saved to the global config file: `~/Library/Application Support/clickup-cli/config.toml` (macOS), `~/.config/clickup-cli/config.toml` (Linux, or `$XDG_CONFIG_HOME/clickup-cli/config.toml`), `%APPDATA%\clickup-cli\config.toml` (Windows). Set `CLICKUP_CONFIG=/path/config.toml` to use another file.
 
 ## Verify
 
@@ -212,7 +212,7 @@ For CI/CD and scripting:
 1. `--flag` CLI argument
 2. Environment variable (`CLICKUP_TOKEN`, then `CLICKUP_OAUTH_TOKEN`; `CLICKUP_WORKSPACE` for workspace)
 3. Project config (`.clickup.toml`), per key
-4. Global config (`~/.config/clickup-cli/config.toml`)
+4. Global config (`~/Library/Application Support/clickup-cli/config.toml` (macOS), `~/.config/clickup-cli/config.toml` (Linux, or `$XDG_CONFIG_HOME/clickup-cli/config.toml`), `%APPDATA%\clickup-cli\config.toml` (Windows))
 
 ## AI Agent Setup
 

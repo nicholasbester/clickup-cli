@@ -105,7 +105,7 @@ Download `clickup-windows-x86_64.zip` from the [latest release](https://github.c
 
 ### From crates.io (any platform)
 
-Requires [Rust](https://rustup.rs/) 1.70+:
+Requires [Rust](https://rustup.rs/) 1.88+:
 
 ```bash
 cargo install clickup-cli
@@ -272,6 +272,7 @@ verbose = false    # suppress the "resolved task X from branch Y" breadcrumb
 | `status` | Offline summary: config path, masked token (keychain token not read), auth kind and source, workspace |
 | `completions` | Generate shell completions (bash, zsh, fish, powershell) |
 | `agent-config` | show, inject — CLI reference for AI agent configs |
+| `api` | Raw request: `api METHOD PATH [--body JSON\|@file\|@-] [--query K=V]...` |
 | `mcp` | serve — MCP server for native LLM tool integration |
 
 ## AI Agent Integration
@@ -370,7 +371,7 @@ The raw-request tool `clickup_api` can send any method (a `DELETE`, or a `POST .
 | Level | File | Use case |
 |-------|------|----------|
 | **Project** | `.clickup.toml` (nearest ancestor) | Per-project token/workspace/output/`[git]` (team repos, CI) |
-| **Global** | `~/.config/clickup-cli/config.toml` | Personal default |
+| **Global** | `~/Library/Application Support/clickup-cli/config.toml` (macOS), `~/.config/clickup-cli/config.toml` (Linux, or `$XDG_CONFIG_HOME/clickup-cli/config.toml`), `%APPDATA%\clickup-cli\config.toml` (Windows) | Personal default |
 
 Create a project-level config:
 ```bash
@@ -393,7 +394,7 @@ A missing config file means "not configured". A config that exists but cannot be
 2. `CLICKUP_TOKEN` environment variable (personal)
 3. `CLICKUP_OAUTH_TOKEN` environment variable (OAuth)
 4. Nearest ancestor `.clickup.toml` with credentials
-5. OS global config (`~/.config/clickup-cli/config.toml` on Linux)
+5. Global config: `~/Library/Application Support/clickup-cli/config.toml` (macOS), `~/.config/clickup-cli/config.toml` (Linux, or `$XDG_CONFIG_HOME/clickup-cli/config.toml`), `%APPDATA%\clickup-cli\config.toml` (Windows)
 
 `[auth] kind = "oauth"` selects OAuth; omitted kind defaults to personal. File storage is default; `storage = "keychain"` explicitly selects the OS keychain and fails if unavailable. Personal tokens send `Authorization: <token>`; OAuth tokens send `Authorization: Bearer <token>`, including uploads and MCP. `CLICKUP_CONFIG` selects a single config path and disables discovery, useful for isolated environments.
 
@@ -402,7 +403,7 @@ A missing config file means "not configured". A config that exists but cannot be
 1. `--workspace` CLI flag
 2. `CLICKUP_WORKSPACE` environment variable
 3. `[defaults] workspace_id` in the nearest `.clickup.toml` (project-level, with or without a token)
-4. `[defaults] workspace_id` in `~/.config/clickup-cli/config.toml` (global)
+4. `[defaults] workspace_id` in the global config (see [Config Files](#config-files) for its path on each OS)
 
 ### Check Current Config
 
@@ -417,6 +418,8 @@ Config:    ~/.config/clickup-cli/config.toml
 Token:     pk_abc...wxyz
 Workspace: 1234567
 ```
+
+`Config:` shows the real path for your OS: `~/Library/Application Support/clickup-cli/config.toml` on macOS, `~/.config/clickup-cli/config.toml` on Linux, `%APPDATA%\clickup-cli\config.toml` on Windows.
 
 `Config:` is the file whose credentials are in effect. `Project:` names the nearest `.clickup.toml` when it is not that file: it holds no token, but its workspace, output and `[git]` settings still apply over the global config. A config that exists but cannot be read or parsed is shown on an `Error:` line with a `Hint:` (`setup` is suggested only for a malformed global config; otherwise fix or remove the named file). The token and workspace that would have come from the config then read `(unknown: config unreadable, see Error)` instead of `(not configured)`; a token from `--token` or the environment is still shown masked, and `--workspace` / `CLICKUP_WORKSPACE` still shows.
 
