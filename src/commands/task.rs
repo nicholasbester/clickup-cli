@@ -140,9 +140,9 @@ pub enum TaskCommands {
         #[arg(long)]
         parent: Option<String>,
     },
-    /// Delete a task (explicit ID required — never auto-detects from branch)
+    /// Delete a task (explicit ID required — never reads the git branch or CLICKUP_TASK_ID)
     Delete {
-        /// Task ID
+        /// Task ID (required; never auto-detected from the branch or CLICKUP_TASK_ID)
         id: Option<String>,
     },
     /// Get time in status for task(s)

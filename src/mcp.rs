@@ -2052,7 +2052,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to share. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "ID of the task to share (regular, CU-prefixed, or custom like PROJ-42). Obtain from clickup_task_list (field: id) or clickup_task_search."},
                     "guest_id": {"type": "integer", "description": "Numeric ID of the guest user. Obtain from clickup_guest_get or clickup_guest_invite (response.id)."},
                     "permission": {"type": "string", "description": "Access level: 'read' (view only), 'comment' (view + comment), 'create' (comment + create subtasks), 'edit' (full edit rights on this task)."}
                 },
@@ -2065,7 +2066,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "Task ID"},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
                     "guest_id": {"type": "integer", "description": "Guest user ID"}
                 },
                 "required": ["task_id", "guest_id"]
@@ -5681,10 +5683,9 @@ async fn dispatch_tool(
         }
 
         "clickup_guest_share_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            // #169: strip CU- and pass custom IDs with custom_task_ids/team_id.
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
@@ -5695,23 +5696,34 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: permission")?;
             let body = json!({"permission_level": permission});
             client
-                .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
+                .post(
+                    &format!(
+                        "/v2/task/{}/guest/{}{}",
+                        encode_path_segment(&task_id),
+                        guest_id,
+                        q
+                    ),
+                    &body,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Task {} shared with guest {}", task_id, guest_id)}))
         }
 
         "clickup_guest_unshare_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
                 .ok_or("Missing required parameter: guest_id")?;
             client
-                .delete(&format!("/v2/task/{}/guest/{}", task_id, guest_id))
+                .delete(&format!(
+                    "/v2/task/{}/guest/{}{}",
+                    encode_path_segment(&task_id),
+                    guest_id,
+                    q
+                ))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Guest {} unshared from task {}", guest_id, task_id)}))
