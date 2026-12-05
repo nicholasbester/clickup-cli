@@ -196,7 +196,17 @@ async fn timestamps_render_in_local_time_with_time_of_day() {
         "Asia/Kolkata",
         &["--output", "json-compact", "task", "get", "t1"],
     );
-    assert_eq!(t1[0]["due_date"], "2026-03-10 04:00");
+    assert_eq!(t1[0]["due_date"], "2026-03-10T04:00:00+05:30");
+    let t1_tsv = run(
+        d,
+        s,
+        "Asia/Kolkata",
+        &["--output", "tsv", "task", "get", "t1"],
+    );
+    assert!(
+        t1_tsv.contains("2026-03-10 04:00"),
+        "tsv keeps the human form: {t1_tsv}"
+    );
 
     let t2 = json_out(
         d,
@@ -217,7 +227,7 @@ async fn timestamps_render_in_local_time_with_time_of_day() {
         "Pacific/Tongatapu",
         &["--output", "json-compact", "task", "get", "t3"],
     );
-    assert_eq!(t3[0]["due_date"], "2026-03-10 12:00");
+    assert_eq!(t3[0]["due_date"], "2026-03-10T12:00:00+13:00");
 
     let doc = json_out(
         d,
@@ -225,12 +235,48 @@ async fn timestamps_render_in_local_time_with_time_of_day() {
         "UTC",
         &["--output", "json-compact", "doc", "get", "d1"],
     );
-    assert_eq!(doc[0]["date_created"], "2026-03-10");
+    assert_eq!(doc[0]["date_created"], "2026-03-10T00:00:00Z");
     let doc_csv = run(d, s, "UTC", &["--output", "csv", "doc", "get", "d1"]);
     assert!(
-        !doc_csv.contains("1773100800000"),
+        doc_csv.contains("2026-03-10 00:00"),
         "numeric timestamp formatted: {doc_csv}"
     );
+}
+
+#[tokio::test]
+async fn json_compact_tells_dst_fall_back_instants_apart() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    // 2026-11-01 01:30 occurs twice in New York: 05:30Z (EDT), 06:30Z (EST).
+    mount(
+        &server,
+        "/v2/task/t1",
+        json!({"id": "t1", "name": "n", "due_date": "1793511000000"}),
+    )
+    .await;
+    mount(
+        &server,
+        "/v2/task/t2",
+        json!({"id": "t2", "name": "n", "due_date": "1793514600000"}),
+    )
+    .await;
+    let d = dir.path();
+    let ny = "America/New_York";
+    let a = json_out(
+        d,
+        &server,
+        ny,
+        &["--output", "json-compact", "task", "get", "t1"],
+    );
+    let b = json_out(
+        d,
+        &server,
+        ny,
+        &["--output", "json-compact", "task", "get", "t2"],
+    );
+    assert_eq!(a[0]["due_date"], "2026-11-01T01:30:00-04:00");
+    assert_eq!(b[0]["due_date"], "2026-11-01T01:30:00-05:00");
+    assert_ne!(a[0]["due_date"], b[0]["due_date"]);
 }
 
 // ── task time-in-status ─────────────────────────────────────────────────────
@@ -349,6 +395,21 @@ async fn time_current_without_timer() {
     .unwrap();
     let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(serde_json::from_str::<Value>(text).unwrap(), json!([]));
+}
+
+#[tokio::test]
+async fn time_current_without_data_key() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(&server, "/v2/team/99/time_entries/current", json!({})).await;
+    let d = dir.path();
+    let json = json_out(d, &server, "UTC", &["--output", "json", "time", "current"]);
+    assert_eq!(json, json!([]));
+    let table = run(d, &server, "UTC", &["time", "current"]);
+    assert_eq!(table.trim(), "No timer running");
+    // csv/tsv print only the header row.
+    let csv = run(d, &server, "UTC", &["--output", "csv", "time", "current"]);
+    assert_eq!(csv, "id,task,duration,start,billable\n");
 }
 
 // ── workspace seats ─────────────────────────────────────────────────────────

@@ -306,7 +306,7 @@ The CLI side mirrors this contract on every paginated command via the matching f
 
 ## How It Works
 
-The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values.
+The MCP server uses JSON-RPC 2.0 over stdio. It reads requests from stdin and writes responses to stdout. The server uses the same HTTP client and authentication as the CLI commands, and returns **token-efficient compact responses** — the same field flattening as the CLI's table output, but as JSON. Status objects, priority objects, assignee arrays, and timestamps are all flattened to simple values. Timestamps come back as RFC 3339 with the server machine's local offset (e.g. `2026-03-10T04:00:00+05:30`, `Z` for UTC; a bare `YYYY-MM-DD` only when ClickUp marks the value date-only), so convert them back to Unix ms before passing a time to a tool.
 
 ```
 LLM ↔ JSON-RPC (stdio) ↔ clickup-cli mcp serve ↔ ClickUp API
