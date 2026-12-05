@@ -705,3 +705,45 @@ fn logout_reports_a_dangling_config_symlink() {
         "{stderr}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn logout_clears_the_global_token_despite_a_dangling_project_link() {
+    let dir = TempDir::new().unwrap();
+    let global = global_config_path(dir.path());
+    std::fs::write(
+        &global,
+        "[auth]\ntoken = \"pk_global_fixture\"\n[defaults]\nworkspace_id = \"111\"\n",
+    )
+    .unwrap();
+    let link = dir.path().join(".clickup.toml");
+    std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+    let o = clickup(dir.path())
+        .env_remove("CLICKUP_CONFIG")
+        .args(["auth", "logout"])
+        .output()
+        .unwrap();
+    let (_, stderr) = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Removed credentials from"), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Could not clear credentials from {}",
+            // The CLI reports the cwd-resolved path (e.g. /private/var on macOS).
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join(".clickup.toml")
+                .display()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("symlink whose target does not exist"),
+        "{stderr}"
+    );
+    let saved = clickup_cli::config::Config::load_from(&global).unwrap();
+    assert!(saved.auth.token.is_empty());
+    assert_eq!(saved.defaults.workspace_id.as_deref(), Some("111"));
+    assert!(!stderr.contains("pk_global_fixture"));
+}
