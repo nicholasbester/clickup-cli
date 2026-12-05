@@ -288,7 +288,8 @@ The contract is **opt-in and non-breaking**:
       "has_more": true,
       "returned": 42,
       "all": false,
-      "truncated": false              // true when `limit` dropped items, the 100-page cap stopped `all`, or the walk stopped on repeated pages
+      "truncated": false,             // true when `limit` dropped items, the 100-page cap stopped `all`, or the walk stopped on repeated pages
+      "stopped_on_repeat": true        // only present when the walk stopped on repeated pages
     }
   }
   ```
@@ -307,7 +308,7 @@ With `all=true` the server walks pages until natural termination:
 
 - `limit` dropped items (a `limit: 1` call on a 3-item last page returns `has_more: false, truncated: true`);
 - `all=true` stopped at the 100-page cap while the server still had more (`has_more` is then also `true`);
-- the walk stopped on repeated pages. `has_more` and `last_page` still report what the server last said, but the resume pointers (`next_cursor`, `next_start`/`next_start_id`, `next_page_timestamp`) are omitted, because they lead back into the repeated pages.
+- the walk stopped on repeated pages. The envelope then also carries `"stopped_on_repeat": true`. `has_more` and `last_page` still report what the server last said, but the resume pointers (`next_cursor`, `next_start`/`next_start_id`, `next_page_timestamp`) are omitted, because they lead back into the repeated pages. After a repeat stop, `has_more: true` does **not** mean "try `page` + 1" (or the same cursor): the server is ignoring the paging parameter, so further requests return the same items.
 
 Non-paginated list tools that accept `limit` (`clickup_member_list`, and `clickup_template_list` with `type` `list` or `folder`) return the same envelope when `limit` is given, with `style: "none"`, `has_more: false` and `truncated`; without `limit` they return the bare array. Other non-paginated MCP list tools take no `limit`.
 

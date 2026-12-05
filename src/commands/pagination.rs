@@ -29,7 +29,8 @@
 //! report incomplete results on **stderr**:
 //! - `warning: stopped after 100 pages ...` when `--all` hits the page cap
 //!   while the server still has more, with the flags to resume from;
-//! - `warning: pages N-1 and N repeated earlier results ...` when two pages
+//! - `warning: pages N-1 and N repeated earlier results ...` (`requests N-1
+//!   and N` for walkers without page numbers) when two pages
 //!   in a row add no new IDs (a server ignoring the page parameter), which
 //!   ends the walk; a single repeated page is dropped and the walk goes on;
 //! - `note: more results ...` when the server signals that a single page
@@ -138,12 +139,18 @@ fn warn_cap(resume: &str) {
     );
 }
 
-fn warn_repeat(page_no: usize) {
+/// `what` names the two repeated fetches, e.g. "pages 6 and 7" or
+/// "requests 2 and 3" (walkers without page numbers).
+fn warn_repeat(what: &str) {
     eprintln!(
-        "warning: pages {} and {} repeated earlier results (no new IDs); stopped the walk, results may be incomplete",
-        page_no - 1,
-        page_no
+        "warning: {} repeated earlier results (no new IDs); stopped the walk, results may be incomplete",
+        what
     );
+}
+
+/// "requests N-1 and N" for walkers that have no page number.
+fn requests_label(fetched: usize) -> String {
+    format!("requests {} and {}", fetched - 1, fetched)
 }
 
 /// Apply `--limit` and report whether it was reached. The caller asked for
@@ -190,7 +197,7 @@ where
         pages_fetched += 1;
         match guard.observe(&items) {
             PageCheck::Stop => {
-                warn_repeat(pages_fetched);
+                warn_repeat(&format!("pages {} and {}", current_page - 1, current_page));
                 more = false;
                 break;
             }
@@ -257,7 +264,7 @@ where
         pages_fetched += 1;
         match guard.observe(&items) {
             PageCheck::Stop => {
-                warn_repeat(pages_fetched);
+                warn_repeat(&requests_label(pages_fetched));
                 next_cursor = None;
                 break;
             }
@@ -352,7 +359,7 @@ where
         pages_fetched += 1;
         match guard.observe(&items) {
             PageCheck::Stop => {
-                warn_repeat(pages_fetched);
+                warn_repeat(&requests_label(pages_fetched));
                 resume = None;
                 break;
             }
@@ -454,7 +461,7 @@ where
         pages_fetched += 1;
         match guard.observe(&items) {
             PageCheck::Stop => {
-                warn_repeat(pages_fetched);
+                warn_repeat(&requests_label(pages_fetched));
                 break;
             }
             PageCheck::Repeat => {}

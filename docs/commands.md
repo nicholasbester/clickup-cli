@@ -31,7 +31,7 @@ Pattern: `clickup-cli <resource> <action> [ID] [flags]` (or `clkup` for short)
 Paginated output never hides truncation, and stdout keeps its shape (a plain list in every output mode); the signals go to stderr:
 
 - `warning: stopped after 100 pages (the --all cap); more results exist. Resume with ...` names the `--page`, `--cursor`, `--start`/`--start-id` or `--page-timestamp` value to continue from.
-- `warning: pages N-1 and N repeated earlier results ...; results may be incomplete` when two pages in a row contain only IDs already returned (a server ignoring the page parameter). A single repeated page is dropped and the walk continues.
+- `warning: pages N-1 and N repeated earlier results ...; results may be incomplete` (actual page numbers for page-style lists; `requests N-1 and N` for cursor, comment and audit-log walks) when two pages in a row contain only IDs already returned (a server ignoring the page parameter). A single repeated page is dropped and the walk continues.
 - `note: more results exist; next page: --page N` (or `--cursor X`) `(or --all)` when a single page (no `--all`) is not the last one, as reported by the server's `last_page: false` or `next_cursor`. Endpoints that send no such signal (task templates) get no note. Comment lists print `note: more results may exist (full page); next page: --start MS --start-id ID` after a full page of 25, and `audit-log query --page-rows N` prints the next `--page-timestamp` after a full page of N.
 - Notes are skipped once `--limit` is reached. Cursor and ID values are shell-quoted when they contain spaces or shell metacharacters.
 

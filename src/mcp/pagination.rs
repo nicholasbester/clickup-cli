@@ -43,6 +43,7 @@
 //!       "truncated": false               // true when `limit` dropped items,
 //!                                        // `all` stopped at the 100-page cap, or
 //!                                        // the walk stopped on repeated pages
+//!       "stopped_on_repeat": true        // only present after a repeat stop
 //!     }
 //!   }
 //!   ```
@@ -294,7 +295,7 @@ where
     // page= request. Telling them has_more=false in that case is misleading.
     let has_more = !last_page;
     let last_observed_page = if args.all { current_page } else { start_page };
-    Ok(json!({
+    let mut envelope = json!({
         "items": compact_arr,
         "pagination": {
             "style": "page",
@@ -305,7 +306,11 @@ where
             "all": args.all,
             "truncated": truncated,
         }
-    }))
+    });
+    if repeated {
+        envelope["pagination"]["stopped_on_repeat"] = json!(true);
+    }
+    Ok(envelope)
 }
 
 /// Run a cursor-based pagination loop. `build_path(cursor)` should return a
@@ -393,6 +398,9 @@ where
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
     pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
     // After a repeat stop the cursor only leads back into repeated pages.
     if let Some(c) = next_cursor.filter(|_| !repeated) {
         pagination.insert("next_cursor".into(), json!(c));
@@ -537,6 +545,9 @@ where
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
     pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
     // After a repeat stop the boundary only leads back into repeated pages.
     if let Some((d, i)) = next_boundary.filter(|_| !repeated) {
         pagination.insert("next_start".into(), json!(d));
@@ -679,6 +690,9 @@ where
     pagination.insert("returned".into(), json!(returned));
     pagination.insert("all".into(), json!(args.all));
     pagination.insert("truncated".into(), json!(truncated));
+    if repeated {
+        pagination.insert("stopped_on_repeat".into(), json!(true));
+    }
     // After a repeat stop the boundary only leads back into repeated pages.
     if let Some(t) = next_boundary.filter(|_| !repeated) {
         pagination.insert("next_page_timestamp".into(), json!(t));
@@ -1459,6 +1473,7 @@ mod tests {
         // The repeat stop is reported, and the server's own signal (no
         // `last_page`, non-empty page) is not rewritten into `last_page: true`.
         assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
         assert_eq!(p["last_page"], json!(false));
         assert_eq!(p["has_more"], json!(true));
     }
@@ -1507,6 +1522,7 @@ mod tests {
         assert_eq!(result["items"].as_array().unwrap().len(), 1);
         assert_eq!(p["truncated"], json!(true));
         assert_eq!(p["has_more"], json!(true), "server still sent a cursor");
+        assert_eq!(p["stopped_on_repeat"], json!(true));
         assert!(p.get("next_cursor").is_none(), "{p}");
     }
 
@@ -1564,6 +1580,7 @@ mod tests {
         let p = &result["pagination"];
         assert_eq!(result["items"].as_array().unwrap().len(), 25);
         assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
         assert!(p.get("next_start").is_none(), "{p}");
         assert!(p.get("next_start_id").is_none(), "{p}");
     }
@@ -1598,12 +1615,14 @@ mod tests {
         let limited = run(json!({"limit": 1})).await;
         assert_eq!(limited["pagination"]["truncated"], json!(true));
         assert_eq!(limited["pagination"]["next_page_timestamp"], json!(20));
+        assert!(limited["pagination"].get("stopped_on_repeat").is_none());
 
         // The server ignores pageTimestamp: repeat stop after 3 requests.
         let repeated = run(json!({"all": true})).await;
         let p = &repeated["pagination"];
         assert_eq!(repeated["items"].as_array().unwrap().len(), 2);
         assert_eq!(p["truncated"], json!(true));
+        assert_eq!(p["stopped_on_repeat"], json!(true));
         assert!(p.get("next_page_timestamp").is_none(), "{p}");
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }

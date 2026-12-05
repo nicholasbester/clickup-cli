@@ -261,10 +261,35 @@ async fn all_stops_when_a_page_repeats_earlier_ids() {
     assert_eq!(stdout_of(&out), "tpl1\ntpl2\n");
     let err = stderr_of(&out);
     assert!(
-        err.contains("pages 2 and 3 repeated earlier results"),
+        err.contains("pages 1 and 2 repeated earlier results"),
         "stderr: {err}"
     );
     assert!(err.contains("results may be incomplete"), "stderr: {err}");
+}
+
+#[tokio::test]
+async fn repeat_warning_names_actual_page_numbers() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/team/9001/taskTemplate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "templates": [{"id": "tpl1", "name": "A"}],
+        })))
+        .mount(&server)
+        .await;
+
+    let out = clickup(dir.path(), &server)
+        .args(["template", "list", "--page", "5", "--all", "-q"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("pages 6 and 7 repeated earlier results"),
+        "stderr: {err}"
+    );
 }
 
 #[tokio::test]
@@ -312,6 +337,10 @@ async fn cursor_walk_stops_on_repeated_pages() {
     assert_eq!(requests(&server).await, 3);
     assert_eq!(stdout_of(&out), "d1\n");
     let err = stderr_of(&out);
+    assert!(
+        err.contains("requests 2 and 3 repeated earlier results"),
+        "stderr: {err}"
+    );
     assert!(err.contains("results may be incomplete"), "stderr: {err}");
     // No resume hint: the cursor only leads back into the repeated pages.
     assert!(!err.contains("next page"), "stderr: {err}");
@@ -744,6 +773,7 @@ async fn mcp_repeat_stop_sets_truncated() {
     assert_eq!(requests(&server).await, 3);
     assert_eq!(res["items"].as_array().unwrap().len(), 1);
     assert_eq!(res["pagination"]["truncated"], json!(true));
+    assert_eq!(res["pagination"]["stopped_on_repeat"], json!(true));
     // The server's own signal is kept, not rewritten to last_page: true.
     assert_eq!(res["pagination"]["last_page"], json!(false));
 }
