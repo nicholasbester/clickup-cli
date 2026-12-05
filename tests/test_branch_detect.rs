@@ -31,6 +31,10 @@ fn git_init_with_branch(dir: &Path, branch: &str) {
 fn clickup(dir: &Path, server: &MockServer) -> Command {
     let mut cmd = Command::cargo_bin("clickup-cli").unwrap();
     cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .env_remove("CLICKUP_CONFIG")
+        .env_remove("CLICKUP_OUTPUT")
         .env("CLICKUP_API_URL", server.uri())
         .env("CLICKUP_TOKEN", "pk_test")
         .env("CLICKUP_WORKSPACE", "99")
