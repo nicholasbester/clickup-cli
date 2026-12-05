@@ -133,18 +133,32 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 fn warn_cap(resume: &str) {
-    eprintln!(
-        "warning: stopped after {} pages (the --all cap); more results exist. Resume with {}",
-        MAX_PAGES, resume
+    crate::output::warning(
+        "page_cap",
+        &format!(
+            "warning: stopped after {} pages (the --all cap); more results exist. Resume with {}",
+            MAX_PAGES, resume
+        ),
+        serde_json::json!({ "pages": MAX_PAGES, "next": resume }),
     );
+}
+
+/// The "more results exist" note; `next` is the flags that fetch the next
+/// page (`None` when the boundary could not be read).
+fn note_more(text: &str, next: Option<&str>) {
+    crate::output::note("more_results", text, serde_json::json!({ "next": next }));
 }
 
 /// `what` names the two repeated fetches, e.g. "pages 6 and 7" or
 /// "requests 2 and 3" (walkers without page numbers).
 fn warn_repeat(what: &str) {
-    eprintln!(
-        "warning: {} repeated earlier results (no new IDs); stopped the walk, results may be incomplete",
-        what
+    crate::output::warning(
+        "repeated_page",
+        &format!(
+            "warning: {} repeated earlier results (no new IDs); stopped the walk, results may be incomplete",
+            what
+        ),
+        serde_json::json!({ "repeated": what }),
     );
 }
 
@@ -221,9 +235,10 @@ where
 
     let limit_hit = apply_limit(cli, &mut collected);
     if more && !limit_hit {
-        eprintln!(
-            "note: more results exist; next page: --page {} (or --all)",
-            current_page + 1
+        let next = format!("--page {}", current_page + 1);
+        note_more(
+            &format!("note: more results exist; next page: {} (or --all)", next),
+            Some(&next),
         );
     }
     Ok(collected)
@@ -291,9 +306,10 @@ where
     let limit_hit = apply_limit(cli, &mut collected);
     if let Some(c) = next_cursor {
         if !limit_hit {
-            eprintln!(
-                "note: more results exist; next page: --cursor {} (or --all)",
-                shell_quote(&c)
+            let next = format!("--cursor {}", shell_quote(&c));
+            note_more(
+                &format!("note: more results exist; next page: {} (or --all)", next),
+                Some(&next),
             );
         }
     }
@@ -397,10 +413,13 @@ where
     let limit_hit = apply_limit(cli, &mut collected);
     if let Some((d, i)) = resume {
         if !limit_hit {
-            eprintln!(
-                "note: more results may exist (full page); next page: --start {} --start-id {} (or --all)",
-                d,
-                shell_quote(&i)
+            let next = format!("--start {} --start-id {}", d, shell_quote(&i));
+            note_more(
+                &format!(
+                    "note: more results may exist (full page); next page: {} (or --all)",
+                    next
+                ),
+                Some(&next),
             );
         }
     }
@@ -571,8 +590,10 @@ pub fn crowded_note(t: i64) -> String {
 }
 
 fn warn_no_boundary() {
-    eprintln!(
-        "warning: could not read the next-page boundary (no event time on the last row of a full page); stopped the walk, results may be incomplete"
+    crate::output::warning(
+        "no_page_boundary",
+        "warning: could not read the next-page boundary (no event time on the last row of a full page); stopped the walk, results may be incomplete",
+        serde_json::Value::Null,
     );
 }
 
@@ -691,12 +712,19 @@ where
     let limit_hit = apply_limit(cli, &mut collected);
     if !limit_hit {
         match resume {
-            Some(Some(t)) => eprintln!(
-                "note: more results may exist (full page); next page: --page-timestamp {} (or --all)",
-                t
-            ),
-            Some(None) => eprintln!(
-                "note: more results may exist (full page), but the next-page boundary could not be read (no event time on the last row)"
+            Some(Some(t)) => {
+                let next = format!("--page-timestamp {}", t);
+                note_more(
+                    &format!(
+                        "note: more results may exist (full page); next page: {} (or --all)",
+                        next
+                    ),
+                    Some(&next),
+                )
+            }
+            Some(None) => note_more(
+                "note: more results may exist (full page), but the next-page boundary could not be read (no event time on the last row)",
+                None,
             ),
             None => {}
         }
@@ -704,7 +732,11 @@ where
             warn_no_boundary();
         }
         if let Some(t) = crowded {
-            eprintln!("warning: {}", crowded_message(t));
+            crate::output::warning(
+                "crowded_timestamp",
+                &format!("warning: {}", crowded_message(t)),
+                serde_json::json!({ "timestamp": t }),
+            );
         }
     }
     Ok(collected)

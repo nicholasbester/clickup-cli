@@ -59,6 +59,7 @@ async fn run(mut cli: Cli) -> i32 {
     use std::mem;
     let output = cli.output.clone();
     clickup_cli::output::set_list_limit(cli.limit);
+    clickup_cli::output::set_stderr_mode(&output);
     if let Err(e) = commands::pagination::check_pagination_flags(&cli, &cli.command) {
         e.print(&output);
         return e.exit_code();
@@ -110,9 +111,13 @@ async fn run(mut cli: Cli) -> i32 {
     };
     let planned = clickup_cli::output::dry_run_writes();
     if planned > 0 {
-        eprintln!(
-            "Dry run: {} write request(s) printed above were not sent (reads still ran).",
-            planned
+        clickup_cli::output::note(
+            "dry_run",
+            &format!(
+                "Dry run: {} write request(s) printed above were not sent (reads still ran).",
+                planned
+            ),
+            serde_json::json!({ "writes": planned }),
         );
     }
     match result {

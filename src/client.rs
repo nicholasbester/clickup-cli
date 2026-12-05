@@ -578,13 +578,25 @@ impl ClickUpClient {
         if status == 429 && !state.rate_limit_retried && !beyond_cap {
             state.rate_limit_retried = true;
             let wait = wait.unwrap_or(1);
-            eprintln!("Rate limited. Waiting {} seconds...", wait);
+            crate::output::note(
+                "rate_limited",
+                &format!(
+                    "Rate limited. Waiting {} second{}...",
+                    wait,
+                    if wait == 1 { "" } else { "s" }
+                ),
+                serde_json::json!({ "status": 429, "retry_after_secs": wait }),
+            );
             return Step::Retry(wait);
         }
 
         if (500..=599).contains(&status) && replayable && state.backoff_retries < MAX_RETRIES {
             let wait = state.backoff(); // 1, 2, 4 units
-            eprintln!("Server error ({}). Retrying in {}s...", status, wait);
+            crate::output::note(
+                "server_error_retry",
+                &format!("Server error ({}). Retrying in {}s...", status, wait),
+                serde_json::json!({ "status": status, "retry_after_secs": wait }),
+            );
             return Step::Retry(wait);
         }
 
@@ -651,7 +663,11 @@ impl ClickUpClient {
             } else {
                 "transport error"
             };
-            eprintln!("{} failed ({}). Retrying in {}s...", verb, kind, wait);
+            crate::output::note(
+                "transport_retry",
+                &format!("{} failed ({}). Retrying in {}s...", verb, kind, wait),
+                serde_json::json!({ "reason": kind, "retry_after_secs": wait }),
+            );
             return Step::Retry(wait);
         }
         // reqwest's message embeds the full URL; show the path with secret
@@ -859,9 +875,13 @@ impl ClickUpClient {
         }
         let fail = |message: String| CliError::ClientError { message, status: 0 };
         if let Some(origin) = non_default_origin(&self.base_url) {
-            eprintln!(
-                "warning: the API base URL is {}, not https://api.clickup.com: the OAuth client secret and code will be sent there",
-                origin
+            crate::output::warning(
+                "non_default_api_url",
+                &format!(
+                    "warning: the API base URL is {}, not https://api.clickup.com: the OAuth client secret and code will be sent there",
+                    origin
+                ),
+                serde_json::json!({ "origin": origin }),
             );
         }
         let http = reqwest::Client::builder()

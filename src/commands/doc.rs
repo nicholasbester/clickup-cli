@@ -391,12 +391,16 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             if let Err(e) = edit {
                 // The binary is already on the CDN; tell the caller how to
                 // finish the embed without re-uploading.
-                eprintln!(
-                    "Image uploaded to {} but embedding it in page {} failed.\n\
-                     Retry without re-uploading: clickup-cli doc edit-page {} {} \
-                     --content \"![{}]({})\" --mode {} \
-                     (keep the image markdown on its own line so ClickUp converts it)",
-                    url, page_id, doc_id, page_id, alt, url, mode
+                crate::output::warning(
+                    "embed_failed",
+                    &format!(
+                        "Image uploaded to {} but embedding it in page {} failed.\n\
+                         Retry without re-uploading: clickup-cli doc edit-page {} {} \
+                         --content \"![{}]({})\" --mode {} \
+                         (keep the image markdown on its own line so ClickUp converts it)",
+                        url, page_id, doc_id, page_id, alt, url, mode
+                    ),
+                    serde_json::json!({ "url": url, "doc_id": doc_id, "page_id": page_id }),
                 );
                 return Err(e);
             }

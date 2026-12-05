@@ -169,7 +169,9 @@ impl CliError {
             if let Some(status) = self.status().filter(|s| *s != 0) {
                 json["status"] = serde_json::json!(status);
             }
-            eprintln!("{}", serde_json::to_string_pretty(&json).unwrap());
+            // One line, like the JSON-mode notes before it (#195), so every
+            // stderr line parses as JSON.
+            eprintln!("{}", json);
         } else {
             eprintln!("Error: {}", self.message());
             if let Some(status) = self.status().filter(|s| *s != 0) {

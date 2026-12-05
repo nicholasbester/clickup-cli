@@ -173,11 +173,15 @@ fn resolve_output_with(
             status: 0,
         }),
         Some(source) => {
-            eprintln!(
-                "warning: ignoring unknown output mode '{}' from {} (valid: {}); using table",
-                value,
-                source,
-                output::OUTPUT_MODES.join(", ")
+            output::warning(
+                "unknown_output_mode",
+                &format!(
+                    "warning: ignoring unknown output mode '{}' from {} (valid: {}); using table",
+                    value,
+                    source,
+                    output::OUTPUT_MODES.join(", ")
+                ),
+                serde_json::json!({ "value": value, "source": source }),
             );
             Ok("table".to_string())
         }
@@ -194,7 +198,11 @@ fn config_output(warn_unreadable: bool) -> Option<(String, std::path::PathBuf)> 
         Ok(layers) => layers,
         Err(err) => {
             if warn_unreadable {
-                eprintln!("warning: {}; [defaults] output not applied", err);
+                output::warning(
+                    "config_unreadable",
+                    &format!("warning: {}; [defaults] output not applied", err),
+                    serde_json::Value::Null,
+                );
             }
             return None;
         }

@@ -163,9 +163,13 @@ pub fn save_token(
     } else if needs_keychain {
         previous = store.get().ok().flatten();
         if let Err(error) = store.delete() {
-            eprintln!(
-                "warning: could not remove the previous OS keychain credential ({}); continuing with file storage. Remove the 'clickup-cli' keychain entry manually if it is no longer wanted.",
-                error
+            crate::output::warning(
+                "keychain_remove_failed",
+                &format!(
+                    "warning: could not remove the previous OS keychain credential ({}); continuing with file storage. Remove the 'clickup-cli' keychain entry manually if it is no longer wanted.",
+                    error
+                ),
+                serde_json::Value::Null,
             );
             // Nothing was deleted, so there is nothing to roll back.
             needs_keychain = false;

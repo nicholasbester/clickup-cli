@@ -292,7 +292,12 @@ fn maybe_print_breadcrumb(cli: &Cli, git: &GitConfig, task: &ResolvedTask) {
         return;
     }
     if let TaskSource::Branch(branch) = &task.source {
-        eprintln!("resolved task {} from branch {}", task.raw, branch);
+        // Table mode only (gated above), so this always prints as text.
+        crate::output::note(
+            "task_from_branch",
+            &format!("resolved task {} from branch {}", task.raw, branch),
+            serde_json::json!({ "task": task.raw, "branch": branch }),
+        );
     }
 }
 

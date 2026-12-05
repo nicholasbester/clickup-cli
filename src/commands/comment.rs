@@ -207,7 +207,11 @@ async fn cli_comment_body(
     let (body, warning) =
         comment_body_enriched(client, workspace_id, markdown, text, link_preview).await;
     if let Some(w) = warning {
-        eprintln!("Warning: {w}");
+        crate::output::warning(
+            "mention_lookup_failed",
+            &format!("Warning: {w}"),
+            serde_json::Value::Null,
+        );
     }
     body
 }
