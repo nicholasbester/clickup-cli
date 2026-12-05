@@ -412,14 +412,21 @@ where
 pub enum BodyStep {
     /// Ask for the next page with this `pageTimestamp`.
     Continue(i64),
-    /// Natural end: an empty page, a short page without a readable
-    /// boundary, or a page that did not move the boundary but is short or
-    /// holds only rows at the boundary (the last page of a server whose
-    /// `pageTimestamp` is inclusive).
+    /// Natural end: an empty page, a page that is not full without a
+    /// readable boundary, or a page that did not move the boundary and is
+    /// not full while holding only rows at the boundary (the last page of a
+    /// server whose `pageTimestamp` is inclusive). A page with some
+    /// unreadable times that did not move the boundary also ends here when
+    /// it is short.
     End,
-    /// The boundary did not move on a full page of mixed times: the next
-    /// request would be identical. Stop and say results may be incomplete.
+    /// The boundary did not move on a page of mixed times: the next request
+    /// would be identical. Stop and say results may be incomplete.
     Stuck,
+    /// A full page with every row at the boundary time `T`, which did not
+    /// move: more events share `T` than one page holds, and timestamp paging
+    /// cannot get past them. (Exactly one full page of such events looks the
+    /// same, so that case warns too.)
+    Crowded(i64),
     /// A full page whose last row has no readable time: the next boundary
     /// is unknown, so more results may exist.
     NoBoundary,
@@ -433,7 +440,8 @@ pub struct BodyPage {
     /// walk order.
     pub next: Option<i64>,
     /// The page held at least `pageRows` rows (or, walking with no
-    /// `pageRows`, at least as many as the biggest earlier page).
+    /// `pageRows`, more than one row and at least as many as the biggest
+    /// earlier page).
     pub full: bool,
     pub step: BodyStep,
 }
@@ -487,33 +495,49 @@ impl<T: Fn(&Value) -> Option<i64>> BodyPager<T> {
         }
         let count = items.len();
         let next = items.last().and_then(&self.time);
+        // Dedup only against earlier pages: identical id-less rows within
+        // one page are distinct events.
+        let keys: Vec<String> = items.iter().map(row_key).collect();
         let fresh: Vec<Value> = items
             .iter()
-            .filter(|item| self.seen.insert(row_key(item)))
-            .cloned()
+            .zip(&keys)
+            .filter(|(_, key)| !self.seen.contains(*key))
+            .map(|(item, _)| item.clone())
             .collect();
+        self.seen.extend(keys);
         let widest = self.widest;
         self.widest = widest.max(count);
         let full = match self.page_rows {
             Some(rows) => count >= rows,
-            None => walking && count >= widest,
+            None => walking && count > 1 && count >= widest,
         };
-        let short = count < self.page_rows.unwrap_or(usize::MAX).min(widest);
 
         let step = match next {
             _ if count == 0 => BodyStep::End,
             None if full => BodyStep::NoBoundary,
             None => BodyStep::End,
-            Some(t) if Some(t) == current => {
-                let all_at_boundary = times
-                    .as_ref()
-                    .is_some_and(|times| times.iter().all(|&x| x == t));
-                if all_at_boundary || short {
-                    BodyStep::End
-                } else {
-                    BodyStep::Stuck
+            Some(t) if Some(t) == current => match &times {
+                // Every row at the boundary: the inclusive server's last page,
+                // unless the page is full.
+                Some(times) if times.iter().all(|&x| x == t) => {
+                    if full {
+                        BodyStep::Crowded(t)
+                    } else {
+                        BodyStep::End
+                    }
                 }
-            }
+                Some(_) => BodyStep::Stuck,
+                // Some times unreadable (page left unsorted): a short page
+                // is the end, a full one is stuck.
+                None => {
+                    let short = count < self.page_rows.unwrap_or(usize::MAX).min(widest);
+                    if short {
+                        BodyStep::End
+                    } else {
+                        BodyStep::Stuck
+                    }
+                }
+            },
             Some(t) => BodyStep::Continue(t),
         };
         BodyPage {
@@ -534,6 +558,18 @@ fn row_key(item: &Value) -> String {
     }
 }
 
+fn crowded_message(t: i64) -> String {
+    format!(
+        "more events share timestamp {} than one page holds; results may be incomplete",
+        t
+    )
+}
+
+/// Message for [`BodyStep::Crowded`], shared with the MCP envelope `note`.
+pub fn crowded_note(t: i64) -> String {
+    crowded_message(t)
+}
+
 fn warn_no_boundary() {
     eprintln!(
         "warning: could not read the next-page boundary (no event time on the last row of a full page); stopped the walk, results may be incomplete"
@@ -548,6 +584,10 @@ fn warn_no_boundary() {
 /// Without `--all`, a page holding `pageRows` items (only known when the
 /// caller set it) gets a stderr note naming the next `--page-timestamp`, or
 /// saying it could not be read.
+///
+/// With `--all` and no `pageDirection`, `before` is sent on every request so
+/// the server pages the way the pager sorts (newest first). A single page
+/// sends no direction, and its note names `--page-direction before`.
 ///
 /// The 8-arg signature is intentional: collapsing the four
 /// caller-provided behaviours (URL, body, pagination state, advance) into
@@ -571,10 +611,15 @@ where
         .get("pageRows")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize);
+    let mut extra_pagination = extra_pagination;
     let direction = extra_pagination
         .get("pageDirection")
         .and_then(|v| v.as_str())
         .map(String::from);
+    // No direction is walked as `before`; say so to the server when walking.
+    if direction.is_none() && cli.all {
+        extra_pagination.insert("pageDirection".into(), serde_json::json!("before"));
+    }
     let mut pager = BodyPager::new(item_time, direction.as_deref(), page_rows);
     let mut current_timestamp = start_timestamp;
     let mut collected: Vec<Value> = Vec::new();
@@ -583,6 +628,7 @@ where
     // After a single full page (no `--all`): the next boundary, if readable.
     let mut resume: Option<Option<i64>> = None;
     let mut no_boundary = false;
+    let mut crowded: Option<i64> = None;
 
     loop {
         let mut body = base_body();
@@ -621,6 +667,10 @@ where
                 no_boundary = true;
                 break;
             }
+            BodyStep::Crowded(t) => {
+                crowded = Some(t);
+                break;
+            }
             BodyStep::Continue(t) => t,
         };
         if cli.limit.is_some_and(|limit| collected.len() >= limit) {
@@ -637,7 +687,12 @@ where
     if !limit_hit {
         match resume {
             Some(Some(t)) => eprintln!(
-                "note: more results may exist (full page); next page: --page-timestamp {} (or --all)",
+                "note: more results may exist (full page); next page: {}--page-timestamp {} (or --all)",
+                if direction.is_none() {
+                    "--page-direction before "
+                } else {
+                    ""
+                },
                 t
             ),
             Some(None) => eprintln!(
@@ -647,6 +702,9 @@ where
         }
         if no_boundary {
             warn_no_boundary();
+        }
+        if let Some(t) = crowded {
+            eprintln!("warning: {}", crowded_message(t));
         }
     }
     Ok(collected)

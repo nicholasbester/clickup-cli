@@ -331,10 +331,10 @@ async fn cli_all_walks_before_pages_with_exact_bodies() {
     assert_eq!(
         bodies(&server).await,
         vec![
-            body(json!({"pageRows": 3})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(5)})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(2)})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(1)})),
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(5)})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(2)})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(1)})),
         ]
     );
 }
@@ -446,7 +446,10 @@ async fn cli_full_page_note_resumes_where_it_left_off() {
         &["--page-rows", "3", "--output", "json"],
     );
     assert_eq!(ids_json(&out), ev([5, 4, 3]));
-    let hint = format!("next page: --page-timestamp {} (or --all)", ts(3));
+    let hint = format!(
+        "next page: --page-direction before --page-timestamp {} (or --all)",
+        ts(3)
+    );
     assert!(err.contains(&hint), "stderr: {err}");
 
     let t = ts(3).to_string();
@@ -633,7 +636,7 @@ async fn mcp_envelope_with_page_rows() {
     assert_eq!(
         res["pagination"],
         json!({
-            "style": "body", "has_more": true, "returned": 10, "all": false,
+            "style": "body", "page_direction": "before", "has_more": true, "returned": 10, "all": false,
             "truncated": false, "next_page_timestamp": ts(16),
         })
     );
@@ -658,15 +661,15 @@ async fn mcp_all_with_limit_truncates_and_resumes_after_last_returned() {
     assert_eq!(
         res["pagination"],
         json!({
-            "style": "body", "has_more": true, "returned": 4, "all": true,
+            "style": "body", "page_direction": "before", "has_more": true, "returned": 4, "all": true,
             "truncated": true, "next_page_timestamp": ts(7),
         })
     );
     assert_eq!(
         bodies(&server).await,
         vec![
-            body(json!({"pageRows": 3})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(8)})),
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(8)})),
         ]
     );
 }
@@ -691,10 +694,10 @@ async fn mcp_all_with_limit_natural_end() {
     assert_eq!(
         bodies(&server).await,
         vec![
-            body(json!({"pageRows": 3})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(5)})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(2)})),
-            body(json!({"pageRows": 3, "pageTimestamp": ts(1)})),
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(5)})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(2)})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(1)})),
         ]
     );
 }
@@ -939,10 +942,10 @@ async fn cli_no_direction_oldest_first_pages_walk_cleanly() {
     assert_eq!(
         bodies(&server).await,
         vec![
-            body(json!({"pageRows": 2})),
-            body(json!({"pageRows": 2, "pageTimestamp": ts(4)})),
-            body(json!({"pageRows": 2, "pageTimestamp": ts(2)})),
-            body(json!({"pageRows": 2, "pageTimestamp": ts(1)})),
+            body(json!({"pageDirection": "before", "pageRows": 2})),
+            body(json!({"pageDirection": "before", "pageRows": 2, "pageTimestamp": ts(4)})),
+            body(json!({"pageDirection": "before", "pageRows": 2, "pageTimestamp": ts(2)})),
+            body(json!({"pageDirection": "before", "pageRows": 2, "pageTimestamp": ts(1)})),
         ]
     );
 }
@@ -1004,7 +1007,10 @@ async fn inclusive_single_event_without_page_rows_ends_quietly() {
     assert_eq!(err, "");
     assert_eq!(
         bodies(&server).await,
-        vec![body(json!({})), body(json!({"pageTimestamp": ts(1)}))]
+        vec![
+            body(json!({"pageDirection": "before"})),
+            body(json!({"pageDirection": "before", "pageTimestamp": ts(1)}))
+        ]
     );
 
     let server = MockServer::start().await;
@@ -1077,4 +1083,176 @@ async fn mcp_rejects_bad_filter_and_page_rows_types() {
         assert!(err.contains(needle), "{args}: {err}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+// ── Round 3: same-millisecond pages, short mixed pages, in-page dedup ───────
+
+/// An inclusive server holding `count` events all at one millisecond `T`,
+/// newest-first by number, serving `rows` per page (or `pageRows`).
+struct SameMs {
+    count: i64,
+    rows: usize,
+}
+
+const T_SAME: i64 = BASE + 42_000;
+
+impl Respond for SameMs {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        let p = &body["pagination"];
+        let rows = p["pageRows"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(self.rows);
+        let b = p["pageTimestamp"].as_i64().unwrap_or(NOW);
+        let data: Vec<Value> = (1..=self.count)
+            .rev()
+            .filter(|_| T_SAME <= b)
+            .take(rows)
+            .map(|n| json!({"id": format!("ev{n}"), "eventTime": T_SAME}))
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+    }
+}
+
+/// 7 events in one millisecond, 3 per page: timestamp paging cannot get past
+/// them, so the walk warns instead of returning 3 events silently.
+#[tokio::test]
+async fn crowded_millisecond_warns_cli_and_mcp() {
+    let crowded = format!("more events share timestamp {T_SAME} than one page holds");
+    for page_rows in [Some(3), None] {
+        let rows_arg: Vec<&str> = match page_rows {
+            Some(_) => vec!["--page-rows", "3"],
+            None => vec![],
+        };
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(ENDPOINT))
+            .respond_with(SameMs { count: 7, rows: 3 })
+            .mount(&server)
+            .await;
+        let (out, err) = cli(
+            dir.path(),
+            &server,
+            &[&rows_arg[..], &["--all", "-q"][..]].concat(),
+        );
+        assert_eq!(out, "ev7\nev6\nev5\n", "{page_rows:?}");
+        assert!(err.contains(&crowded), "{page_rows:?}: {err}");
+        assert_eq!(bodies(&server).await.len(), 2, "{page_rows:?}");
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(ENDPOINT))
+            .respond_with(SameMs { count: 7, rows: 3 })
+            .mount(&server)
+            .await;
+        let mut args = json!({"applicability": "auth-and-security", "all": true});
+        if let Some(n) = page_rows {
+            args["page_rows"] = json!(n);
+        }
+        let res = mcp(dir.path(), &server, args);
+        assert_eq!(item_ids(&res["items"]), ev([7, 6, 5]), "{page_rows:?}");
+        let p = &res["pagination"];
+        assert_eq!(p["has_more"], json!(true), "{p}");
+        assert_eq!(p["truncated"], json!(true), "{p}");
+        assert!(p["note"].as_str().unwrap().contains(&crowded), "{p}");
+        assert!(p.get("next_page_timestamp").is_none(), "{p}");
+    }
+}
+
+/// Without --all, a full page of same-millisecond events still gets the
+/// full-page note.
+#[tokio::test]
+async fn crowded_millisecond_single_page_notes_full_page() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(SameMs { count: 7, rows: 3 })
+        .mount(&server)
+        .await;
+    let (_, err) = cli(dir.path(), &server, &["--page-rows", "3", "-q"]);
+    assert!(err.contains("more results may exist (full page)"), "{err}");
+}
+
+/// A page with an unreadable time that does not move the boundary but is
+/// short is the natural end, not a repeat.
+#[tokio::test]
+async fn short_mixed_time_page_on_the_boundary_ends_quietly() {
+    struct Mixed;
+    impl Respond for Mixed {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let data = match body["pagination"]["pageTimestamp"].as_i64() {
+                None => json!([
+                    {"id": "ev4", "eventTime": ts(4)},
+                    {"id": "ev3", "eventTime": ts(3)},
+                    {"id": "ev2", "eventTime": ts(2)},
+                ]),
+                // Inclusive: the boundary row again, after an event with no
+                // readable time.
+                Some(t) if t == ts(2) => json!([
+                    {"id": "evx", "when": "?"},
+                    {"id": "ev2", "eventTime": ts(2)},
+                ]),
+                Some(t) => panic!("unexpected pageTimestamp {t}"),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(Mixed)
+        .mount(&server)
+        .await;
+    let (out, err) = cli(dir.path(), &server, &["--page-rows", "3", "--all", "-q"]);
+    assert_eq!(out, "ev4\nev3\nev2\nevx\n");
+    assert_eq!(err, "");
+    assert_eq!(
+        bodies(&server).await,
+        vec![
+            body(json!({"pageDirection": "before", "pageRows": 3})),
+            body(json!({"pageDirection": "before", "pageRows": 3, "pageTimestamp": ts(2)})),
+        ]
+    );
+}
+
+/// Identical id-less rows within one page are distinct events: both kept.
+#[tokio::test]
+async fn identical_idless_rows_within_a_page_are_kept() {
+    struct Twins;
+    impl Respond for Twins {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let data = match body["pagination"]["pageTimestamp"].as_i64() {
+                None => json!([
+                    {"eventType": "USER_LOGIN", "eventTime": ts(2)},
+                    {"eventType": "USER_LOGIN", "eventTime": ts(2)},
+                    {"eventType": "USER_LOGOUT", "eventTime": ts(1)},
+                ]),
+                Some(_) => json!([]),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(Twins)
+        .mount(&server)
+        .await;
+    let (out, _) = cli(dir.path(), &server, &["--all", "--output", "json"]);
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3, "{rows}");
+
+    let res = mcp(
+        dir.path(),
+        &server,
+        json!({"applicability": "auth-and-security", "all": true}),
+    );
+    assert_eq!(res["items"].as_array().unwrap().len(), 3, "{res}");
 }

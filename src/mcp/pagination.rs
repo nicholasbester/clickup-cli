@@ -36,7 +36,7 @@
 //!       "next_start": 1700000000,        // start_id style only, omitted when exhausted
 //!       "next_start_id": "...",          // start_id style only, omitted when exhausted
 //!       "next_page_timestamp": 1700000,  // body style only, omitted when exhausted
-//!       "page_direction": "before",      // body style only, echoes caller input
+//!       "page_direction": "before",      // body style only: caller input, or "before" if none
 //!       "has_more": true,
 //!       "returned": 42,
 //!       "all": false,
@@ -598,6 +598,14 @@ where
 {
     let page_rows = args.page_rows.filter(|&n| n > 0).map(|n| n as usize);
     let mut pager = BodyPager::new(item_time, args.page_direction.as_deref(), page_rows);
+    // No direction is walked (and resumed) as `before`. A walk says so to the
+    // server on every request; a single page sends none, and the envelope
+    // reports `page_direction: "before"` either way.
+    let sent_direction = match args.page_direction.as_deref() {
+        Some(d) => Some(d),
+        None if args.all => Some("before"),
+        None => None,
+    };
     let mut current_timestamp = args.page_timestamp;
     let mut collected: Vec<Value> = Vec::new();
     // Whether the loop terminated because we ran out of server-side results.
@@ -612,6 +620,7 @@ where
     let mut capped = false;
     let mut repeated = false;
     let mut no_boundary = false;
+    let mut crowded: Option<i64> = None;
 
     loop {
         // Build the body fresh each iteration: the base body, plus a
@@ -626,7 +635,7 @@ where
         if let Some(t) = current_timestamp {
             pagination.insert("pageTimestamp".into(), json!(t));
         }
-        if let Some(d) = args.page_direction.as_deref() {
+        if let Some(d) = sent_direction {
             pagination.insert("pageDirection".into(), json!(d));
         }
         if !pagination.is_empty() {
@@ -661,6 +670,10 @@ where
                 no_boundary = true;
                 break;
             }
+            BodyStep::Crowded(t) => {
+                crowded = Some(t);
+                break;
+            }
             BodyStep::Continue(t) => t,
         };
         if !args.all || limit_reached(args.limit, &collected) {
@@ -679,7 +692,7 @@ where
         // dropped (they would never be seen).
         next_boundary = collected.last().and_then(|item| pager.time_of(item));
     }
-    let truncated = cut || capped || repeated || no_boundary;
+    let truncated = cut || capped || repeated || no_boundary || crowded.is_some();
 
     let compact = compact_items(&collected, compact_fields);
 
@@ -689,7 +702,7 @@ where
 
     let compact_arr = compact.as_array().cloned().unwrap_or_default();
     let returned = compact_arr.len();
-    let has_more = no_boundary || (!reached_end && next_boundary.is_some());
+    let has_more = no_boundary || crowded.is_some() || (!reached_end && next_boundary.is_some());
 
     let mut pagination = serde_json::Map::new();
     pagination.insert("style".into(), json!("body"));
@@ -706,13 +719,21 @@ where
             json!("the next-page boundary could not be read (no event time on the last row of a full page); more results may exist"),
         );
     }
-    // After a repeat stop the boundary only leads back into repeated pages.
-    if let Some(t) = next_boundary.filter(|_| !repeated) {
+    if let Some(t) = crowded {
+        pagination.insert(
+            "note".into(),
+            json!(crate::commands::pagination::crowded_note(t)),
+        );
+    }
+    // After a repeat (or same-timestamp) stop the boundary only leads back
+    // into the same page.
+    if let Some(t) = next_boundary.filter(|_| !repeated && crowded.is_none()) {
         pagination.insert("next_page_timestamp".into(), json!(t));
     }
-    if let Some(d) = args.page_direction.as_deref() {
-        pagination.insert("page_direction".into(), json!(d));
-    }
+    pagination.insert(
+        "page_direction".into(),
+        json!(args.page_direction.as_deref().unwrap_or("before")),
+    );
     Ok(json!({
         "items": compact_arr,
         "pagination": Value::Object(pagination),
