@@ -297,8 +297,9 @@ fn logout() -> Result<(), CliError> {
     }
     let mut removed = 0;
     for path in paths {
-        if path.exists() {
-            let mut config = Config::load_from(&path)?;
+        // Missing files are skipped; a dangling link or unreadable file is
+        // reported, as everywhere else.
+        if let Some(mut config) = Config::load_if_exists(&path)? {
             // Leave files without credentials (e.g. a defaults-only project
             // .clickup.toml) byte-for-byte untouched.
             if !has_stored_credentials(&config) {

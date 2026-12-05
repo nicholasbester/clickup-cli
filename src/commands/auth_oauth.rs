@@ -90,31 +90,61 @@ pub(crate) const CLIENT_ID_ENV: &[&str] = &["CLICKUP_OAUTH_CLIENT_ID", "CLICKUP_
 pub(crate) const CLIENT_SECRET_ENV: &[&str] =
     &["CLICKUP_OAUTH_CLIENT_SECRET", "CLICKUP_CLIENT_SECRET"];
 
-/// Load the existing config so login/setup can keep its other settings and
-/// see a keychain marker. A missing file means "nothing to keep". A file that
-/// is not valid TOML (or not UTF-8) is copied to `<path>.bak` and then
-/// treated as empty, so a malformed config can be repaired by running setup
-/// or login again. Any other error (permission denied, a dangling symlink,
-/// ...) is returned.
-pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, CliError> {
-    let malformed = match Config::load_if_exists(path) {
-        Ok(config) => return Ok(config.unwrap_or_default()),
+/// The existing config as read by login/setup, before anything is changed.
+pub(crate) struct ExistingConfig {
+    /// The config to build on (empty when the file is missing or malformed).
+    pub config: Config,
+    /// Set when the file is not valid TOML (or not UTF-8): it will be backed
+    /// up and replaced by `replace_malformed`, once the new credentials have
+    /// been validated.
+    pub malformed: Option<String>,
+}
+
+/// Read the existing config so login/setup can keep its other settings and
+/// see a keychain marker, with no side effects. A missing file means
+/// "nothing to keep". A malformed file is reported in `malformed` so it can
+/// be repaired later. Any other error (permission denied, a directory, a
+/// dangling symlink, ...) is returned, so it fails before any network call.
+pub(crate) fn read_existing_config(path: &std::path::Path) -> Result<ExistingConfig, CliError> {
+    match Config::load_if_exists(path) {
+        Ok(config) => Ok(ExistingConfig {
+            config: config.unwrap_or_default(),
+            malformed: None,
+        }),
         Err(CliError::ConfigFile {
             message,
             malformed: true,
             ..
-        }) => message,
+        }) => Ok(ExistingConfig {
+            config: Config::default(),
+            malformed: Some(message),
+        }),
         // Unreadable, a directory, a dangling symlink: not ours to replace.
-        Err(e) => return Err(e),
-    };
+        Err(e) => Err(e),
+    }
+}
+
+/// Copy a malformed config to `<path>.bak` and say it will be replaced. Call
+/// only after the new credentials were validated, just before saving.
+pub(crate) fn replace_malformed(path: &std::path::Path, message: &str) -> Result<(), CliError> {
     let backup = backup_path(path);
     write_backup(path, &backup)?;
     eprintln!(
         "warning: {}. A copy was saved to {} and the config will be replaced. Any OS keychain entry it referenced is left in place.",
-        malformed,
+        message,
         backup.display()
     );
-    Ok(Config::default())
+    Ok(())
+}
+
+/// `read_existing_config` followed at once by `replace_malformed`.
+#[cfg(test)]
+pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, CliError> {
+    let existing = read_existing_config(path)?;
+    if let Some(message) = &existing.malformed {
+        replace_malformed(path, message)?;
+    }
+    Ok(existing.config)
 }
 
 fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -305,8 +335,8 @@ pub(crate) async fn run_login(
     prompter: &mut dyn super::prompt::Prompter,
 ) -> Result<(), CliError> {
     let path = Config::config_path()?;
-    // Peek at the saved client ID without the repair/backup side effects of
-    // load_existing_config (that runs later, after the safety refusal).
+    // Peek at the saved client ID before the safety refusal; the full read
+    // (read_existing_config) runs after it.
     let saved_client_id = Config::load_from(&path)
         .ok()
         .and_then(|config| config.oauth.saved_client_id());
@@ -321,7 +351,8 @@ pub(crate) async fn run_login(
     refuse_under_safety_modes(cli)?;
     let (client_id, secret) =
         prompt_missing_app_credentials(client_id, secret, args.redirect_port, prompter)?;
-    let mut config = load_existing_config(&path)?;
+    let existing = read_existing_config(&path)?;
+    let mut config = existing.config;
     // Probe explicitly selected keychain before requesting consent. No lookup for file users.
     if args.keyring {
         SystemKeychain.get()?;
@@ -362,6 +393,7 @@ pub(crate) async fn run_login(
         preferred.as_deref(),
         fallback.as_deref(),
         &mut config,
+        existing.malformed.as_deref(),
         &path,
         token,
         if args.keyring {
@@ -394,6 +426,7 @@ async fn finish_login(
     preferred: Option<&str>,
     fallback: Option<&str>,
     config: &mut Config,
+    malformed: Option<&str>,
     path: &std::path::Path,
     token: AuthToken,
     storage: TokenStorage,
@@ -401,6 +434,10 @@ async fn finish_login(
 ) -> Result<(), CliError> {
     config.defaults.workspace_id =
         Some(super::setup::validate_and_select_workspace(client, preferred, fallback).await?);
+    // Validated: only now back up and replace a malformed config.
+    if let Some(message) = malformed {
+        replace_malformed(path, message)?;
+    }
     save_token(config, path, token, storage, store)
 }
 
@@ -1109,6 +1146,7 @@ mod tests {
             None,
             None,
             &mut config,
+            None,
             &path,
             token,
             TokenStorage::File,
@@ -1181,6 +1219,7 @@ mod tests {
                 preferred,
                 None,
                 &mut config,
+                Some("pretend the config was malformed"),
                 &path,
                 token,
                 TokenStorage::File,
@@ -1189,6 +1228,8 @@ mod tests {
             .await
             .is_err());
             assert_eq!(std::fs::read(&path).unwrap(), before);
+            // A pending malformed-config repair waits for validation.
+            assert!(!dir.path().join("config.toml.bak").exists());
         }
     }
 

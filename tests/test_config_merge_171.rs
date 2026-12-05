@@ -664,3 +664,44 @@ fn an_empty_clickup_config_has_its_own_hint() {
     );
     assert!(!stderr.contains("clickup-cli setup"), "{stderr}");
 }
+
+#[tokio::test]
+async fn setup_with_a_rejected_token_leaves_a_malformed_config_alone() {
+    let dir = TempDir::new().unwrap();
+    let config = write_invalid(dir.path());
+    let before = std::fs::read(&config).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({"err":"no"})))
+        .mount(&server)
+        .await;
+    let o = clickup(dir.path())
+        .env("CLICKUP_API_URL", server.uri())
+        .args(["setup", "--token", "pk_rejected_fixture"])
+        .output()
+        .unwrap();
+    let (_, stderr) = out(&o);
+    assert!(!o.status.success(), "{stderr}");
+    assert!(!stderr.contains("will be replaced"), "{stderr}");
+    assert!(!dir.path().join("config.toml.bak").exists());
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn logout_reports_a_dangling_config_symlink() {
+    let dir = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone.toml"), dir.path().join("config.toml"))
+        .unwrap();
+    let o = clickup(dir.path())
+        .args(["auth", "logout"])
+        .output()
+        .unwrap();
+    let (_, stderr) = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("symlink whose target does not exist"),
+        "{stderr}"
+    );
+}

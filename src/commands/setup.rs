@@ -105,15 +105,19 @@ pub(crate) async fn setup_with(
     // [git], the remembered OAuth client ID) is kept. The old [auth] stays
     // until save_token, so a replaced keychain token can be removed. A
     // malformed config is backed up and replaced (setup is how one gets
-    // repaired); an unreadable one is an error. Loaded before any network
-    // call, so an unusable config fails first.
-    let mut config = crate::commands::auth_oauth::load_existing_config(&path)?;
+    // repaired), but only after the token is validated; an unreadable one is
+    // an error, reported before any network call.
+    let existing = crate::commands::auth_oauth::read_existing_config(&path)?;
+    let mut config = existing.config;
 
     // Validate token by hitting /v2/user
     let client = ClickUpClient::from_cli(&crate::auth_token::AuthToken::personal(&token), cli)?;
     let preferred = preferred_workspace(cli);
     let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
     config.defaults.workspace_id = Some(workspace_id.clone());
+    if let Some(message) = &existing.malformed {
+        crate::commands::auth_oauth::replace_malformed(&path, message)?;
+    }
     crate::credentials::save_token(
         &mut config,
         &path,
