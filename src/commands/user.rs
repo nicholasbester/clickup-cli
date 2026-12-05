@@ -52,8 +52,9 @@ const USER_FIELDS: &[&str] = &["id", "username", "email", "role"];
 /// admin and custom_role_id, so the member is fetched and the values not
 /// being changed are sent back (#176): `admin` from the member's role
 /// (1 owner / 2 admin), `custom_role_id` from its custom role when it has
-/// one, except when `admin` is being changed (a custom role is tied to the
-/// old role, so it is only sent when given explicitly). A null username
+/// one, except when the requested `admin` differs from the current state
+/// (a custom role is tied to the old role, so it is then only sent when
+/// given explicitly; passing the current `admin` value keeps it). A null username
 /// (a pending invite) is left out. With all three fields given there is
 /// nothing to fetch. Refuses rather than guess when the read has no
 /// username field at all, or no role while `admin` isn't being set.
@@ -92,18 +93,28 @@ pub(crate) async fn full_user_update_body(
         _ if changes.contains_key("username") => {}
         _ => return Err(unreadable()),
     }
-    match user.get("role").and_then(|v| v.as_i64()) {
-        Some(role) => {
-            body.insert("admin".into(), serde_json::json!(role == 1 || role == 2));
+    let current_admin = user
+        .get("role")
+        .and_then(|v| v.as_i64())
+        .map(|role| role == 1 || role == 2);
+    match current_admin {
+        Some(admin) => {
+            body.insert("admin".into(), serde_json::json!(admin));
         }
         None if changes.contains_key("admin") => {}
         None => return Err(unreadable()),
     }
+    // The admin state is really changing only when the requested value
+    // differs from the current one (an unknown current state counts as a
+    // change); re-asserting the same value keeps the custom role.
+    let admin_changes = changes
+        .get("admin")
+        .is_some_and(|a| current_admin.is_none_or(|cur| a.as_bool() != Some(cur)));
     let carried_role = user
         .get("custom_role")
         .and_then(|c| c.get("id"))
         .and_then(|v| v.as_i64());
-    if let (Some(r), false) = (carried_role, changes.contains_key("admin")) {
+    if let (Some(r), false) = (carried_role, admin_changes) {
         body.insert("custom_role_id".into(), serde_json::json!(r));
     }
     body.extend(changes);

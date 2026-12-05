@@ -2137,7 +2137,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_update",
-            "description": "Update a ClickUp workspace member's username and/or admin role. Unless username, admin and custom_role_id are all given, reads the member first (one extra GET) and re-sends the values not changed, since ClickUp requires all three (a carried-over custom role is dropped when admin changes); errors with nothing to update when no field is given. Only the authenticated user (if self) or a workspace admin can call this. To change per-item permissions use role-based or share endpoints instead. Returns the updated user object.",
+            "description": "Update a ClickUp workspace member's username and/or admin role. Unless username, admin and custom_role_id are all given, reads the member first (one extra GET) and re-sends the values not changed, since ClickUp requires all three (a carried-over custom role is dropped when admin differs from the current state); errors with nothing to update when no field is given. Only the authenticated user (if self) or a workspace admin can call this. To change per-item permissions use role-based or share endpoints instead. Returns the updated user object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2537,8 +2537,14 @@ async fn call_tool(
             "note": "No writes were sent; reads still ran.",
             "requests": plan,
         });
-        if let Err(e) = &result {
-            out["error_after_plan"] = json!(e);
+        match &result {
+            Err(e) => out["error_after_plan"] = json!(e),
+            // A tool can flag a request the plan can't show (#176).
+            Ok(v) => {
+                if let Some(w) = v.get("dry_run_warning") {
+                    out["warning"] = w.clone();
+                }
+            }
         }
         return tool_result(out.to_string());
     }
@@ -3556,6 +3562,13 @@ async fn dispatch_tool(
             )
             .await
             .map_err(|e| e.to_string())?;
+            if private == Some(true) && client.is_dry_run() {
+                // The dry-run create has no id, so the privacy follow-up
+                // can't appear in the plan; say so (matches the CLI note).
+                return Ok(json!({"dry_run_warning":
+                    "A real run also sends PUT /v2/space/<new id> (after reading the new space) \
+                     to apply privacy, because ClickUp ignores private on create."}));
+            }
             Ok(compact_items(&[resp], &["id", "name", "private"]))
         }
 

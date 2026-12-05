@@ -1026,3 +1026,88 @@ async fn field_set_keeps_raw_cli_text_on_text_field() {
         .assert()
         .success();
 }
+
+// ── review round 2 ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn user_update_same_admin_value_keeps_custom_role() {
+    // role 3 = member: --admin false matches the current state, so the
+    // member's custom role is carried over as before.
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(&server, "/v2/team/9001/user/42", member_with_role()).await;
+    Mock::given(method("PUT"))
+        .and(path("/v2/team/9001/user/42"))
+        .and(body_json(
+            json!({"username": "Ada", "admin": false, "custom_role_id": 7}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    clickup(dir.path(), &server)
+        .args(["user", "update", "42", "--admin", "false"])
+        .assert()
+        .success();
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_user_update",
+        json!({"user_id": 42, "admin": false}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn user_update_admin_revoked_drops_custom_role() {
+    // role 2 = admin: --admin false is a change, so the custom role is dropped.
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(
+        &server,
+        "/v2/team/9001/user/42",
+        json!({"member": {"user": {"id": 42, "username": "Ada", "role": 2,
+                                   "custom_role": {"id": 7, "name": "r"}}}}),
+    )
+    .await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/team/9001/user/42",
+        json!({"username": "Ada", "admin": false}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["user", "update", "42", "--admin", "false"])
+        .assert()
+        .success();
+}
+
+#[tokio::test]
+async fn mcp_dry_run_space_create_private_warns_about_follow_up() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["mcp", "serve", "--dry-run"])
+        .write_stdin(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "clickup_space_create",
+                              "arguments": {"name": "S", "private": true}}})
+            .to_string()
+                + "\n",
+        )
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let rpc: Value = serde_json::from_slice(&out).unwrap();
+    let plan: Value =
+        serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(plan["dry_run"], json!(true), "{plan}");
+    assert_eq!(plan["requests"][0]["method"], "POST", "{plan}");
+    let warning = plan["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("PUT /v2/space/<new id>"), "{plan}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

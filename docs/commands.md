@@ -487,7 +487,7 @@ clickup-cli user update <ID> [--username NAME] [--admin true|false] [--custom-ro
 clickup-cli user remove <ID>
 ```
 
-ClickUp's user update requires `username`, `admin` and `custom_role_id`, so unless you pass all three, `user update` fetches the member and re-sends the values you don't change: `admin` from the member's role (owner or admin), `custom_role_id` from its custom role when it has one. When `--admin` changes and `--custom-role-id` isn't given, the member's custom role is not re-sent (it belongs to the old role). A pending invite with no username yet is updated without one. If the read has no username field at all, or no role while `--admin` isn't given, nothing is sent. These read-then-write updates are not atomic: a change someone else makes between the read and the write is overwritten with the value read.
+ClickUp's user update requires `username`, `admin` and `custom_role_id`, so unless you pass all three, `user update` fetches the member and re-sends the values you don't change: `admin` from the member's role (owner or admin), `custom_role_id` from its custom role when it has one. When `--admin` differs from the member's current admin state and `--custom-role-id` isn't given, the member's custom role is not re-sent (it belongs to the old role); passing the current value keeps it. A pending invite with no username yet is updated without one. If the read has no username field at all, or no role while `--admin` isn't given, nothing is sent. These read-then-write updates are not atomic: a change someone else makes between the read and the write is overwritten with the value read.
 
 ---
 
