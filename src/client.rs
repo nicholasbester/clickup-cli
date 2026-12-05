@@ -42,24 +42,62 @@ fn may_have_reached_server(e: &reqwest::Error) -> bool {
 /// backoff of 1, 2 and 4 retry units.
 const MAX_RETRIES: u32 = 3;
 
+/// Of those, at most this many may follow a timeout: each timed-out attempt
+/// already took the full `--timeout`, and `mcp serve` handles one call at a
+/// time.
+const MAX_TIMEOUT_RETRIES: u32 = 1;
+
 /// Longest a 429 waits for the rate-limit window to reset before retrying.
 /// A later reset fails at once with exit 4 instead of blocking (under
 /// `mcp serve` a wait blocks every other tool call too).
 pub const MAX_RATE_LIMIT_WAIT_SECS: u64 = 60;
 
-/// Seconds until the rate-limit window resets, from this response's
-/// `X-RateLimit-Reset` (Unix seconds); at least 1.
-fn rate_limit_wait(headers: &reqwest::header::HeaderMap) -> u64 {
+/// Clock-skew allowance on top of `MAX_RATE_LIMIT_WAIT_SECS`.
+const RATE_LIMIT_SKEW_SECS: u64 = 5;
+
+/// An `X-RateLimit-Reset` above this is in milliseconds, not seconds.
+const RESET_MS_THRESHOLD: u64 = 100_000_000_000;
+
+/// Seconds to wait for the rate-limit window to reset, from this response's
+/// `X-RateLimit-Reset` (Unix seconds, or milliseconds when that large), plus
+/// one second of margin. `None` when the header is missing or unparsable.
+fn rate_limit_wait(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     let reset = headers
         .get("X-RateLimit-Reset")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(0);
+        .and_then(|v| v.trim().parse::<u64>().ok())?;
+    let reset_secs = if reset > RESET_MS_THRESHOLD {
+        reset / 1000
+    } else {
+        reset
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    reset.saturating_sub(now).max(1)
+    Some(reset_secs.saturating_sub(now) + 1)
+}
+
+/// What one request has used of its retry budget.
+#[derive(Default)]
+struct RetryState {
+    /// Requests sent so far.
+    sent: u32,
+    /// Backoff retries after a 5xx or a transport error.
+    backoff_retries: u32,
+    /// Those of them that followed a timeout.
+    timeout_retries: u32,
+    /// Whether the one 429 retry has been used.
+    rate_limit_retried: bool,
+}
+
+impl RetryState {
+    /// The next backoff wait (1, 2, 4 units), counting the retry.
+    fn backoff(&mut self) -> u64 {
+        let wait = 1u64 << self.backoff_retries;
+        self.backoff_retries += 1;
+        wait
+    }
 }
 
 /// The user-facing message of a non-2xx response: the body's `err` or
@@ -417,27 +455,13 @@ impl ClickUpClient {
         }
     }
 
-    async fn parse_success_response(
-        resp: reqwest::Response,
-        status: u16,
-    ) -> Result<serde_json::Value, CliError> {
-        if status == 204 {
-            return Ok(serde_json::json!({}));
-        }
-
-        let body_text = resp.text().await.map_err(|e| CliError::ClientError {
-            message: format!(
-                "Failed to read response body: {}",
-                describe_transport_error(e)
-            ),
-            status,
-        })?;
-
+    /// Parse a 2xx response body (already read; see `response_step`).
+    fn parse_success_body(body_text: &str, status: u16) -> Result<serde_json::Value, CliError> {
         if body_text.trim().is_empty() {
             return Ok(serde_json::json!({}));
         }
 
-        serde_json::from_str(&body_text).map_err(|e| CliError::ClientError {
+        serde_json::from_str(body_text).map_err(|e| CliError::ClientError {
             message: format!("Failed to parse response: {}", e),
             status,
         })
@@ -478,7 +502,9 @@ impl ClickUpClient {
         }
         let url = format!("{}{}", self.base_url, path);
 
-        for attempt in 0..=MAX_RETRIES {
+        let mut state = RetryState::default();
+        loop {
+            state.sent += 1;
             let mut req = self
                 .http
                 .request(method.clone(), &url)
@@ -493,51 +519,58 @@ impl ClickUpClient {
             }
 
             let step = match req.send().await {
-                Ok(resp) => self.response_step(resp, path, replayable, attempt).await,
-                Err(e) => self.transport_step(e, "Request", path, replayable, attempt),
+                Ok(resp) => self.response_step(resp, path, replayable, &mut state).await,
+                Err(e) => self.transport_step(e, "Request", path, replayable, &mut state),
             };
             match step {
                 Step::Done(result) => return result,
                 Step::Retry(units) => sleep(self.retry_unit * units as u32).await,
             }
         }
-
-        Err(CliError::ServerError {
-            message: "Max retries exceeded".into(),
-            status: None,
-        })
     }
 
     /// Decide what follows a response: success, a retry, or the error the
     /// status maps to. Shared by JSON requests and uploads.
     ///
     /// - 429 is retried once for every method (ClickUp rejected the request
-    ///   before processing it), after waiting for the rate-limit reset; a
-    ///   reset more than `MAX_RATE_LIMIT_WAIT_SECS` away fails at once.
+    ///   before processing it), after waiting for the rate-limit reset (1s
+    ///   without an `X-RateLimit-Reset`); a reset more than
+    ///   `MAX_RATE_LIMIT_WAIT_SECS` (plus a little clock-skew slack) away
+    ///   fails at once.
     /// - 5xx is retried with backoff only when `replayable`; a write's 5xx
     ///   warns that the change may already have been applied.
+    /// - A 2xx whose body cannot be read is handled like a transport error.
     async fn response_step(
         &self,
         resp: reqwest::Response,
         path: &str,
         replayable: bool,
-        attempt: u32,
+        state: &mut RetryState,
     ) -> Step {
         let status = resp.status().as_u16();
         self.update_rate_limits(resp.headers());
 
         if (200..300).contains(&status) {
-            return Step::Done(Self::parse_success_response(resp, status).await);
+            if status == 204 {
+                return Step::Done(Ok(serde_json::json!({})));
+            }
+            return match resp.text().await {
+                Ok(body_text) => Step::Done(Self::parse_success_body(&body_text, status)),
+                Err(e) => self.transport_step(e, "Reading the response", path, replayable, state),
+            };
         }
 
         let wait = rate_limit_wait(resp.headers());
-        if status == 429 && attempt == 0 && wait <= MAX_RATE_LIMIT_WAIT_SECS {
+        let beyond_cap = wait.is_some_and(|w| w > MAX_RATE_LIMIT_WAIT_SECS + RATE_LIMIT_SKEW_SECS);
+        if status == 429 && !state.rate_limit_retried && !beyond_cap {
+            state.rate_limit_retried = true;
+            let wait = wait.unwrap_or(1);
             eprintln!("Rate limited. Waiting {} seconds...", wait);
             return Step::Retry(wait);
         }
 
-        if (500..=599).contains(&status) && replayable && attempt < MAX_RETRIES {
-            let wait = 1u64 << attempt; // 1, 2, 4 units
+        if (500..=599).contains(&status) && replayable && state.backoff_retries < MAX_RETRIES {
+            let wait = state.backoff(); // 1, 2, 4 units
             eprintln!("Server error ({}). Retrying in {}s...", status, wait);
             return Step::Retry(wait);
         }
@@ -552,15 +585,14 @@ impl ClickUpClient {
                 resource_id: request_path(path),
             },
             429 => CliError::RateLimited {
-                message: if wait > MAX_RATE_LIMIT_WAIT_SECS {
-                    format!(
+                message: match wait {
+                    Some(w) if beyond_cap => format!(
                         "{} (the rate limit resets in {} seconds, more than the {}-second wait limit; not retried)",
-                        message, wait, MAX_RATE_LIMIT_WAIT_SECS
-                    )
-                } else {
-                    message
+                        message, w, MAX_RATE_LIMIT_WAIT_SECS
+                    ),
+                    _ => message,
                 },
-                retry_after: Some(wait),
+                retry_after: wait,
             },
             500..=599 if !replayable => CliError::ServerError {
                 message: format!("{}{}", message, WRITE_STATE_UNKNOWN),
@@ -574,23 +606,31 @@ impl ClickUpClient {
         }))
     }
 
-    /// Decide what follows a transport error (no HTTP response). A request
-    /// is retried with backoff when that cannot duplicate a side effect:
-    /// any error on a replayable request, or a failure to connect (nothing
-    /// was sent). A timeout exits 5; other transport errors exit 1.
+    /// Decide what follows a transport error (no usable response). A request
+    /// is retried with backoff when that cannot duplicate a side effect: any
+    /// error on a replayable request, or a failure to connect (nothing was
+    /// sent). A timeout is retried at most `MAX_TIMEOUT_RETRIES` times and
+    /// exits 5; other transport errors exit 1.
     fn transport_step(
         &self,
         e: reqwest::Error,
         verb: &str,
         path: &str,
         replayable: bool,
-        attempt: u32,
+        state: &mut RetryState,
     ) -> Step {
         let reached = may_have_reached_server(&e);
-        let can_retry = !e.is_builder() && (replayable || e.is_connect());
-        if can_retry && attempt < MAX_RETRIES {
-            let wait = 1u64 << attempt;
-            let kind = if e.is_timeout() {
+        let timed_out = e.is_timeout();
+        let can_retry = !e.is_builder()
+            && (replayable || e.is_connect())
+            && state.backoff_retries < MAX_RETRIES
+            && (!timed_out || state.timeout_retries < MAX_TIMEOUT_RETRIES);
+        if can_retry {
+            if timed_out {
+                state.timeout_retries += 1;
+            }
+            let wait = state.backoff();
+            let kind = if timed_out {
                 "timed out"
             } else if e.is_connect() {
                 "could not connect"
@@ -600,7 +640,6 @@ impl ClickUpClient {
             eprintln!("{} failed ({}). Retrying in {}s...", verb, kind, wait);
             return Step::Retry(wait);
         }
-        let timed_out = e.is_timeout();
         // reqwest's message embeds the full URL; show the path with secret
         // query values redacted instead.
         let mut message = format!(
@@ -609,8 +648,8 @@ impl ClickUpClient {
             redact_query(path),
             describe_transport_error(e)
         );
-        if attempt > 0 {
-            message.push_str(&format!(" (after {} attempts)", attempt + 1));
+        if state.sent > 1 {
+            message.push_str(&format!(" (after {} attempts)", state.sent));
         }
         if !replayable && reached {
             message.push_str(WRITE_STATE_UNKNOWN);
@@ -747,7 +786,9 @@ impl ClickUpClient {
         // extraction, 429 wait and connect-failure retry with `request_with`.
         // The multipart form is consumed by a send, so each attempt builds
         // its own.
-        for attempt in 0..=MAX_RETRIES {
+        let mut state = RetryState::default();
+        loop {
+            state.sent += 1;
             let part =
                 reqwest::multipart::Part::bytes(file_bytes.clone()).file_name(file_name.clone());
             let mut form = reqwest::multipart::Form::new().part("attachment", part);
@@ -760,19 +801,14 @@ impl ClickUpClient {
                 req = req.header("Authorization", token);
             }
             let step = match req.multipart(form).send().await {
-                Ok(resp) => self.response_step(resp, path, false, attempt).await,
-                Err(e) => self.transport_step(e, "Upload", path, false, attempt),
+                Ok(resp) => self.response_step(resp, path, false, &mut state).await,
+                Err(e) => self.transport_step(e, "Upload", path, false, &mut state),
             };
             match step {
                 Step::Done(result) => return result,
                 Step::Retry(units) => sleep(self.retry_unit * units as u32).await,
             }
         }
-
-        Err(CliError::ServerError {
-            message: "Max retries exceeded".into(),
-            status: None,
-        })
     }
 
     /// Exchange an OAuth authorization code for an access token

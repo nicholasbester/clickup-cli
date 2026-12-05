@@ -13,14 +13,16 @@ pub enum CliError {
         message: String,
         resource_id: String,
     },
-    #[error("{message}")]
+    /// `Display` (used by MCP tool errors) appends the retry delay when known.
+    #[error("{message}{}", retry_suffix(.retry_after))]
     RateLimited {
         message: String,
         retry_after: Option<u64>,
     },
-    /// A 5xx response (`status` is the real code) or a request timeout
-    /// (`status` is `None`).
-    #[error("{message}")]
+    /// A 5xx response (`status` is the real code), or no usable response
+    /// such as a request timeout (`status` is `None`). `Display` (used by MCP
+    /// tool errors) appends the status when known.
+    #[error("{message}{}", status_suffix(.status))]
     ServerError {
         message: String,
         status: Option<u16>,
@@ -37,7 +39,28 @@ pub enum CliError {
     IoError(#[from] std::io::Error),
 }
 
+fn retry_suffix(retry_after: &Option<u64>) -> String {
+    retry_after
+        .map(|s| format!(" (retry after {} seconds)", s))
+        .unwrap_or_default()
+}
+
+fn status_suffix(status: &Option<u16>) -> String {
+    status.map(|s| format!(" (HTTP {})", s)).unwrap_or_default()
+}
+
 impl CliError {
+    /// The message without the status / retry suffix that `Display` adds;
+    /// the CLI prints those as separate lines or JSON fields.
+    pub fn message(&self) -> String {
+        match self {
+            CliError::RateLimited { message, .. } | CliError::ServerError { message, .. } => {
+                message.clone()
+            }
+            other => other.to_string(),
+        }
+    }
+
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::ClientError { .. } => 1,
@@ -61,15 +84,19 @@ impl CliError {
 
     pub fn print(&self, output_mode: &str) {
         if crate::output::is_json_mode(output_mode) {
-            let json = serde_json::json!({
+            let mut json = serde_json::json!({
                 "error": true,
-                "message": self.to_string(),
+                "message": self.message(),
                 "exit_code": self.exit_code(),
                 "hint": self.hint(),
             });
+            // Status 0 marks "no HTTP response", not a status.
+            if let Some(status) = self.status().filter(|s| *s != 0) {
+                json["status"] = serde_json::json!(status);
+            }
             eprintln!("{}", serde_json::to_string_pretty(&json).unwrap());
         } else {
-            eprintln!("Error: {}", self);
+            eprintln!("Error: {}", self.message());
             if let Some(status) = self.status() {
                 eprintln!("  Status:  {}", status);
             }
@@ -122,6 +149,9 @@ impl CliError {
             }),
             CliError::RateLimited { retry_after, .. } => {
                 retry_after.map(|s| format!("Rate limited. Retry after {} seconds", s))
+            }
+            CliError::ServerError { status: None, .. } => {
+                Some("No usable response from ClickUp (the request timed out or the response was incomplete). --timeout applies to each attempt: try again or raise it; after a failed write, first check whether the change was applied.".into())
             }
             CliError::ServerError { .. } => {
                 Some("ClickUp server error. Try again in a few seconds; after a failed write, first check whether the change was applied.".into())

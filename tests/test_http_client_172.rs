@@ -182,6 +182,41 @@ async fn rate_limit_reset_beyond_cap_fails_without_waiting() {
 #[tokio::test]
 async fn rate_limited_after_retry_carries_retry_after() {
     let server = MockServer::start().await;
+    let reset = now_secs() + 5;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("X-RateLimit-Reset", reset.to_string())
+                .set_body_json(json!({"err": "Rate limited"})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let err = fast_client(&server.uri(), 30)
+        .get("/v2/user")
+        .await
+        .unwrap_err();
+    let secs = match &err {
+        CliError::RateLimited {
+            retry_after: Some(s),
+            ..
+        } => *s,
+        other => panic!("{other:?}"),
+    };
+    // Reset minus now, plus one second of margin (allow a second of drift).
+    assert!((5..=6).contains(&secs), "{secs}");
+    assert!(err.hint().unwrap().contains("Retry after"));
+    // MCP tool errors use Display, which carries the delay too.
+    assert!(err.to_string().contains("retry after"), "{err}");
+}
+
+// Without X-RateLimit-Reset the client still retries once after 1s, but
+// does not invent a retry-after hint.
+#[tokio::test]
+async fn rate_limited_without_reset_header_has_no_retry_after() {
+    let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/user"))
         .respond_with(ResponseTemplate::new(429).set_body_json(json!({"err": "Rate limited"})))
@@ -197,13 +232,103 @@ async fn rate_limited_after_retry_carries_retry_after() {
         matches!(
             err,
             CliError::RateLimited {
-                retry_after: Some(1),
+                retry_after: None,
                 ..
             }
         ),
         "{err:?}"
     );
-    assert!(err.hint().unwrap().contains("Retry after 1 seconds"));
+    assert!(err.hint().is_none());
+}
+
+/// Mount a 429 with the given reset header, then a 200; return how many
+/// requests the client made.
+async fn requests_for_reset(reset: u64) -> usize {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(429).insert_header("X-RateLimit-Reset", reset.to_string()),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {}})))
+        .mount(&server)
+        .await;
+    let _ = fast_client(&server.uri(), 30).get("/v2/user").await;
+    server.received_requests().await.unwrap().len()
+}
+
+#[tokio::test]
+async fn rate_limit_cap_boundary() {
+    let now = now_secs();
+    // 61s away: wait 62s, within the cap plus skew slack -> retried.
+    assert_eq!(requests_for_reset(now + 61).await, 2);
+    // 70s away: beyond the cap -> fails at once.
+    assert_eq!(requests_for_reset(now + 70).await, 1);
+    // Millisecond resets are recognised: 2s away is retried, a day away is not.
+    assert_eq!(requests_for_reset((now + 2) * 1000).await, 2);
+    assert_eq!(requests_for_reset((now + 86_400) * 1000).await, 1);
+}
+
+#[tokio::test]
+async fn reset_in_milliseconds_reports_seconds() {
+    let server = MockServer::start().await;
+    let reset_ms = (now_secs() + 86_400) * 1000;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(429).insert_header("X-RateLimit-Reset", reset_ms.to_string()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = fast_client(&server.uri(), 30)
+        .get("/v2/user")
+        .await
+        .unwrap_err();
+    match err {
+        CliError::RateLimited {
+            retry_after: Some(s),
+            ..
+        } => assert!((86_400..=86_402).contains(&s), "{s}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// The one 429 retry is available even after the 5xx backoff retries are used.
+#[tokio::test]
+async fn rate_limit_retry_survives_earlier_5xx_retries() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(429))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {"id": 7}})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let resp = fast_client(&server.uri(), 30)
+        .get("/v2/user")
+        .await
+        .unwrap();
+    assert_eq!(resp["user"]["id"], 7);
 }
 
 // ── Real 5xx status ──────────────────────────────────────────────────────
@@ -215,7 +340,7 @@ async fn server_error_reports_real_status() {
     Mock::given(method("POST"))
         .and(path("/v2/list/1/task"))
         .respond_with(ResponseTemplate::new(502).set_body_json(json!({"err": "Bad gateway"})))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
 
@@ -224,6 +349,37 @@ async fn server_error_reports_real_status() {
         .assert()
         .code(5)
         .stderr(predicates::str::contains("Status:  502"));
+
+    // The JSON error carries the status too; the message has no suffix.
+    let out = clickup(dir.path(), &server)
+        .args(["--output", "json", "api", "POST", "/v2/list/1/task"])
+        .args(["--body", "{}"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["status"], 502);
+    assert!(!err["message"].as_str().unwrap().contains("(HTTP 502)"));
+}
+
+// MCP tool errors are built from Display, which carries the real status.
+#[test]
+fn server_error_display_carries_status() {
+    let err = CliError::ServerError {
+        message: "Bad gateway".into(),
+        status: Some(502),
+    };
+    assert_eq!(err.to_string(), "Bad gateway (HTTP 502)");
+    assert_eq!(err.message(), "Bad gateway");
+    assert!(err.hint().unwrap().contains("server error"));
+    let timeout = CliError::ServerError {
+        message: "Request failed for /v2/user: timed out".into(),
+        status: None,
+    };
+    assert_eq!(timeout.to_string(), timeout.message());
+    let hint = timeout.hint().unwrap();
+    assert!(hint.contains("timed out"), "{hint}");
+    assert!(!hint.contains("ClickUp server error"), "{hint}");
 }
 
 // ── --timeout 0 ──────────────────────────────────────────────────────────
@@ -438,4 +594,133 @@ async fn write_timeout_exits_5_without_retry() {
     assert_eq!(err.exit_code(), 5);
     assert_eq!(err.status(), None);
     assert!(err.to_string().contains("not retried"), "{err}");
+}
+
+// A timeout is retried at most once: each attempt takes the full --timeout.
+#[tokio::test]
+async fn get_timeout_is_retried_only_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/user"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"user": {}}))
+                .set_delay(Duration::from_secs(3)),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let err = fast_client(&server.uri(), 1)
+        .get("/v2/user")
+        .await
+        .unwrap_err();
+    assert_eq!(err.exit_code(), 5);
+    assert!(err.to_string().contains("after 2 attempts"), "{err}");
+}
+
+// ── Failures while reading a 2xx body ────────────────────────────────────
+
+/// A local server that answers every connection with a 200, a
+/// Content-Length of 100 and only part of the body, then either closes the
+/// connection or stalls for `stall`. Returns its base URL and the
+/// connection count.
+fn partial_body_server(stall: Option<Duration>) -> (String, Arc<AtomicUsize>) {
+    use std::io::Write;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            seen.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"id\":",
+                );
+                let _ = stream.flush();
+                if let Some(stall) = stall {
+                    std::thread::sleep(stall);
+                }
+                drop(stream);
+            });
+        }
+    });
+    (format!("http://{}", addr), count)
+}
+
+#[tokio::test]
+async fn get_is_retried_after_body_read_failure() {
+    let (url, count) = partial_body_server(None);
+    let err = fast_client(&url, 30).get("/v2/user").await.unwrap_err();
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(err.exit_code(), 1);
+    assert_ne!(err.status(), Some(200), "{err:?}");
+    assert!(err.to_string().contains("after 4 attempts"), "{err}");
+}
+
+#[tokio::test]
+async fn write_body_read_failure_is_not_retried_and_warns() {
+    let (url, count) = partial_body_server(None);
+    let err = fast_client(&url, 30)
+        .post("/v2/list/1/task", &json!({"name": "x"}))
+        .await
+        .unwrap_err();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_ne!(err.status(), Some(200), "{err:?}");
+    assert!(err.to_string().contains("not retried"), "{err}");
+}
+
+#[tokio::test]
+async fn body_read_timeout_exits_5_and_is_retried_once() {
+    let (url, count) = partial_body_server(Some(Duration::from_secs(3)));
+    let err = fast_client(&url, 1).get("/v2/user").await.unwrap_err();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(err.exit_code(), 5);
+    assert_eq!(err.status(), None);
+}
+
+// ── Upload connect-failure retry (rebuilds the multipart form) ───────────
+
+#[tokio::test]
+async fn upload_connect_refused_is_retried() {
+    let (_dir, file) = upload_fixture();
+    let err = fast_client(&refused_url(), 30)
+        .upload_file("/v2/task/abc/attachment", &file)
+        .await
+        .unwrap_err();
+    assert_eq!(err.exit_code(), 1);
+    assert!(err.to_string().contains("after 4 attempts"), "{err}");
+    assert!(!err.to_string().contains("not retried"), "{err}");
+}
+
+// After a refused connection, the rebuilt form still carries the file.
+#[tokio::test]
+async fn upload_retry_resends_the_file() {
+    let (_dir, file) = upload_fixture();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/task/abc/attachment"))
+        .respond_with(ResponseTemplate::new(429))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/task/abc/attachment"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "a1"})))
+        .mount(&server)
+        .await;
+    fast_client(&server.uri(), 30)
+        .upload_file("/v2/task/abc/attachment", &file)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for r in requests {
+        assert!(String::from_utf8_lossy(&r.body).contains("hello"));
+    }
 }
