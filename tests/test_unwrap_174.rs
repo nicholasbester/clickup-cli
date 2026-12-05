@@ -476,6 +476,8 @@ async fn mcp_task_get_keeps_subtasks_checklists_fields_tags_parent() {
                 {"id": "f5", "name": "Owners", "type": "users", "value": [
                     {"id": 183, "username": "Ada", "email": "ada@example.com", "color": "#000",
                      "initials": "A", "profilePicture": null}]},
+                {"id": "f8", "name": "Team", "type": "people", "value": [
+                    {"id": 7, "name": "Reviewers", "color": "#fff", "members": [{"id": 183}]}]},
                 {"id": "f6", "name": "Related", "type": "tasks", "value": [
                     {"id": "t9", "name": "Other task", "status": "open", "url": "https://example.com/t9"}]},
                 {"id": "f7", "name": "Files", "type": "attachment", "value": [
@@ -512,6 +514,8 @@ async fn mcp_task_get_keeps_subtasks_checklists_fields_tags_parent() {
             {"id": "f4", "name": "Areas", "type": "labels", "value": ["UI", "gone"]},
             {"id": "f5", "name": "Owners", "type": "users",
              "value": [{"id": 183, "username": "Ada"}]},
+            {"id": "f8", "name": "Team", "type": "people",
+             "value": [{"id": 7, "name": "Reviewers"}]},
             {"id": "f6", "name": "Related", "type": "tasks",
              "value": [{"id": "t9", "name": "Other task"}]},
             {"id": "f7", "name": "Files", "type": "attachment",
@@ -603,14 +607,7 @@ async fn invite_without_email_match_does_not_report_another_member() {
         let out = run(
             dir.path(),
             &server,
-            &[
-                "--output",
-                "csv",
-                cmd,
-                "invite",
-                "--email",
-                "new@example.com",
-            ],
+            &[cmd, "invite", "--email", "new@example.com"],
         );
         assert!(
             out.contains("Invited new@example.com; could not identify the new member"),
@@ -695,14 +692,7 @@ async fn invite_lone_member_with_other_email_gets_note() {
     let out = run(
         dir.path(),
         &server,
-        &[
-            "--output",
-            "csv",
-            "guest",
-            "invite",
-            "--email",
-            "guest@example.com",
-        ],
+        &["guest", "invite", "--email", "guest@example.com"],
     );
     assert!(
         out.contains("could not identify the new member"),
@@ -773,15 +763,7 @@ async fn checklist_add_item_with_no_items_never_reports_the_checklist() {
     let out = run(
         dir.path(),
         &server,
-        &[
-            "--output",
-            "csv",
-            "checklist",
-            "add-item",
-            "cl1",
-            "--name",
-            "Ship",
-        ],
+        &["checklist", "add-item", "cl1", "--name", "Ship"],
     );
     assert!(out.contains("could not identify it"), "got: {out}");
     assert!(!out.contains("Release"), "got: {out}");
@@ -831,14 +813,7 @@ async fn invite_lone_owner_is_never_the_invitee() {
         let out = run(
             dir.path(),
             &server,
-            &[
-                "--output",
-                "csv",
-                "user",
-                "invite",
-                "--email",
-                "new@example.com",
-            ],
+            &["user", "invite", "--email", "new@example.com"],
         );
         assert!(
             out.contains("could not identify the new member"),
@@ -963,11 +938,11 @@ async fn unidentified_notes_are_json_under_json_compact() {
 }
 
 #[tokio::test]
-async fn checklist_add_item_prefers_strictly_newer_item_over_old_name_match() {
+async fn checklist_add_item_name_match_beats_newer_item() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
-    // An old item already had the text; the server stored the new one with
-    // different text but a strictly newer date.
+    // A newer item under another name (e.g. added by a parallel call) must
+    // not be reported as ours.
     mount_any(
         &server,
         "/v2/checklist/cl1/checklist_item",
@@ -982,7 +957,80 @@ async fn checklist_add_item_prefers_strictly_newer_item_over_old_name_match() {
         &server,
         &["-q", "checklist", "add-item", "cl1", "--name", "Ship"],
     );
-    assert_eq!(out.trim(), "new");
+    assert_eq!(out.trim(), "old");
+}
+
+#[tokio::test]
+async fn checklist_add_item_parallel_adds_each_get_their_own_id() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    // Two calls landed a millisecond apart; both see the same checklist.
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": [
+            {"id": "id-a", "name": "Write tests", "date_created": "1567711999998"},
+            {"id": "id-b", "name": "Update docs", "date_created": "1567711999999"}
+        ]}}),
+    )
+    .await;
+    for (name, id) in [("Write tests", "id-a"), ("Update docs", "id-b")] {
+        let out = run(
+            dir.path(),
+            &server,
+            &["-q", "checklist", "add-item", "cl1", "--name", name],
+        );
+        assert_eq!(out.trim(), id, "{name}");
+        let got = mcp_call(
+            dir.path(),
+            &server,
+            "clickup_checklist_add_item",
+            json!({"checklist_id": "cl1", "name": name}),
+        );
+        assert_eq!(got[0]["id"], id, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn unidentified_notes_go_to_stderr_under_csv_and_tsv() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_any(
+        &server,
+        "/v2/team/9001/user",
+        invite_reply("someone@example.com"),
+    )
+    .await;
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": []}}),
+    )
+    .await;
+    for mode in ["csv", "tsv"] {
+        for args in [
+            &["user", "invite", "--email", "new@example.com"][..],
+            &["checklist", "add-item", "cl1", "--name", "Ship"][..],
+        ] {
+            let out = clickup(dir.path(), &server)
+                .args(["--output", mode])
+                .args(args)
+                .assert()
+                .success()
+                .get_output()
+                .clone();
+            assert!(
+                out.stdout.is_empty(),
+                "{mode} {args:?} stdout: {:?}",
+                out.stdout
+            );
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                stderr.contains("could not identify"),
+                "{mode} {args:?}: {stderr}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

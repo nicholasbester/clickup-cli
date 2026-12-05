@@ -2641,7 +2641,8 @@ fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subta
         // The field type decides the keys kept; item keys are only a guess
         // for types not listed here.
         let keys: Option<&[&str]> = match field.get("type").and_then(|t| t.as_str()) {
-            Some("users") | Some("people") => Some(&["id", "username"]),
+            // People fields may hold user groups: a name, no username.
+            Some("users") | Some("people") => Some(&["id", "username", "name"]),
             Some("tasks") | Some("list_relationship") => Some(&["id", "name"]),
             Some("attachment") => Some(&["id", "title", "url"]),
             _ => None,

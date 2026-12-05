@@ -76,12 +76,11 @@ pub enum ChecklistCommands {
 /// returns (the endpoint answers with the whole checklist, not the item,
 /// #174). Every item, nested `children` included, is a candidate.
 ///
-/// The name match is the newest item whose `name` equals `name`, else the
-/// newest whose trimmed name equals the trimmed `name` (ClickUp may
-/// normalise the text). The newest dated item overall wins instead when its
-/// `date_created` is strictly newer than the name match's (an older item
-/// with the same text is then not reported). With no name match, the newest
-/// dated item is used; when no item has a `date_created`, `None`.
+/// A name match always wins: the newest item whose `name` equals `name`,
+/// else the newest whose trimmed name equals the trimmed `name`. Items
+/// added in parallel under other names are never reported, even when they
+/// are newer. Only with no name match is the newest dated item used; when no
+/// item has a `date_created`, `None`.
 pub(crate) fn find_added_item(
     checklist: &serde_json::Value,
     name: &str,
@@ -124,7 +123,6 @@ pub(crate) fn find_added_item(
         .filter_map(|i| created(i).map(|d| (d, i)))
         .max_by_key(|(d, _)| *d);
     let picked = match (by_name, newest_dated) {
-        (Some(m), Some((newest, n))) if created(m).is_some_and(|d| newest > d) => n,
         (Some(m), _) => m,
         (None, Some((_, n))) => n,
         (None, None) => return None,

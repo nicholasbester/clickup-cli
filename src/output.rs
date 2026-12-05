@@ -171,10 +171,10 @@ impl OutputConfig {
     }
 
     /// Report that a write succeeded but the created object could not be
-    /// picked out of the response (#174). `-q`: nothing on stdout, the note
-    /// on stderr. `--output json`: the raw response. `json-compact`:
-    /// `compact` (the same object the MCP tool returns). Otherwise the note
-    /// as a message line.
+    /// picked out of the response (#174). `-q`, `csv`, `tsv`: nothing on
+    /// stdout (so it stays parseable), the note on stderr. `--output json`:
+    /// the raw response. `json-compact`: `compact` (the same object the MCP
+    /// tool returns). Table: the note as a message line.
     pub fn print_unresolved(
         &self,
         raw: &serde_json::Value,
@@ -184,7 +184,7 @@ impl OutputConfig {
         if results_suppressed() {
             return;
         }
-        if self.quiet {
+        if self.quiet || self.mode == "csv" || self.mode == "tsv" {
             eprintln!("{}", note);
             return;
         }
