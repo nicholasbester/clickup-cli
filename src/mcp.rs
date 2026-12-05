@@ -18,6 +18,15 @@ fn comment_link_preview(args: &Value) -> Result<Option<crate::markdown_ops::Link
         .transpose()
 }
 
+/// Attach a failed @mention roster lookup to a comment tool's result, so
+/// the caller learns the mentions were posted as plain text (#177).
+fn with_mention_warning(mut result: Value, warning: Option<String>) -> Value {
+    if let Some(w) = warning {
+        result["warning"] = json!(w);
+    }
+    result
+}
+
 // ── JSON-RPC helpers ──────────────────────────────────────────────────────────
 
 fn ok_response(id: &Value, result: Value) -> Value {
@@ -2704,10 +2713,15 @@ async fn call_tool(
         });
         match &result {
             Err(e) => out["error_after_plan"] = json!(e),
-            // A tool can flag a request the plan can't show (#176).
+            // Keep a tool's warning (e.g. unresolved @mentions, #177) and
+            // any request the plan can't show (#176).
             Ok(v) => {
-                if let Some(w) = v.get("dry_run_warning") {
-                    out["warning"] = w.clone();
+                let warnings: Vec<&str> = ["warning", "dry_run_warning"]
+                    .iter()
+                    .filter_map(|k| v.get(*k).and_then(|w| w.as_str()))
+                    .collect();
+                if !warnings.is_empty() {
+                    out["warning"] = json!(warnings.join(" "));
                 }
             }
         }
@@ -3175,7 +3189,7 @@ async fn dispatch_tool(
             // Resolve `@Display Name` / `<@id>` against the workspace roster
             // into tag ops (plain or markdown mode), then keep the normal body.
             let ws = resolve_workspace(args).ok();
-            let mut body = crate::commands::comment::comment_body_enriched(
+            let (mut body, mention_warning) = crate::commands::comment::comment_body_enriched(
                 client,
                 ws.as_deref(),
                 markdown,
@@ -3197,7 +3211,10 @@ async fn dispatch_tool(
                 None => format!("/v2/task/{}/comment", task_id),
             };
             let resp = client.post(&path, &body).await.map_err(|e| e.to_string())?;
-            Ok(json!({"message": "Comment created", "id": resp.get("id")}))
+            Ok(with_mention_warning(
+                json!({"message": "Comment created", "id": resp.get("id")}),
+                mention_warning,
+            ))
         }
 
         "clickup_field_list" => {
@@ -4031,7 +4048,7 @@ async fn dispatch_tool(
             // Resolve `@Display Name` / `<@id>` against the workspace roster
             // into tag ops (plain or markdown mode), then keep the normal body.
             let ws = resolve_workspace(args).ok();
-            let mut body = crate::commands::comment::comment_body_enriched(
+            let (mut body, mention_warning) = crate::commands::comment::comment_body_enriched(
                 client,
                 ws.as_deref(),
                 markdown,
@@ -4049,7 +4066,10 @@ async fn dispatch_tool(
                 .put(&format!("/v2/comment/{}", comment_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(json!({"message": format!("Comment {} updated", comment_id)}))
+            Ok(with_mention_warning(
+                json!({"message": format!("Comment {} updated", comment_id)}),
+                mention_warning,
+            ))
         }
 
         "clickup_comment_delete" => {
@@ -5529,7 +5549,7 @@ async fn dispatch_tool(
             // Resolve `@Display Name` / `<@id>` against the workspace roster
             // into tag ops (plain or markdown mode), then keep the normal body.
             let ws = resolve_workspace(args).ok();
-            let mut body = crate::commands::comment::comment_body_enriched(
+            let (mut body, mention_warning) = crate::commands::comment::comment_body_enriched(
                 client,
                 ws.as_deref(),
                 markdown,
@@ -5550,7 +5570,10 @@ async fn dispatch_tool(
                 .post(&format!("/v2/comment/{}/reply", comment_id), &body)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(json!({"message": "Reply posted", "id": resp.get("id")}))
+            Ok(with_mention_warning(
+                json!({"message": "Reply posted", "id": resp.get("id")}),
+                mention_warning,
+            ))
         }
 
         "clickup_chat_channel_list" => {

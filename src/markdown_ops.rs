@@ -720,6 +720,47 @@ fn op_is_code_context(ops: &[Value], i: usize) -> bool {
     false
 }
 
+/// True when `text` has an `@` at a word boundary followed by anything but
+/// whitespace or another `@`: the start of a `@Name`, `@_bob`, `@id` or
+/// `<@id>` text mention. An email address (`a@b.com`) does not count, as
+/// its `@` follows a letter.
+fn text_has_mention_candidate(text: &str) -> bool {
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if c == '@'
+            && prev.map(is_boundary).unwrap_or(true)
+            && text[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(|n| !n.is_whitespace() && n != '@')
+        {
+            return true;
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+/// True when a comment body (before mention resolution) contains a text
+/// mention candidate that the roster lookup would try to resolve. Existing
+/// tag ops (`[@Name](user:id)` markdown links) and code are ignored.
+pub fn has_text_mention_candidate(body: &Value) -> bool {
+    let ops: Vec<Value> = if let Some(ops) = body.get("comment").and_then(|c| c.as_array()) {
+        ops.clone()
+    } else if let Some(text) = body.get("comment_text").and_then(|t| t.as_str()) {
+        vec![json!({ "text": text })]
+    } else {
+        return false;
+    };
+    (0..ops.len()).any(|i| {
+        !op_is_code_context(&ops, i)
+            && ops[i]
+                .get("text")
+                .and_then(|t| t.as_str())
+                .is_some_and(text_has_mention_candidate)
+    })
+}
+
 /// Rewrite text ops that contain `@mentions` into ClickUp `type: "tag"` ops.
 /// Leaves unmatched `@foo` as plain text. Skips inline code and fenced-code
 /// lines.
