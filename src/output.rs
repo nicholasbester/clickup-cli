@@ -69,9 +69,13 @@ impl OutputConfig {
             return;
         }
         if self.quiet {
+            // IDs may be JSON strings or numbers (member, user, role and
+            // task-type IDs are integers); print both, raw (#170).
             for item in items {
-                if let Some(id) = item.get(id_field).and_then(|v| v.as_str()) {
-                    println!("{}", id);
+                match item.get(id_field) {
+                    Some(serde_json::Value::String(id)) => println!("{}", id),
+                    Some(serde_json::Value::Number(id)) => println!("{}", id),
+                    _ => {}
                 }
             }
             return;
@@ -105,7 +109,7 @@ impl OutputConfig {
                 for item in items {
                     let row: Vec<String> = names
                         .iter()
-                        .map(|&f| csv_field(&flatten_value(item.get(f))))
+                        .map(|&f| csv_field(&flatten_field(item, f)))
                         .collect();
                     println!("{}", row.join(","));
                 }
@@ -125,7 +129,7 @@ impl OutputConfig {
                 for item in items {
                     let row: Vec<String> = names
                         .iter()
-                        .map(|&f| tsv_field(&flatten_value(item.get(f))))
+                        .map(|&f| tsv_field(&flatten_field(item, f)))
                         .collect();
                     println!("{}", row.join("\t"));
                 }
@@ -142,8 +146,7 @@ impl OutputConfig {
                     table.set_header(names.iter().map(|f| f.to_string()).collect::<Vec<_>>());
                 }
                 for item in items {
-                    let row: Vec<String> =
-                        names.iter().map(|&f| flatten_value(item.get(f))).collect();
+                    let row: Vec<String> = names.iter().map(|&f| flatten_field(item, f)).collect();
                     table.add_row(row);
                 }
                 println!("{}", table);
@@ -241,13 +244,13 @@ pub fn compact_items(items: &[serde_json::Value], fields: &[&str]) -> serde_json
                 if let Some(key) = field.strip_suffix('?') {
                     match item.get(key) {
                         None | Some(serde_json::Value::Null) => {}
-                        Some(v) => {
-                            let val = flatten_value(Some(v));
+                        Some(_) => {
+                            let val = flatten_field_compact(item, key);
                             obj.insert(key.to_string(), serde_json::Value::String(val));
                         }
                     }
                 } else {
-                    let val = flatten_value(item.get(field));
+                    let val = flatten_field_compact(item, field);
                     obj.insert(field.to_string(), serde_json::Value::String(val));
                 }
             }
@@ -257,20 +260,148 @@ pub fn compact_items(items: &[serde_json::Value], fields: &[&str]) -> serde_json
     serde_json::Value::Array(compacted)
 }
 
+/// Flatten `item[field]` for table / csv / tsv output. Like [`flatten_value`],
+/// with field-aware timestamp handling:
+/// - ID fields (`id`, `*_id`, camelCase `*Id`, `userid`) are never rendered
+///   as timestamps, even when an ID happens to fall in the millisecond range;
+/// - numeric (non-string) values are only treated as timestamps when the
+///   field name looks like a date (see [`is_date_like_field`]);
+/// - a timestamp whose companion flag `<field>_time` is `false` (ClickUp's
+///   `due_date_time` / `start_date_time`, meaning "date only") renders as a
+///   bare date.
+///
+/// Timestamps render in local time as `YYYY-MM-DD HH:MM`.
+pub fn flatten_field(item: &serde_json::Value, field: &str) -> String {
+    flatten_field_styled(item, field, TsStyle::Human)
+}
+
+/// Like [`flatten_field`], but timestamps render as RFC 3339 with the local
+/// offset (`2026-03-10T04:00:00+05:30`, `Z` for UTC) so an agent can turn
+/// them back into an exact instant. Used by `compact_items`, i.e.
+/// `--output json-compact` and every MCP compact response.
+pub fn flatten_field_compact(item: &serde_json::Value, field: &str) -> String {
+    flatten_field_styled(item, field, TsStyle::Machine)
+}
+
+fn flatten_field_styled(item: &serde_json::Value, field: &str, style: TsStyle) -> String {
+    let value = item.get(field);
+    let ts = if is_id_field(field) {
+        None
+    } else {
+        value.and_then(|v| match v {
+            serde_json::Value::Number(_) if !is_date_like_field(field) => None,
+            v => as_ms_timestamp(v),
+        })
+    };
+    if let Some(ms) = ts {
+        let date_only = matches!(
+            item.get(format!("{field}_time")),
+            Some(serde_json::Value::Bool(false))
+        );
+        if let Some(s) = format_timestamp_ms(ms, date_only, style, &local_tz()) {
+            return s;
+        }
+    }
+    flatten_with(value, false)
+}
+
+/// ID-valued field names, never formatted as timestamps.
+fn is_id_field(field: &str) -> bool {
+    field == "id"
+        || field.ends_with("_id")
+        || field.ends_with("Id")
+        || field.eq_ignore_ascii_case("userid")
+}
+
+/// Field names whose numeric values are formatted as timestamps: `date*`,
+/// `*_date`, `*date_*`, `start`, `end`, `since`, `*_at`, `due*`, `timestamp`,
+/// and camelCase `*At` / `*Time` (`createdAt`, `eventTime`, `startTime`).
+pub fn is_date_like_field(field: &str) -> bool {
+    if field.ends_with("At") || field.ends_with("Time") {
+        return true;
+    }
+    let f = field.to_ascii_lowercase();
+    f.starts_with("date")
+        || f.ends_with("_date")
+        || f.contains("date_")
+        || f.ends_with("_at")
+        || f.starts_with("due")
+        || matches!(f.as_str(), "start" | "end" | "since" | "timestamp")
+}
+
+/// How a timestamp is rendered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TsStyle {
+    /// `YYYY-MM-DD HH:MM` in local time (table, csv, tsv).
+    Human,
+    /// RFC 3339 with the local offset, `Z` for UTC (json-compact, MCP).
+    Machine,
+}
+
+/// The value as Unix milliseconds, when it is a string or integer in the
+/// plausible ms-timestamp range (2001-09-09 .. 2286-11-20).
+fn as_ms_timestamp(value: &serde_json::Value) -> Option<i64> {
+    let ms = match value {
+        serde_json::Value::String(s) => s.parse::<i64>().ok()?,
+        serde_json::Value::Number(n) => n.as_i64()?,
+        _ => return None,
+    };
+    (ms > 1_000_000_000_000 && ms < 10_000_000_000_000).then_some(ms)
+}
+
+/// Render a Unix-ms timestamp in `tz`. `date_only` gives `YYYY-MM-DD` in
+/// both styles; otherwise `Human` gives `YYYY-MM-DD HH:MM` and `Machine`
+/// gives RFC 3339 with the offset (`2026-03-10T04:00:00+05:30`, fractional
+/// seconds only when non-zero, `Z` when the offset is zero).
+pub fn format_timestamp_ms(
+    ms: i64,
+    date_only: bool,
+    style: TsStyle,
+    tz: &jiff::tz::TimeZone,
+) -> Option<String> {
+    let zdt = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned_datetime(tz.clone());
+    if date_only {
+        return Some(zdt.strftime("%Y-%m-%d").to_string());
+    }
+    match style {
+        TsStyle::Human => Some(zdt.strftime("%Y-%m-%d %H:%M").to_string()),
+        TsStyle::Machine => {
+            let s = zdt.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string();
+            Some(match s.strip_suffix("+00:00") {
+                Some(head) => format!("{head}Z"),
+                None => s,
+            })
+        }
+    }
+}
+
+/// The machine's local timezone (honours `TZ`), falling back to UTC.
+fn local_tz() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
+/// Flatten a value with no field context. A string holding a Unix-ms
+/// timestamp renders as local `YYYY-MM-DD HH:MM`; numbers are left alone
+/// (without a field name there is no telling a timestamp from an ID).
 pub fn flatten_value(value: Option<&serde_json::Value>) -> String {
-    match value {
-        None | Some(serde_json::Value::Null) => "-".to_string(),
-        Some(serde_json::Value::String(s)) => {
-            // Try to parse as Unix millisecond timestamp
-            if let Ok(ms) = s.parse::<i64>() {
-                if ms > 1_000_000_000_000 && ms < 10_000_000_000_000 {
-                    if let Ok(ts) = jiff::Timestamp::from_millisecond(ms) {
-                        return ts.strftime("%Y-%m-%d").to_string();
-                    }
+    flatten_with(value, true)
+}
+
+fn flatten_with(value: Option<&serde_json::Value>, string_ts: bool) -> String {
+    if string_ts {
+        if let Some(v @ serde_json::Value::String(_)) = value {
+            if let Some(ms) = as_ms_timestamp(v) {
+                if let Some(out) = format_timestamp_ms(ms, false, TsStyle::Human, &local_tz()) {
+                    return out;
                 }
             }
-            s.clone()
         }
+    }
+    match value {
+        None | Some(serde_json::Value::Null) => "-".to_string(),
+        Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
         Some(serde_json::Value::Bool(b)) => b.to_string(),
         Some(serde_json::Value::Array(arr)) => {

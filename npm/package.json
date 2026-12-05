@@ -29,6 +29,7 @@
     "bin/clkup",
     "bin/launch.js",
     "install.js",
+    "checksums.json",
     "README.md"
   ]
 }

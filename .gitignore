@@ -16,3 +16,6 @@ builds/*
 # npm: native binaries fetched into bin/vendor/ by postinstall (never committed)
 npm/bin/vendor/
 npm/bin/completions/
+
+# Generated at release time by npm/write-checksums.js
+npm/checksums.json
