@@ -89,22 +89,26 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
                 //    guests:  {filled_guest_seats, total_guest_seats, empty_guest_seats}}
                 // (an earlier version read a non-existent `seats.members.*`
                 // wrapper and always printed 0/0, #161).
+                // Counts are passed through as returned: guest seats can be
+                // the string "Infinity", which must not become 0 (#170). A
+                // missing count renders as "-".
                 let seat = |group: &str, key: &str| {
                     resp.get(group)
                         .and_then(|g| g.get(key))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null)
                 };
-                let items = vec![serde_json::json!({
+                // One summary row, not a list: `--limit` must not blank it.
+                let item = serde_json::json!({
                     "filled_seats": seat("members", "filled_members_seats"),
                     "total_seats": seat("members", "total_member_seats"),
                     "empty_seats": seat("members", "empty_member_seats"),
                     "filled_guest_seats": seat("guests", "filled_guest_seats"),
                     "total_guest_seats": seat("guests", "total_guest_seats"),
                     "empty_guest_seats": seat("guests", "empty_guest_seats"),
-                })];
-                output.print_items(
-                    &items,
+                });
+                output.print_single(
+                    &item,
                     &[
                         "filled_seats",
                         "total_seats",
@@ -121,7 +125,7 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
         WorkspaceCommands::Plan => {
             let ws_id = resolve_workspace(cli)?;
             let resp = client.get(&format!("/v2/team/{}/plan", ws_id)).await?;
-            if cli.output == "json" {
+            if crate::output::is_json_mode(&cli.output) {
                 crate::output::print_json(&resp);
             } else {
                 // The API answers `{plan_id: <integer>, plan_name: "..."}`.

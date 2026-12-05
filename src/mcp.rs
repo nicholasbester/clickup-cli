@@ -730,14 +730,15 @@ pub fn tool_list() -> Value {
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string", "description": "Task ID whose members to list. Obtain from clickup_task_list (field: id). Mutually exclusive with list_id."},
-                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."}
+                    "list_id": {"type": "string", "description": "List ID whose members to list. Obtain from clickup_list_list (field: id). Mutually exclusive with task_id."},
+                    "limit": {"type": "integer", "minimum": 1, "description": "Cap members returned. When given, the response becomes {items, pagination} with pagination.truncated=true if members were dropped."}
                 },
                 "required": []
             }
         },
         {
             "name": "clickup_template_list",
-            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it; `page` is rejected).",
+            "description": "List the templates available in a workspace: task templates (default), list templates or folder templates (`type`). Task templates can be applied via clickup_template_apply_task, list templates via clickup_template_apply_list, folder templates via clickup_template_apply_folder. Returns a compact array of template objects (id, name). For task templates pass `page`/`limit`/`all` to paginate — when any pagination arg is provided, the response becomes `{items, pagination}` instead of a bare array. List and folder templates come back in one unpaginated response (`limit` still caps it and returns the `{items, pagination}` envelope with `truncated`; `page` is rejected).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1639,7 +1640,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_task_time_in_status",
-            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns an object mapping status names to total-time and since-timestamp values (all times in milliseconds).",
+            "description": "Report how long a task has spent in each status since creation (e.g. 3 days in 'open', 1 day in 'in review'). Useful for cycle-time analysis. Returns current_status and status_history entries; total_time.by_minute is a duration in minutes and total_time.since is a Unix timestamp in milliseconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2052,7 +2053,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID of the task to share. Obtain from clickup_task_list (field: id) or clickup_task_search."},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "ID of the task to share (regular, CU-prefixed, or custom like PROJ-42). Obtain from clickup_task_list (field: id) or clickup_task_search."},
                     "guest_id": {"type": "integer", "description": "Numeric ID of the guest user. Obtain from clickup_guest_get or clickup_guest_invite (response.id)."},
                     "permission": {"type": "string", "description": "Access level: 'read' (view only), 'comment' (view + comment), 'create' (comment + create subtasks), 'edit' (full edit rights on this task)."}
                 },
@@ -2065,7 +2067,8 @@ pub fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "Task ID"},
+                    "team_id": {"type": "string", "description": "Workspace (team) ID, used only for custom task IDs. Omit to use the default workspace from config."},
+                    "task_id": {"type": "string", "description": "Task ID (regular, CU-prefixed, or custom like PROJ-42)."},
                     "guest_id": {"type": "integer", "description": "Guest user ID"}
                 },
                 "required": ["task_id", "guest_id"]
@@ -3603,7 +3606,11 @@ async fn dispatch_tool(
                 .and_then(|m| m.as_array())
                 .cloned()
                 .unwrap_or_default();
-            Ok(compact_items(&members, &["id", "username", "email"]))
+            Ok(pagination::limit_unpaginated(
+                members,
+                &["id", "username", "email"],
+                args,
+            ))
         }
 
         "clickup_template_list" => {
@@ -3626,15 +3633,12 @@ async fn dispatch_tool(
                     .get(&format!("/v2/team/{}/{}", team_id, endpoint))
                     .await
                     .map_err(|e| e.to_string())?;
-                let mut items = resp
+                let items = resp
                     .get("templates")
                     .and_then(|t| t.as_array())
                     .cloned()
                     .unwrap_or_default();
-                if let Some(limit) = args.get("limit").and_then(|v| v.as_u64()) {
-                    items.truncate(limit as usize);
-                }
-                return Ok(compact_items(&items, &["id", "name"]));
+                return Ok(pagination::limit_unpaginated(items, &["id", "name"], args));
             }
             let pargs = pagination::PageArgs::from_args(args);
             pagination::page_dispatch(&pargs, client, "templates", &["id", "name"], |page| {
@@ -4482,7 +4486,12 @@ async fn dispatch_tool(
             let url = uploaded
                 .get("url")
                 .and_then(|u| u.as_str())
-                .ok_or("Upload succeeded but the response contained no attachment URL")?
+                .ok_or_else(|| {
+                    format!(
+                        "The image was uploaded to task {} but ClickUp returned no attachment URL; check the task's attachments before retrying, or the image will be attached twice",
+                        task_id
+                    )
+                })?
                 .to_string();
             let alt = args
                 .get("alt")
@@ -5672,9 +5681,16 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/time_entries/current", team_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let data = resp.get("data").cloned().unwrap_or(resp);
+            // No running timer is `{"data": null}` or no `data` key: return
+            // an empty list, not a row of "-" placeholders (#170).
+            let items: Vec<Value> = resp
+                .get("data")
+                .filter(|d| !d.is_null())
+                .cloned()
+                .into_iter()
+                .collect();
             Ok(compact_items(
-                &[data],
+                &items,
                 &["id", "task", "duration", "start", "billable"],
             ))
         }
@@ -5873,10 +5889,9 @@ async fn dispatch_tool(
         }
 
         "clickup_guest_share_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            // #169: strip CU- and pass custom IDs with custom_task_ids/team_id.
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
@@ -5887,23 +5902,34 @@ async fn dispatch_tool(
                 .ok_or("Missing required parameter: permission")?;
             let body = json!({"permission_level": permission});
             client
-                .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
+                .post(
+                    &format!(
+                        "/v2/task/{}/guest/{}{}",
+                        encode_path_segment(&task_id),
+                        guest_id,
+                        q
+                    ),
+                    &body,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Task {} shared with guest {}", task_id, guest_id)}))
         }
 
         "clickup_guest_unshare_task" => {
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing required parameter: task_id")?;
+            let (task_id, custom_q) = resolve_task(args, "task_id")?;
+            let q = custom_q.map(|q| format!("?{}", q)).unwrap_or_default();
             let guest_id = args
                 .get("guest_id")
                 .and_then(|v| v.as_i64())
                 .ok_or("Missing required parameter: guest_id")?;
             client
-                .delete(&format!("/v2/task/{}/guest/{}", task_id, guest_id))
+                .delete(&format!(
+                    "/v2/task/{}/guest/{}{}",
+                    encode_path_segment(&task_id),
+                    guest_id,
+                    q
+                ))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({"message": format!("Guest {} unshared from task {}", guest_id, task_id)}))
@@ -6769,10 +6795,26 @@ pub async fn serve_with_options(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = options.timeout;
     // Resolve workspace: CLICKUP_WORKSPACE env > config file
-    let workspace_id = std::env::var("CLICKUP_WORKSPACE")
+    // A missing config means no default workspace. An unreadable or invalid
+    // one is named in a warning (stderr; stdout is the protocol), and the
+    // server starts with no default workspace rather than refusing to start.
+    let workspace_id = match std::env::var("CLICKUP_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
-        .or_else(|| Config::load().ok().and_then(|c| c.defaults.workspace_id));
+    {
+        Some(ws) => Some(ws),
+        None => match Config::load_optional() {
+            Ok(config) => config.and_then(|c| c.defaults.workspace_id),
+            Err(e) => {
+                eprintln!(
+                    "warning: {}; starting with no default workspace ({})",
+                    e,
+                    e.hint().unwrap_or_default()
+                );
+                None
+            }
+        },
+    };
 
     let mut client = ClickUpClient::new(&token, timeout)
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?
