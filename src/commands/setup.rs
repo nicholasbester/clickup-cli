@@ -1,7 +1,7 @@
 use crate::client::ClickUpClient;
 use crate::commands::auth_oauth::{run_login, LoginOptions};
 use crate::commands::prompt::{Prompter, TerminalPrompter};
-use crate::config::{AuthConfig, Config, DefaultsConfig};
+use crate::config::Config;
 use crate::error::CliError;
 use crate::Cli;
 use clap::Args;
@@ -105,28 +105,14 @@ pub(crate) async fn setup_with(
     let preferred = preferred_workspace(cli);
     let workspace_id = validate_and_select_workspace(&client, preferred.as_deref(), None).await?;
 
-    let mut config = Config {
-        auth: AuthConfig {
-            token: token.clone(),
-            ..Default::default()
-        },
-        defaults: DefaultsConfig {
-            workspace_id: Some(workspace_id),
-            output: None,
-        },
-        git: Default::default(),
-        oauth: Default::default(),
-    };
     let path = Config::config_path()?;
-    // Retain the previous storage marker long enough to remove a replaced
-    // keychain token. An unreadable config has no usable marker: replace it
-    // (setup is how a malformed config gets repaired).
-    if path.exists() {
-        let existing = crate::commands::auth_oauth::load_existing_config(&path)?;
-        config.auth = existing.auth;
-        // The remembered OAuth client ID is not a credential; keep it.
-        config.oauth = existing.oauth;
-    }
+    // Change only the token and workspace: every other setting (output,
+    // [git], the remembered OAuth client ID) is kept. The old [auth] stays
+    // until save_token, so a replaced keychain token can be removed. A
+    // malformed config is backed up and replaced (setup is how one gets
+    // repaired); an unreadable one is an error.
+    let mut config = crate::commands::auth_oauth::load_existing_config(&path)?;
+    config.defaults.workspace_id = Some(workspace_id);
     crate::credentials::save_token(
         &mut config,
         &path,

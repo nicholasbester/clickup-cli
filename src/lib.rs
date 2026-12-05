@@ -156,20 +156,19 @@ pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
 }
 
 /// `[defaults] output` from the nearest project `.clickup.toml`, else the
-/// global config. Unreadable configs are skipped here; commands that need
-/// the config report those errors themselves.
+/// global config (`CLICKUP_CONFIG` selects one file and disables project
+/// discovery). A config that exists but cannot be read or parsed is not
+/// skipped silently: a one-line warning names it, and the output falls back
+/// to `table` (commands that need the config report the error themselves).
 fn config_output() -> Option<(String, std::path::PathBuf)> {
-    // CLICKUP_CONFIG selects one file and disables project discovery.
-    let project = if std::env::var_os("CLICKUP_CONFIG").is_some() {
-        None
-    } else {
-        std::env::current_dir()
-            .ok()
-            .and_then(|cwd| config::Config::find_project_config(&cwd))
+    let layers = match config::Config::load_layers() {
+        Ok(layers) => layers,
+        Err(err) => {
+            eprintln!("warning: {}; [defaults] output not applied", err);
+            return None;
+        }
     };
-    let global = config::Config::config_path().ok();
-    project.into_iter().chain(global).find_map(|path| {
-        let cfg = config::Config::load_from(&path).ok()?;
+    layers.into_iter().find_map(|(path, cfg)| {
         cfg.defaults
             .output
             .filter(|o| !o.trim().is_empty())

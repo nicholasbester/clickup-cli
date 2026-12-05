@@ -4,7 +4,7 @@
 //! `CLICKUP_TASK_ID` env var, then the current git branch name. Destructive
 //! commands (`task delete`, `task link`, etc.) opt out of branch resolution.
 
-use crate::config::Config;
+use crate::config::{Config, GitConfig};
 use crate::error::CliError;
 use crate::Cli;
 use regex::Regex;
@@ -191,30 +191,36 @@ pub fn custom_id_unsupported(raw: &str, operation: &str, lookup: &str) -> String
     )
 }
 
-/// Is branch detection enabled? Checks `CLICKUP_GIT_DETECT=0` env override,
-/// then `[git] enabled` in config. Defaults to true.
-fn detect_enabled() -> bool {
+/// The `[git]` settings, or `None` when `CLICKUP_GIT_DETECT=0` turns branch
+/// detection off. Detection is on by default, but fails closed: a config that
+/// exists and cannot be read is an error, never "enabled".
+fn detect_settings() -> Result<Option<GitConfig>, CliError> {
     if let Ok(v) = std::env::var("CLICKUP_GIT_DETECT") {
         if v == "0" || v.eq_ignore_ascii_case("false") {
-            return false;
+            return Ok(None);
         }
     }
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.enabled.unwrap_or(true)
-}
-
-fn verbose_enabled() -> bool {
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.verbose.unwrap_or(true)
+    let git = Config::load_optional()
+        .map_err(|e| CliError::BranchDetect {
+            message: format!(
+                "No task ID given, and branch detection cannot check [git] enabled: {}",
+                e
+            ),
+            hint: "Pass the task ID explicitly, set CLICKUP_GIT_DETECT=0, or fix the config file."
+                .into(),
+        })?
+        .unwrap_or_default()
+        .git;
+    Ok(git.enabled.unwrap_or(true).then_some(git))
 }
 
 /// Emit the "resolved task X from branch Y" breadcrumb to stderr, unless
 /// suppressed by `-q`, a non-table output mode, or `[git] verbose = false`.
-fn maybe_print_breadcrumb(cli: &Cli, task: &ResolvedTask) {
+fn maybe_print_breadcrumb(cli: &Cli, git: &GitConfig, task: &ResolvedTask) {
     if cli.quiet || cli.output != "table" {
         return;
     }
-    if !verbose_enabled() {
+    if !git.verbose.unwrap_or(true) {
         return;
     }
     if let TaskSource::Branch(branch) = &task.source {
@@ -246,9 +252,12 @@ pub fn resolve_task(
         }
     }
 
-    if !allow_branch || !detect_enabled() {
+    if !allow_branch {
         return Ok(None);
     }
+    let Some(git) = detect_settings()? else {
+        return Ok(None);
+    };
 
     let branch = match current_branch() {
         Some(b) => b,
@@ -256,7 +265,7 @@ pub fn resolve_task(
     };
     let resolved = extract_task_id(&branch);
     if let Some(t) = &resolved {
-        maybe_print_breadcrumb(cli, t);
+        maybe_print_breadcrumb(cli, &git, t);
     }
     Ok(resolved)
 }

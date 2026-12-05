@@ -712,6 +712,8 @@ Token:     pk_abc...wxyz
 Workspace: 1234567
 ```
 
+`Config:` is the file whose credentials are in effect; `Project:` appears when a `.clickup.toml` without credentials also applies (its workspace, output or `[git]` settings). A config that exists but cannot be read or parsed is shown on an `Error:` line, and the token and workspace then read `(unknown: config unreadable, see Error)` instead of `(not configured)`.
+
 ---
 
 ## completions

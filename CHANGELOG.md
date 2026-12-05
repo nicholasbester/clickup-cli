@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Config resolution (#171): `setup` now keeps the rest of the config (`[defaults] output`, `[git]`, the saved OAuth client ID) and changes only the token and workspace; before, it dropped `output` and `[git]`, silently turning branch detection back on. A project `.clickup.toml` and the global config are now merged key by key (project wins), so a token-less project file's `workspace_id` and `[git]` settings apply instead of being ignored, and a token-only project file keeps the global workspace. `[auth]` still comes whole from the project file only when it holds a token or keychain marker. `status` shows a `Project:` line when such a file applies.
+- Unreadable or invalid config (#183): a config file that exists but cannot be read or parsed is reported with its path and the reason (never the token) instead of being treated as "not configured" or skipped. `status` stays offline and successful but prints an `Error:` line; the `[defaults] output` lookup warns and falls back to `table`; branch detection fails closed with an error instead of assuming `enabled = true`; `mcp serve` fails at startup instead of dropping the default workspace. A missing config still just means "not configured".
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

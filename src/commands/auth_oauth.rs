@@ -105,13 +105,8 @@ pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, Cli
         Err(CliError::IoError(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
             "Invalid config file: not UTF-8 text".to_string()
         }
-        Err(e) => {
-            return Err(error(format!(
-                "Cannot read config {}: {}",
-                path.display(),
-                e
-            )))
-        }
+        // Config::load_from already names the path ("Cannot read config ...").
+        Err(e) => return Err(error(e.to_string())),
     };
     let backup = backup_path(path);
     write_backup(path, &backup)?;

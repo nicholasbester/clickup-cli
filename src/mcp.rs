@@ -6562,10 +6562,15 @@ pub async fn serve_with_options(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = options.timeout;
     // Resolve workspace: CLICKUP_WORKSPACE env > config file
-    let workspace_id = std::env::var("CLICKUP_WORKSPACE")
+    // A missing config means no default workspace; an unreadable or invalid
+    // one is an error rather than a silent `None`.
+    let workspace_id = match std::env::var("CLICKUP_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
-        .or_else(|| Config::load().ok().and_then(|c| c.defaults.workspace_id));
+    {
+        Some(ws) => Some(ws),
+        None => Config::load_optional()?.and_then(|c| c.defaults.workspace_id),
+    };
 
     let mut client = ClickUpClient::new(&token, timeout)
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?

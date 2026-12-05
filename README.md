@@ -367,7 +367,7 @@ The raw-request tool `clickup_api` can send any method (a `DELETE`, or a `POST .
 
 | Level | File | Use case |
 |-------|------|----------|
-| **Project** | `.clickup.toml` | Per-project token/workspace (team repos, CI) |
+| **Project** | `.clickup.toml` (nearest ancestor) | Per-project token/workspace/output/`[git]` (team repos, CI) |
 | **Global** | `~/.config/clickup-cli/config.toml` | Personal default |
 
 Create a project-level config:
@@ -375,7 +375,9 @@ Create a project-level config:
 clickup-cli agent-config init --token pk_xxx --workspace 12345
 ```
 
-This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if it contains a token. Project config takes priority over global config.
+This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if it contains a token. Project config takes priority over global config key by key: the two files are merged, so a commit-safe project file with only `[defaults] workspace_id` (or `output`, or `[git] enabled = false`) still uses the token from the global config. The `[auth]` section is taken whole from the project file only when it holds a token or keychain marker. `setup` changes only the token and workspace in the global config and keeps everything else.
+
+A missing config file means "not configured". A config that exists but cannot be read or parsed (permissions, invalid TOML, a directory) is reported with its path and the reason, never silently ignored: `status` shows an `Error:` line, the default output falls back to `table` with a warning, and branch detection refuses rather than assume it is enabled.
 
 ### OAuth (bring your own app)
 
@@ -397,8 +399,8 @@ This creates `.clickup.toml` in the current directory. Add it to `.gitignore` if
 
 1. `--workspace` CLI flag
 2. `CLICKUP_WORKSPACE` environment variable
-3. `.clickup.toml` (project-level)
-4. `~/.config/clickup-cli/config.toml` (global)
+3. `[defaults] workspace_id` in the nearest `.clickup.toml` (project-level, with or without a token)
+4. `[defaults] workspace_id` in `~/.config/clickup-cli/config.toml` (global)
 
 ### Check Current Config
 
@@ -413,6 +415,8 @@ Config:    ~/.config/clickup-cli/config.toml
 Token:     pk_abc...wxyz
 Workspace: 1234567
 ```
+
+`Config:` is the file whose credentials are in effect; `Project:` appears when a `.clickup.toml` without credentials also applies (its workspace, output or `[git]` settings). A config that exists but cannot be read or parsed is shown on an `Error:` line, and the token and workspace then read `(unknown: config unreadable, see Error)` instead of `(not configured)`.
 
 ## Shell Completions
 
