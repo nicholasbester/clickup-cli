@@ -4,7 +4,7 @@
 //! `CLICKUP_TASK_ID` env var, then the current git branch name. Destructive
 //! commands (`task delete`, `task link`, etc.) opt out of both implicit sources.
 
-use crate::config::Config;
+use crate::config::{Config, GitConfig};
 use crate::error::CliError;
 use crate::Cli;
 use regex::Regex;
@@ -254,30 +254,41 @@ pub fn custom_id_unsupported(raw: &str, operation: &str, lookup: &str) -> String
     )
 }
 
-/// Is branch detection enabled? Checks `CLICKUP_GIT_DETECT=0` env override,
-/// then `[git] enabled` in config. Defaults to true.
-fn detect_enabled() -> bool {
-    if let Ok(v) = std::env::var("CLICKUP_GIT_DETECT") {
-        if v == "0" || v.eq_ignore_ascii_case("false") {
-            return false;
-        }
-    }
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.enabled.unwrap_or(true)
+/// `CLICKUP_GIT_DETECT=0` (or `false`) turns branch detection off for one call.
+fn detect_disabled_by_env() -> bool {
+    std::env::var("CLICKUP_GIT_DETECT").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
-fn verbose_enabled() -> bool {
-    let cfg = Config::load().unwrap_or_default();
-    cfg.git.verbose.unwrap_or(true)
+/// The `[git]` settings that decide whether a task ID found in `branch` is
+/// used. Detection is on by default but fails closed: a config that exists
+/// and cannot be read is an error, never "enabled". Only called once the
+/// branch has yielded a candidate, so a broken config does not affect
+/// commands run outside a repo or on a branch without a task ID.
+fn git_settings(branch: &str, task: &ResolvedTask) -> Result<GitConfig, CliError> {
+    match Config::load_optional() {
+        Ok(config) => Ok(config.unwrap_or_default().git),
+        Err(e) => Err(CliError::BranchDetect {
+            message: format!(
+                "Branch \"{}\" names task {}, but branch detection cannot check [git] enabled: {}",
+                branch, task.raw, e
+            ),
+            hint: format!(
+                "Pass the task ID explicitly or set CLICKUP_GIT_DETECT=0. {}",
+                e.hint().unwrap_or_default()
+            )
+            .trim_end()
+            .to_string(),
+        }),
+    }
 }
 
 /// Emit the "resolved task X from branch Y" breadcrumb to stderr, unless
 /// suppressed by `-q`, a non-table output mode, or `[git] verbose = false`.
-fn maybe_print_breadcrumb(cli: &Cli, task: &ResolvedTask) {
+fn maybe_print_breadcrumb(cli: &Cli, git: &GitConfig, task: &ResolvedTask) {
     if cli.quiet || cli.output != "table" {
         return;
     }
-    if !verbose_enabled() {
+    if !git.verbose.unwrap_or(true) {
         return;
     }
     if let TaskSource::Branch(branch) = &task.source {
@@ -315,19 +326,21 @@ pub fn resolve_task(
         }
     }
 
-    if !detect_enabled() {
+    if detect_disabled_by_env() {
         return Ok(None);
     }
-
-    let branch = match current_branch() {
-        Some(b) => b,
-        None => return Ok(None),
+    let Some(branch) = current_branch() else {
+        return Ok(None);
     };
-    let resolved = extract_task_id(&branch);
-    if let Some(t) = &resolved {
-        maybe_print_breadcrumb(cli, t);
+    let Some(task) = extract_task_id(&branch) else {
+        return Ok(None);
+    };
+    let git = git_settings(&branch, &task)?;
+    if !git.enabled.unwrap_or(true) {
+        return Ok(None);
     }
-    Ok(resolved)
+    maybe_print_breadcrumb(cli, &git, &task);
+    Ok(Some(task))
 }
 
 /// Like `resolve_task`, but errors with a helpful hint when nothing resolves.
@@ -351,9 +364,14 @@ fn no_task_id_error(allow_branch: bool) -> CliError {
             hint: "Pass the task ID explicitly.".into(),
         };
     }
-    // `detect_enabled` never fails: an unreadable config falls back to the
-    // default (enabled).
-    if !detect_enabled() {
+    // Disabled by env, or by a readable config with `[git] enabled = false`.
+    // An unreadable config is not reported here: it only matters once a
+    // branch names a task, and `resolve_task` errors on it then (#171).
+    let disabled_in_config = matches!(
+        Config::load_optional(),
+        Ok(Some(c)) if c.git.enabled == Some(false)
+    );
+    if detect_disabled_by_env() || disabled_in_config {
         return CliError::BranchDetect {
             message: "No task ID provided, and git branch auto-detect is disabled \
                       (CLICKUP_GIT_DETECT=0/false or [git] enabled = false in config)."

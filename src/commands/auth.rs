@@ -295,24 +295,56 @@ fn logout() -> Result<(), CliError> {
             }
         }
     }
+    // Best effort per file: one unusable file (a dangling project link, an
+    // unreadable config, a locked keychain) must not keep the others'
+    // credentials in place. Failures are reported and make the exit non-zero.
     let mut removed = 0;
+    let mut failed = Vec::new();
     for path in paths {
-        if path.exists() {
-            let mut config = Config::load_from(&path)?;
-            // Leave files without credentials (e.g. a defaults-only project
-            // .clickup.toml) byte-for-byte untouched.
-            if !has_stored_credentials(&config) {
-                continue;
+        match logout_one(&path) {
+            Ok(true) => {
+                eprintln!("Removed credentials from {}", path.display());
+                removed += 1;
             }
-            clear_token(&mut config, &path, &SystemKeychain)?;
-            eprintln!("Removed credentials from {}", path.display());
-            removed += 1;
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("error: {}", error);
+                // Only a config-file error has file-specific advice; the
+                // generic ConfigError hint (run setup) is wrong here, e.g.
+                // for a keychain failure.
+                if let CliError::ConfigFile { hint, .. } = &error {
+                    eprintln!("  hint: {}", hint);
+                }
+                failed.push(path.display().to_string());
+            }
         }
     }
-    if removed == 0 {
+    if removed > 0 {
+        eprintln!("Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.");
+    } else if failed.is_empty() {
         eprintln!("No stored credentials found. Environment/flag tokens are unchanged.");
+    }
+    if failed.is_empty() {
         return Ok(());
     }
-    eprintln!("Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.");
-    Ok(())
+    Err(CliError::ConfigFile {
+        message: format!("Could not clear credentials from {}", failed.join(", ")),
+        hint: "Resolve the error(s) above, then run 'clickup-cli auth logout' again".into(),
+        malformed: false,
+    })
+}
+
+/// Clear the credentials stored in one config file. `Ok(false)` when the file
+/// is missing or holds none (it is then left byte-for-byte untouched, e.g. a
+/// defaults-only project `.clickup.toml`); a dangling link or unreadable file
+/// is an error, as everywhere else.
+fn logout_one(path: &std::path::Path) -> Result<bool, CliError> {
+    let Some(mut config) = Config::load_if_exists(path)? else {
+        return Ok(false);
+    };
+    if !has_stored_credentials(&config) {
+        return Ok(false);
+    }
+    clear_token(&mut config, path, &SystemKeychain)?;
+    Ok(true)
 }

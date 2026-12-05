@@ -94,9 +94,11 @@ impl Config {
     pub fn config_path() -> Result<PathBuf, CliError> {
         if let Some(path) = std::env::var_os("CLICKUP_CONFIG") {
             if path.is_empty() {
-                return Err(CliError::ConfigError(
-                    "CLICKUP_CONFIG must not be empty".into(),
-                ));
+                return Err(CliError::ConfigFile {
+                    message: "CLICKUP_CONFIG must not be empty".into(),
+                    hint: "Unset CLICKUP_CONFIG or point it at a config file".into(),
+                    malformed: false,
+                });
             }
             return Ok(PathBuf::from(path));
         }
@@ -106,40 +108,160 @@ impl Config {
     }
 
     /// Walk from `start` up to filesystem root, returning the nearest `.clickup.toml`.
+    /// A symlink counts even when its target is missing, so a dangling link
+    /// is reported (by `load_if_exists`) instead of being skipped silently.
     pub fn find_project_config(start: &std::path::Path) -> Option<PathBuf> {
         start.ancestors().find_map(|dir| {
             let candidate = dir.join(".clickup.toml");
-            candidate.is_file().then_some(candidate)
+            let found = candidate.is_file()
+                || std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink());
+            found.then_some(candidate)
         })
     }
 
-    /// Load config: nearest .clickup.toml walking up from CWD, then global config
-    pub fn load() -> Result<Self, CliError> {
-        Self::load_from(&Self::active_path()?)
+    /// The nearest project `.clickup.toml` above the current directory, or
+    /// `None` when `CLICKUP_CONFIG` is set (an explicit config path isolates
+    /// all config access, including ancestor lookup).
+    pub fn project_path() -> Option<PathBuf> {
+        if std::env::var_os("CLICKUP_CONFIG").is_some() {
+            return None;
+        }
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| Self::find_project_config(&cwd))
     }
 
-    /// An explicit config path isolates all config access, including ancestor lookup.
-    pub fn active_path() -> Result<PathBuf, CliError> {
-        if std::env::var_os("CLICKUP_CONFIG").is_none() {
-            if let Ok(cwd) = std::env::current_dir() {
-                if let Some(path) = Self::find_project_config(&cwd) {
-                    let config = Self::load_from(&path)?;
-                    if !config.auth.token.is_empty()
-                        || config.auth.storage == TokenStorage::Keychain
-                    {
-                        return Ok(path);
-                    }
+    /// The config files in effect, highest precedence first: the nearest
+    /// project `.clickup.toml`, then the global config. A missing file is
+    /// skipped; a file that exists but cannot be read or parsed is an error.
+    pub fn load_layers() -> Result<Vec<(PathBuf, Self)>, CliError> {
+        let mut layers = Vec::new();
+        for path in Self::project_path()
+            .into_iter()
+            .chain(std::iter::once(Self::config_path()?))
+        {
+            if let Some(config) = Self::load_if_exists(&path)? {
+                layers.push((path, config));
+            }
+        }
+        Ok(layers)
+    }
+
+    /// The effective config, merged key by key (project over global), or
+    /// `None` when no config file exists. `[auth]` moves as a unit: it comes
+    /// from the project file only if that file holds credentials (a token or
+    /// a keychain marker), so a commit-safe, token-less project file can
+    /// still set the workspace, output and `[git]` settings. `[oauth]` is
+    /// global-only (`auth login` saves and reads it there), so a project
+    /// file's `[oauth]` is ignored.
+    pub fn load_optional() -> Result<Option<Self>, CliError> {
+        let global = Self::config_path()?;
+        let mut oauth = OAuthAppConfig::default();
+        let merged = Self::load_layers()?
+            .into_iter()
+            .map(|(path, mut config)| {
+                if path == global {
+                    oauth = std::mem::take(&mut config.oauth);
                 }
+                config
+            })
+            .reduce(|higher, lower| higher.over(lower));
+        Ok(merged.map(|mut config| {
+            config.oauth = oauth;
+            config
+        }))
+    }
+
+    /// Like `load_optional`, but no config file at all is "Not configured".
+    pub fn load() -> Result<Self, CliError> {
+        Self::load_optional()?.ok_or_else(|| CliError::ConfigError("Not configured".into()))
+    }
+
+    /// The file whose `[auth]` section is in effect: the project file if it
+    /// holds credentials, else the global config.
+    pub fn active_path() -> Result<PathBuf, CliError> {
+        if let Some(path) = Self::project_path() {
+            if Self::load_if_exists(&path)?.is_some_and(|c| c.has_credentials()) {
+                return Ok(path);
             }
         }
         Self::config_path()
     }
 
+    /// Whether this file holds credentials (a token or a keychain marker),
+    /// i.e. whether its `[auth]` section takes effect.
+    pub fn has_credentials(&self) -> bool {
+        !self.auth.token.is_empty() || self.auth.storage == TokenStorage::Keychain
+    }
+
+    /// `self` (higher precedence) laid over `lower`, key by key. A blank
+    /// string counts as unset. `[oauth]` is not merged (see `load_optional`).
+    fn over(self, lower: Self) -> Self {
+        fn pick(higher: Option<String>, lower: Option<String>) -> Option<String> {
+            higher.filter(|v| !v.trim().is_empty()).or(lower)
+        }
+        Config {
+            auth: if self.has_credentials() {
+                self.auth
+            } else {
+                lower.auth
+            },
+            defaults: DefaultsConfig {
+                workspace_id: pick(self.defaults.workspace_id, lower.defaults.workspace_id),
+                output: pick(self.defaults.output, lower.defaults.output),
+            },
+            git: GitConfig {
+                enabled: self.git.enabled.or(lower.git.enabled),
+                verbose: self.git.verbose.or(lower.git.verbose),
+            },
+            oauth: OAuthAppConfig::default(),
+        }
+    }
+
+    /// Whether `path` is absent. Not found, or a parent that is not a
+    /// directory, both mean missing. A symlink whose target does not exist
+    /// is an error: the link is there, so the user meant to have a config.
+    fn is_missing(path: &std::path::Path) -> Result<bool, CliError> {
+        match std::fs::metadata(path) {
+            Ok(_) => Ok(false),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    Err(file_error(
+                        path,
+                        format!(
+                            "Config {} is a symlink whose target does not exist",
+                            path.display()
+                        ),
+                        false,
+                    ))
+                } else {
+                    Ok(true)
+                }
+            }
+            Err(e) => Err(read_error(path, e)),
+        }
+    }
+
+    /// Load `path`, or `None` if it is missing. Any other failure (no
+    /// permission, a directory, a dangling symlink, invalid TOML) is an
+    /// error naming the path.
+    pub fn load_if_exists(path: &std::path::Path) -> Result<Option<Self>, CliError> {
+        if Self::is_missing(path)? {
+            return Ok(None);
+        }
+        Self::load_from(path).map(Some)
+    }
+
     pub fn load_from(path: &std::path::Path) -> Result<Self, CliError> {
-        if !path.exists() {
+        if Self::is_missing(path)? {
             return Err(CliError::ConfigError("Not configured".into()));
         }
-        let contents = std::fs::read_to_string(path)?;
+        let contents = std::fs::read_to_string(path).map_err(|e| read_error(path, e))?;
         // toml's error Display quotes the offending source line, which may be the
         // token itself. Report only the location.
         toml::from_str(&contents).map_err(|e| {
@@ -157,11 +279,15 @@ impl Config {
                     format!(" at line {}", line)
                 })
                 .unwrap_or_default();
-            CliError::ConfigError(format!(
-                "Invalid config file {}{}: check the TOML syntax",
-                path.display(),
-                location
-            ))
+            file_error(
+                path,
+                format!(
+                    "Invalid config file {}{}: check the TOML syntax",
+                    path.display(),
+                    location
+                ),
+                true,
+            )
         })
     }
 
@@ -179,6 +305,43 @@ impl Config {
     pub fn to_toml(&self) -> Result<String, CliError> {
         toml::to_string_pretty(self)
             .map_err(|e| CliError::ConfigError(format!("Failed to serialize config: {}", e)))
+    }
+}
+
+/// An I/O error reading a config file, with the path in the message.
+/// Non-UTF-8 content counts as malformed (setup/login can replace it).
+fn read_error(path: &std::path::Path, e: std::io::Error) -> CliError {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        return file_error(
+            path,
+            format!("Invalid config file {}: not UTF-8 text", path.display()),
+            true,
+        );
+    }
+    file_error(
+        path,
+        format!("Cannot read config {}: {}", path.display(), e),
+        false,
+    )
+}
+
+/// A config file that exists but cannot be used. `setup` is suggested only
+/// for a malformed global config, which it backs up and replaces; anything
+/// else (a project file, a permission problem) needs the file fixed.
+fn file_error(path: &std::path::Path, message: String, malformed: bool) -> CliError {
+    let global = Config::config_path().is_ok_and(|g| g == path);
+    let hint = if global && malformed {
+        format!(
+            "Fix the TOML in {}, or run 'clickup-cli setup' to replace it (the old file is kept as .bak)",
+            path.display()
+        )
+    } else {
+        format!("Fix or remove {}", path.display())
+    };
+    CliError::ConfigFile {
+        message,
+        hint,
+        malformed,
     }
 }
 
@@ -213,4 +376,78 @@ pub fn write_private(path: &std::path::Path, contents: &str) -> Result<(), CliEr
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| CliError::IoError(e.error))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn project_keys_override_global_keys_one_by_one() {
+        let project = parse("[defaults]\nworkspace_id = '222'\n[git]\nenabled = false\n");
+        let global = parse(
+            "[auth]\ntoken = 'pk_global'\n[defaults]\nworkspace_id = '111'\noutput = 'json'\n[git]\nenabled = true\nverbose = false\n[oauth]\nclient_id = 'app'\n",
+        );
+        let merged = project.over(global);
+        assert_eq!(merged.auth.token, "pk_global");
+        assert_eq!(merged.defaults.workspace_id.as_deref(), Some("222"));
+        assert_eq!(merged.defaults.output.as_deref(), Some("json"));
+        assert_eq!(merged.git.enabled, Some(false));
+        assert_eq!(merged.git.verbose, Some(false));
+        // [oauth] is global-only; load_optional restores it from the global file.
+        assert_eq!(merged.oauth.client_id, None);
+    }
+
+    #[test]
+    fn auth_comes_whole_from_a_project_file_with_credentials() {
+        let project = parse("[auth]\nstorage = 'keychain'\nkind = 'oauth'\n");
+        let global = parse("[auth]\ntoken = 'pk_global'\n[defaults]\nworkspace_id = '111'\n");
+        let merged = project.over(global);
+        assert!(merged.auth.token.is_empty());
+        assert_eq!(merged.auth.storage, TokenStorage::Keychain);
+        assert_eq!(merged.auth.kind, TokenKind::Oauth);
+        assert_eq!(merged.defaults.workspace_id.as_deref(), Some("111"));
+    }
+
+    #[test]
+    fn blank_project_values_do_not_mask_global_ones() {
+        let project = parse("[defaults]\nworkspace_id = ' '\noutput = ''\n");
+        let global = parse("[defaults]\nworkspace_id = '111'\noutput = 'csv'\n");
+        let merged = project.over(global);
+        assert_eq!(merged.defaults.workspace_id.as_deref(), Some("111"));
+        assert_eq!(merged.defaults.output.as_deref(), Some("csv"));
+    }
+
+    #[test]
+    fn load_if_exists_separates_missing_from_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Config::load_if_exists(&dir.path().join("none.toml"))
+            .unwrap()
+            .is_none());
+        let message = Config::load_if_exists(dir.path()).unwrap_err().to_string();
+        assert!(message.starts_with("Cannot read config "), "{message}");
+        // A parent that is a plain file (ENOTDIR) is missing, not an error.
+        let file = dir.path().join("plain");
+        std::fs::write(&file, "").unwrap();
+        assert!(Config::load_if_exists(&file.join("config.toml"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_an_error_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+        let err = Config::load_if_exists(&link).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("symlink whose target does not exist"));
+        assert!(err.hint().unwrap().starts_with("Fix or remove "));
+    }
 }

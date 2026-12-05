@@ -730,6 +730,8 @@ Token:     pk_abc...wxyz
 Workspace: 1234567
 ```
 
+`Config:` is the file whose credentials are in effect. `Project:` names the nearest `.clickup.toml` when it is not that file: it holds no token, but its workspace, output and `[git]` settings still apply over the global config. A config that exists but cannot be read or parsed is shown on an `Error:` line with a `Hint:` (`setup` is suggested only for a malformed global config; otherwise fix or remove the named file). The token and workspace that would have come from the config then read `(unknown: config unreadable, see Error)` instead of `(not configured)`; a token from `--token` or the environment is still shown masked, and `--workspace` / `CLICKUP_WORKSPACE` still shows.
+
 ---
 
 ## completions
