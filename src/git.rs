@@ -191,27 +191,32 @@ pub fn custom_id_unsupported(raw: &str, operation: &str, lookup: &str) -> String
     )
 }
 
-/// The `[git]` settings, or `None` when `CLICKUP_GIT_DETECT=0` turns branch
-/// detection off. Detection is on by default, but fails closed: a config that
-/// exists and cannot be read is an error, never "enabled".
-fn detect_settings() -> Result<Option<GitConfig>, CliError> {
-    if let Ok(v) = std::env::var("CLICKUP_GIT_DETECT") {
-        if v == "0" || v.eq_ignore_ascii_case("false") {
-            return Ok(None);
-        }
-    }
-    let git = Config::load_optional()
-        .map_err(|e| CliError::BranchDetect {
+/// `CLICKUP_GIT_DETECT=0` (or `false`) turns branch detection off for one call.
+fn detect_disabled_by_env() -> bool {
+    std::env::var("CLICKUP_GIT_DETECT").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+}
+
+/// The `[git]` settings that decide whether a task ID found in `branch` is
+/// used. Detection is on by default but fails closed: a config that exists
+/// and cannot be read is an error, never "enabled". Only called once the
+/// branch has yielded a candidate, so a broken config does not affect
+/// commands run outside a repo or on a branch without a task ID.
+fn git_settings(branch: &str, task: &ResolvedTask) -> Result<GitConfig, CliError> {
+    match Config::load_optional() {
+        Ok(config) => Ok(config.unwrap_or_default().git),
+        Err(e) => Err(CliError::BranchDetect {
             message: format!(
-                "No task ID given, and branch detection cannot check [git] enabled: {}",
-                e
+                "Branch \"{}\" names task {}, but branch detection cannot check [git] enabled: {}",
+                branch, task.raw, e
             ),
-            hint: "Pass the task ID explicitly, set CLICKUP_GIT_DETECT=0, or fix the config file."
-                .into(),
-        })?
-        .unwrap_or_default()
-        .git;
-    Ok(git.enabled.unwrap_or(true).then_some(git))
+            hint: format!(
+                "Pass the task ID explicitly or set CLICKUP_GIT_DETECT=0. {}",
+                e.hint().unwrap_or_default()
+            )
+            .trim_end()
+            .to_string(),
+        }),
+    }
 }
 
 /// Emit the "resolved task X from branch Y" breadcrumb to stderr, unless
@@ -252,22 +257,21 @@ pub fn resolve_task(
         }
     }
 
-    if !allow_branch {
+    if !allow_branch || detect_disabled_by_env() {
         return Ok(None);
     }
-    let Some(git) = detect_settings()? else {
+    let Some(branch) = current_branch() else {
         return Ok(None);
     };
-
-    let branch = match current_branch() {
-        Some(b) => b,
-        None => return Ok(None),
+    let Some(task) = extract_task_id(&branch) else {
+        return Ok(None);
     };
-    let resolved = extract_task_id(&branch);
-    if let Some(t) = &resolved {
-        maybe_print_breadcrumb(cli, &git, t);
+    let git = git_settings(&branch, &task)?;
+    if !git.enabled.unwrap_or(true) {
+        return Ok(None);
     }
-    Ok(resolved)
+    maybe_print_breadcrumb(cli, &git, &task);
+    Ok(Some(task))
 }
 
 /// Like `resolve_task`, but errors with a helpful hint when nothing resolves.

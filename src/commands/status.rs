@@ -12,13 +12,16 @@ pub async fn execute(cli: &Cli) -> Result<(), CliError> {
     if let Some(path) = &active {
         println!("Config:    {}", path.display());
     }
-    // A project file that only sets defaults (workspace, output, [git])
-    // still applies on top of the global config.
+    // A project file without credentials still applies its workspace,
+    // output and [git] settings on top of the global config.
     if let Some(project) = Config::project_path().filter(|p| Some(p) != active.as_ref()) {
         println!("Project:   {}", project.display());
     }
     if let Some(err) = &config_error {
         println!("Error:     {}", err);
+        if let Some(hint) = err.hint() {
+            println!("Hint:      {}", hint);
+        }
     }
     // Offline: never calls ClickUp and never reads the OS keychain.
     match locate_effective_credentials(cli.token.as_deref(), cli.token_kind) {
@@ -34,7 +37,6 @@ pub async fn execute(cli: &Cli) -> Result<(), CliError> {
         }
         Err(_) if config_error.is_some() => {
             println!("Token:     (unknown: config unreadable, see Error)");
-            println!("Fix or remove that config file, or run 'clickup-cli setup' to replace it.");
         }
         Err(err) => {
             println!("Token:     (not configured)");

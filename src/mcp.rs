@@ -6562,14 +6562,25 @@ pub async fn serve_with_options(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = options.timeout;
     // Resolve workspace: CLICKUP_WORKSPACE env > config file
-    // A missing config means no default workspace; an unreadable or invalid
-    // one is an error rather than a silent `None`.
+    // A missing config means no default workspace. An unreadable or invalid
+    // one is named in a warning (stderr; stdout is the protocol), and the
+    // server starts with no default workspace rather than refusing to start.
     let workspace_id = match std::env::var("CLICKUP_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
     {
         Some(ws) => Some(ws),
-        None => Config::load_optional()?.and_then(|c| c.defaults.workspace_id),
+        None => match Config::load_optional() {
+            Ok(config) => config.and_then(|c| c.defaults.workspace_id),
+            Err(e) => {
+                eprintln!(
+                    "warning: {}; starting with no default workspace ({})",
+                    e,
+                    e.hint().unwrap_or_default()
+                );
+                None
+            }
+        },
     };
 
     let mut client = ClickUpClient::new(&token, timeout)

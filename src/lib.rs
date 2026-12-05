@@ -107,8 +107,28 @@ impl Cli {
     pub fn resolve_globals(&mut self) -> Result<(), error::CliError> {
         self.dry_run |= env_flag("CLICKUP_DRY_RUN");
         self.read_only |= env_flag("CLICKUP_READ_ONLY");
-        self.output = resolve_output(self.output_flag.as_deref())?;
+        let warn = !self.reports_config_itself();
+        self.output = resolve_output_with(self.output_flag.as_deref(), warn)?;
         Ok(())
+    }
+
+    /// Commands that report a broken config themselves (`status`, `mcp
+    /// serve`), repair or replace it (`setup`, `auth login`/`logout`), or do
+    /// not need it (`completions`, `agent-config`): the `[defaults] output`
+    /// lookup stays quiet for them.
+    fn reports_config_itself(&self) -> bool {
+        matches!(
+            self.command,
+            Commands::Status
+                | Commands::Completions { .. }
+                | Commands::Setup(_)
+                | Commands::AgentConfig { .. }
+                | Commands::Mcp { .. }
+                | Commands::Auth {
+                    command: commands::auth::AuthCommands::Login(_)
+                        | commands::auth::AuthCommands::Logout
+                }
+        )
     }
 }
 
@@ -118,6 +138,15 @@ impl Cli {
 /// only prints a one-line warning naming its source and falls back to
 /// `table`, so a stale environment or config never breaks every command.
 pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
+    resolve_output_with(flag, true)
+}
+
+/// `resolve_output`; `warn_unreadable` controls the warning for a config
+/// file that exists but cannot be read or parsed.
+fn resolve_output_with(
+    flag: Option<&str>,
+    warn_unreadable: bool,
+) -> Result<String, error::CliError> {
     let (value, source) = if let Some(v) = flag {
         (v.to_string(), None)
     } else if let Some(v) = std::env::var("CLICKUP_OUTPUT")
@@ -125,7 +154,7 @@ pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
         .filter(|v| !v.trim().is_empty())
     {
         (v, Some("CLICKUP_OUTPUT".to_string()))
-    } else if let Some((v, path)) = config_output() {
+    } else if let Some((v, path)) = config_output(warn_unreadable) {
         (v, Some(format!("[defaults] output in {}", path.display())))
     } else {
         return Ok("table".to_string());
@@ -160,11 +189,13 @@ pub fn resolve_output(flag: Option<&str>) -> Result<String, error::CliError> {
 /// discovery). A config that exists but cannot be read or parsed is not
 /// skipped silently: a one-line warning names it, and the output falls back
 /// to `table` (commands that need the config report the error themselves).
-fn config_output() -> Option<(String, std::path::PathBuf)> {
+fn config_output(warn_unreadable: bool) -> Option<(String, std::path::PathBuf)> {
     let layers = match config::Config::load_layers() {
         Ok(layers) => layers,
         Err(err) => {
-            eprintln!("warning: {}; [defaults] output not applied", err);
+            if warn_unreadable {
+                eprintln!("warning: {}; [defaults] output not applied", err);
+            }
             return None;
         }
     };

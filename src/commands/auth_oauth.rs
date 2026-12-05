@@ -94,19 +94,18 @@ pub(crate) const CLIENT_SECRET_ENV: &[&str] =
 /// see a keychain marker. A missing file means "nothing to keep". A file that
 /// is not valid TOML (or not UTF-8) is copied to `<path>.bak` and then
 /// treated as empty, so a malformed config can be repaired by running setup
-/// or login again. Any other error (permission denied, ...) is returned.
+/// or login again. Any other error (permission denied, a dangling symlink,
+/// ...) is returned.
 pub(crate) fn load_existing_config(path: &std::path::Path) -> Result<Config, CliError> {
-    if !path.exists() {
-        return Ok(Config::default());
-    }
-    let malformed = match Config::load_from(path) {
-        Ok(config) => return Ok(config),
-        Err(CliError::ConfigError(message)) => message,
-        Err(CliError::IoError(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
-            "Invalid config file: not UTF-8 text".to_string()
-        }
-        // Config::load_from already names the path ("Cannot read config ...").
-        Err(e) => return Err(error(e.to_string())),
+    let malformed = match Config::load_if_exists(path) {
+        Ok(config) => return Ok(config.unwrap_or_default()),
+        Err(CliError::ConfigFile {
+            message,
+            malformed: true,
+            ..
+        }) => message,
+        // Unreadable, a directory, a dangling symlink: not ours to replace.
+        Err(e) => return Err(e),
     };
     let backup = backup_path(path);
     write_backup(path, &backup)?;

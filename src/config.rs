@@ -145,12 +145,25 @@ impl Config {
     /// `None` when no config file exists. `[auth]` moves as a unit: it comes
     /// from the project file only if that file holds credentials (a token or
     /// a keychain marker), so a commit-safe, token-less project file can
-    /// still set the workspace, output and `[git]` settings.
+    /// still set the workspace, output and `[git]` settings. `[oauth]` is
+    /// global-only (`auth login` saves and reads it there), so a project
+    /// file's `[oauth]` is ignored.
     pub fn load_optional() -> Result<Option<Self>, CliError> {
-        Ok(Self::load_layers()?
+        let global = Self::config_path()?;
+        let mut oauth = OAuthAppConfig::default();
+        let merged = Self::load_layers()?
             .into_iter()
-            .map(|(_, config)| config)
-            .reduce(|higher, lower| higher.over(lower)))
+            .map(|(path, mut config)| {
+                if path == global {
+                    oauth = std::mem::take(&mut config.oauth);
+                }
+                config
+            })
+            .reduce(|higher, lower| higher.over(lower));
+        Ok(merged.map(|mut config| {
+            config.oauth = oauth;
+            config
+        }))
     }
 
     /// Like `load_optional`, but no config file at all is "Not configured".
@@ -169,12 +182,14 @@ impl Config {
         Self::config_path()
     }
 
-    fn has_credentials(&self) -> bool {
+    /// Whether this file holds credentials (a token or a keychain marker),
+    /// i.e. whether its `[auth]` section takes effect.
+    pub fn has_credentials(&self) -> bool {
         !self.auth.token.is_empty() || self.auth.storage == TokenStorage::Keychain
     }
 
     /// `self` (higher precedence) laid over `lower`, key by key. A blank
-    /// string counts as unset.
+    /// string counts as unset. `[oauth]` is not merged (see `load_optional`).
     fn over(self, lower: Self) -> Self {
         fn pick(higher: Option<String>, lower: Option<String>) -> Option<String> {
             higher.filter(|v| !v.trim().is_empty()).or(lower)
@@ -193,24 +208,51 @@ impl Config {
                 enabled: self.git.enabled.or(lower.git.enabled),
                 verbose: self.git.verbose.or(lower.git.verbose),
             },
-            oauth: OAuthAppConfig {
-                client_id: pick(self.oauth.client_id, lower.oauth.client_id),
-            },
+            oauth: OAuthAppConfig::default(),
         }
     }
 
-    /// Load `path`, or `None` if it does not exist. Any other failure (no
-    /// permission, a directory, invalid TOML) is an error naming the path.
-    pub fn load_if_exists(path: &std::path::Path) -> Result<Option<Self>, CliError> {
+    /// Whether `path` is absent. Not found, or a parent that is not a
+    /// directory, both mean missing. A symlink whose target does not exist
+    /// is an error: the link is there, so the user meant to have a config.
+    fn is_missing(path: &std::path::Path) -> Result<bool, CliError> {
         match std::fs::metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(_) => Ok(false),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    Err(file_error(
+                        path,
+                        format!(
+                            "Config {} is a symlink whose target does not exist",
+                            path.display()
+                        ),
+                        false,
+                    ))
+                } else {
+                    Ok(true)
+                }
+            }
             Err(e) => Err(read_error(path, e)),
-            Ok(_) => Self::load_from(path).map(Some),
         }
+    }
+
+    /// Load `path`, or `None` if it is missing. Any other failure (no
+    /// permission, a directory, a dangling symlink, invalid TOML) is an
+    /// error naming the path.
+    pub fn load_if_exists(path: &std::path::Path) -> Result<Option<Self>, CliError> {
+        if Self::is_missing(path)? {
+            return Ok(None);
+        }
+        Self::load_from(path).map(Some)
     }
 
     pub fn load_from(path: &std::path::Path) -> Result<Self, CliError> {
-        if !path.exists() {
+        if Self::is_missing(path)? {
             return Err(CliError::ConfigError("Not configured".into()));
         }
         let contents = std::fs::read_to_string(path).map_err(|e| read_error(path, e))?;
@@ -231,11 +273,15 @@ impl Config {
                     format!(" at line {}", line)
                 })
                 .unwrap_or_default();
-            CliError::ConfigError(format!(
-                "Invalid config file {}{}: check the TOML syntax",
-                path.display(),
-                location
-            ))
+            file_error(
+                path,
+                format!(
+                    "Invalid config file {}{}: check the TOML syntax",
+                    path.display(),
+                    location
+                ),
+                true,
+            )
         })
     }
 
@@ -256,13 +302,41 @@ impl Config {
     }
 }
 
-/// An I/O error reading a config file, with the path in the message. The
-/// error kind is kept so callers can still tell, e.g., non-UTF-8 apart.
+/// An I/O error reading a config file, with the path in the message.
+/// Non-UTF-8 content counts as malformed (setup/login can replace it).
 fn read_error(path: &std::path::Path, e: std::io::Error) -> CliError {
-    CliError::IoError(std::io::Error::new(
-        e.kind(),
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        return file_error(
+            path,
+            format!("Invalid config file {}: not UTF-8 text", path.display()),
+            true,
+        );
+    }
+    file_error(
+        path,
         format!("Cannot read config {}: {}", path.display(), e),
-    ))
+        false,
+    )
+}
+
+/// A config file that exists but cannot be used. `setup` is suggested only
+/// for a malformed global config, which it backs up and replaces; anything
+/// else (a project file, a permission problem) needs the file fixed.
+fn file_error(path: &std::path::Path, message: String, malformed: bool) -> CliError {
+    let global = Config::config_path().is_ok_and(|g| g == path);
+    let hint = if global && malformed {
+        format!(
+            "Fix the TOML in {}, or run 'clickup-cli setup' to replace it (the old file is kept as .bak)",
+            path.display()
+        )
+    } else {
+        format!("Fix or remove {}", path.display())
+    };
+    CliError::ConfigFile {
+        message,
+        hint,
+        malformed,
+    }
 }
 
 /// Atomically replace `path` with `contents`, owner-only.
@@ -318,7 +392,8 @@ mod tests {
         assert_eq!(merged.defaults.output.as_deref(), Some("json"));
         assert_eq!(merged.git.enabled, Some(false));
         assert_eq!(merged.git.verbose, Some(false));
-        assert_eq!(merged.oauth.client_id.as_deref(), Some("app"));
+        // [oauth] is global-only; load_optional restores it from the global file.
+        assert_eq!(merged.oauth.client_id, None);
     }
 
     #[test]
@@ -349,5 +424,24 @@ mod tests {
             .is_none());
         let message = Config::load_if_exists(dir.path()).unwrap_err().to_string();
         assert!(message.starts_with("Cannot read config "), "{message}");
+        // A parent that is a plain file (ENOTDIR) is missing, not an error.
+        let file = dir.path().join("plain");
+        std::fs::write(&file, "").unwrap();
+        assert!(Config::load_if_exists(&file.join("config.toml"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_an_error_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+        let err = Config::load_if_exists(&link).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("symlink whose target does not exist"));
+        assert!(err.hint().unwrap().starts_with("Fix or remove "));
     }
 }

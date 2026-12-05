@@ -112,9 +112,9 @@ enabled = true      # auto-detect task ID from current git branch (default: true
 verbose = true      # print "resolved task X from branch Y" breadcrumb (default: true)
 ```
 
-Resolution: `--flag` > `CLICKUP_TOKEN`/`CLICKUP_WORKSPACE` env > `.clickup.toml` > global config, per key: the two files are merged, so a token-less project file still sets `workspace_id`, `output` and `[git]` over the global ones. `[auth]` moves as a unit and comes from the project file only when it holds a token or keychain marker. `CLICKUP_CONFIG` selects one file and disables project discovery. `setup` rewrites only the token and workspace of the global config.
+Resolution: `--flag` > `CLICKUP_TOKEN`/`CLICKUP_WORKSPACE` env > `.clickup.toml` > global config, per key: the two files are merged, so a token-less project file still sets `workspace_id`, `output` and `[git]` over the global ones. `[auth]` moves as a unit and comes from the project file only when it holds a token or keychain marker. `CLICKUP_CONFIG` selects one file and disables project discovery. `setup` rewrites only the token and workspace of the global config (and notes when a project file overrides them). `[oauth] client_id` is global-only.
 
-A missing config file means "not configured". A file that exists but cannot be read or parsed is an error naming the path (never the token): `status` shows it and keeps going, the default output falls back to `table` with a warning, and branch detection refuses instead of assuming `enabled = true`.
+A missing config file means "not configured". A file that exists but cannot be read or parsed is an error naming the path (never the token): `status` shows it and keeps going, the default output falls back to `table` with a warning, branch detection refuses instead of assuming `enabled = true` (only when the branch names a task), and `mcp serve` warns and starts with no default workspace. Because files are merged, an invalid global config also breaks a project file that holds its own token. A dangling config symlink is an error; a path whose parent is not a directory counts as missing.
 
 ## Auto-detect task ID from git branch
 

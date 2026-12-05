@@ -176,7 +176,7 @@ workspace_id = "12345"
 
 Project config (`.clickup.toml`) takes priority over global config key by key: the files are merged, so a project file with only `[defaults] workspace_id` (safe to commit) uses the global token with the project workspace, and a project file with only a token keeps the global workspace. `[auth]` comes from the project file only when it holds a token or keychain marker. Add it to `.gitignore` if it contains a token.
 
-A missing config file means "not configured". A config file that exists but cannot be read or parsed is reported with its path and the reason (`status` shows it on an `Error:` line), never silently treated as empty.
+A missing config file means "not configured". A config file that exists but cannot be read or parsed is reported with its path and the reason (`status` shows it on an `Error:` line), never silently treated as empty. Because the files are merged, an invalid global config also breaks a directory whose `.clickup.toml` holds its own token.
 
 ## Environment Variables
 

@@ -112,7 +112,7 @@ pub(crate) async fn setup_with(
     // malformed config is backed up and replaced (setup is how one gets
     // repaired); an unreadable one is an error.
     let mut config = crate::commands::auth_oauth::load_existing_config(&path)?;
-    config.defaults.workspace_id = Some(workspace_id);
+    config.defaults.workspace_id = Some(workspace_id.clone());
     crate::credentials::save_token(
         &mut config,
         &path,
@@ -122,7 +122,40 @@ pub(crate) async fn setup_with(
     )?;
 
     eprintln!("Config saved to {}", path.display());
+    project_override_notice(&workspace_id);
     Ok(())
+}
+
+/// After `setup` saves the global config, say so when the nearest project
+/// `.clickup.toml` overrides the saved token or workspace in this directory.
+fn project_override_notice(saved_workspace: &str) {
+    let Some(project) = Config::project_path() else {
+        return;
+    };
+    match Config::load_if_exists(&project) {
+        Ok(Some(config)) => {
+            if config.has_credentials() {
+                eprintln!(
+                    "note: {} has its own token, which overrides the one just saved when run from here",
+                    project.display()
+                );
+            }
+            if let Some(ws) = config
+                .defaults
+                .workspace_id
+                .filter(|ws| !ws.trim().is_empty() && ws != saved_workspace)
+            {
+                eprintln!(
+                    "note: {} sets workspace_id = {}, which overrides the saved workspace {} when run from here",
+                    project.display(),
+                    ws,
+                    saved_workspace
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: {} (it applies when run from here)", e),
+    }
 }
 
 /// `--workspace`, then a non-empty `CLICKUP_WORKSPACE`: the workspace the
