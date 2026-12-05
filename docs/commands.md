@@ -295,9 +295,9 @@ clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
-`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`. It is matched by name (exact, then trimmed), else the newest item; with nothing to match it prints a note (raw checklist under `--output json`).
+`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`. The item is the newest one whose name matches (exact, then trimmed); a dated item strictly newer than that match wins instead, and with no name match the newest dated item is used.
 
-`guest invite` and `user invite` print the invited user. ClickUp's response lists every workspace member, so the invitee is the member with the invited email (or the only member); if none matches, a note is printed instead (the raw response under `--output json`).
+`guest invite` and `user invite` print the invited user. ClickUp's response is the workspace and may list other members, so the invitee is the member with the invited email (trimmed, case-insensitive), or a lone member with no email; the owner is never taken. When the new object cannot be identified, a note is printed instead: on stderr under `-q` (stdout stays empty), as the raw response under `--output json`, and as a JSON object under `--output json-compact` (`{"invited", "note"}` for invites, `{"message"}` for `add-item`, as the MCP tools return).
 
 ---
 

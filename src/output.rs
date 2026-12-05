@@ -150,9 +150,9 @@ impl OutputConfig {
     }
 
     /// Print the invitee of a user/guest invite response (see
-    /// [`invited_user`]). When the invitee cannot be identified, print the
-    /// raw response under `--output json` and a plain note otherwise, rather
-    /// than another member's row (#174).
+    /// [`invited_user`]). When the invitee cannot be identified, print a
+    /// note (see [`OutputConfig::print_unresolved`]) rather than another
+    /// member's row (#174).
     pub fn print_invited(
         &self,
         resp: &serde_json::Value,
@@ -162,8 +162,36 @@ impl OutputConfig {
     ) {
         match invited_user(resp, wrapper_key, email) {
             Some(user) => self.print_single(&user, default_fields, "id"),
-            None if self.mode == "json" => print_json(resp),
-            None => self.print_message(&invite_unidentified_note(email)),
+            None => {
+                let note = invite_unidentified_note(email);
+                let compact = serde_json::json!({ "invited": email.trim(), "note": note });
+                self.print_unresolved(resp, compact, &note);
+            }
+        }
+    }
+
+    /// Report that a write succeeded but the created object could not be
+    /// picked out of the response (#174). `-q`: nothing on stdout, the note
+    /// on stderr. `--output json`: the raw response. `json-compact`:
+    /// `compact` (the same object the MCP tool returns). Otherwise the note
+    /// as a message line.
+    pub fn print_unresolved(
+        &self,
+        raw: &serde_json::Value,
+        compact: serde_json::Value,
+        note: &str,
+    ) {
+        if results_suppressed() {
+            return;
+        }
+        if self.quiet {
+            eprintln!("{}", note);
+            return;
+        }
+        match self.mode.as_str() {
+            "json" => print_json(raw),
+            "json-compact" => println!("{}", serde_json::to_string_pretty(&compact).unwrap()),
+            _ => println!("{}", note),
         }
     }
 
@@ -200,10 +228,11 @@ pub fn unwrap_member_user(resp: serde_json::Value, wrapper_key: &str) -> serde_j
 }
 
 /// The invited user in a user/guest invite response (#174). The spec
-/// returns the whole workspace, `{team: {members: [{user}, ...]}}`, so the
-/// invitee is the member whose email equals `email` (trimmed, compared
-/// case-insensitively). With no email match, a lone member is taken as the
-/// invitee; with several, `None`, since picking one would report an
+/// returns the workspace, `{team: {members: [{user}, ...]}}`, which may list
+/// other members, so the invitee is the member whose email equals `email`
+/// (trimmed, compared case-insensitively). Without an email match, only a
+/// lone member with no email is taken as the invitee; the owner (role 1) is
+/// never taken. Otherwise `None`, since picking one would report an
 /// unrelated member. A `{wrapper_key: {user}}` response is unwrapped like
 /// [`unwrap_member_user`].
 pub fn invited_user(
@@ -217,15 +246,31 @@ pub fn invited_user(
         .and_then(|t| t.get("members"))
         .and_then(|m| m.as_array())
     {
-        let by_email = members.iter().find(|m| {
+        let email_of = |m: &serde_json::Value| -> String {
             m.get("user")
                 .and_then(|u| u.get("email"))
                 .and_then(|v| v.as_str())
-                .is_some_and(|v| v.trim().to_lowercase() == want)
-        });
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        };
+        // An invite never yields the workspace owner (role 1).
+        let is_owner = |m: &serde_json::Value| {
+            m.get("user")
+                .and_then(|u| u.get("role"))
+                .is_some_and(|r| r.as_i64() == Some(1) || r.as_str() == Some("1"))
+        };
+        let by_email = members.iter().find(|m| !is_owner(m) && email_of(m) == want);
         let member = match by_email {
             Some(m) => m,
-            None if members.len() == 1 => &members[0],
+            // A lone member counts only when it carries no email at all; a
+            // different email means it is someone else.
+            None if members.len() == 1
+                && !is_owner(&members[0])
+                && email_of(&members[0]).is_empty() =>
+            {
+                &members[0]
+            }
             None => return None,
         };
         return Some(unwrap_key(member.clone(), "user"));

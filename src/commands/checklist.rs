@@ -74,11 +74,14 @@ pub enum ChecklistCommands {
 
 /// Pick the item `add-item` just created out of the checklist ClickUp
 /// returns (the endpoint answers with the whole checklist, not the item,
-/// #174). Every item, nested `children` included, is a candidate. Tried in
-/// order: exact `name` match, then a match after trimming whitespace (ClickUp
-/// may normalise the text), then any item. Within a stage the newest
-/// `date_created` wins, so an older item with the same text is not
-/// reported. `None` only when the checklist has no items.
+/// #174). Every item, nested `children` included, is a candidate.
+///
+/// The name match is the newest item whose `name` equals `name`, else the
+/// newest whose trimmed name equals the trimmed `name` (ClickUp may
+/// normalise the text). The newest dated item overall wins instead when its
+/// `date_created` is strictly newer than the name match's (an older item
+/// with the same text is then not reported). With no name match, the newest
+/// dated item is used; when no item has a `date_created`, `None`.
 pub(crate) fn find_added_item(
     checklist: &serde_json::Value,
     name: &str,
@@ -91,11 +94,11 @@ pub(crate) fn find_added_item(
             }
         }
     }
-    let created = |item: &serde_json::Value| -> i64 {
-        match item.get("date_created") {
-            Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
-            Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
-            _ => 0,
+    let created = |item: &serde_json::Value| -> Option<i64> {
+        match item.get("date_created")? {
+            serde_json::Value::String(s) => s.trim().parse().ok(),
+            serde_json::Value::Number(n) => n.as_i64(),
+            _ => None,
         }
     };
     let item_name = |item: &serde_json::Value| -> String {
@@ -106,17 +109,27 @@ pub(crate) fn find_added_item(
     };
     let mut all = Vec::new();
     walk(checklist.get("items")?.as_array()?, &mut all);
-    let newest = |pred: &dyn Fn(&serde_json::Value) -> bool| {
+    // max_by_key keeps the last of equal keys, i.e. the later item.
+    let newest_matching = |pred: &dyn Fn(&serde_json::Value) -> bool| {
         all.iter()
             .copied()
             .filter(|i| pred(i))
-            // max_by_key keeps the last of equal keys, i.e. the later item.
             .max_by_key(|i| created(i))
-            .cloned()
     };
-    newest(&|i| item_name(i) == name)
-        .or_else(|| newest(&|i| item_name(i).trim() == name.trim()))
-        .or_else(|| newest(&|_| true))
+    let by_name = newest_matching(&|i| item_name(i) == name)
+        .or_else(|| newest_matching(&|i| item_name(i).trim() == name.trim()));
+    let newest_dated = all
+        .iter()
+        .copied()
+        .filter_map(|i| created(i).map(|d| (d, i)))
+        .max_by_key(|(d, _)| *d);
+    let picked = match (by_name, newest_dated) {
+        (Some(m), Some((newest, n))) if created(m).is_some_and(|d| newest > d) => n,
+        (Some(m), _) => m,
+        (None, Some((_, n))) => n,
+        (None, None) => return None,
+    };
+    Some(picked.clone())
 }
 
 /// Message shown when `add-item` cannot find any item in the returned
@@ -183,8 +196,11 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
                 Some(item) => {
                     output.print_single(&item, &["id", "name", "resolved", "assignee"], "id")
                 }
-                None if output.mode == "json" => crate::output::print_json(&checklist),
-                None => output.print_message(&added_item_missing_note(&id, &name)),
+                None => {
+                    let note = added_item_missing_note(&id, &name);
+                    let compact = serde_json::json!({ "message": note });
+                    output.print_unresolved(&checklist, compact, &note);
+                }
             }
             Ok(())
         }

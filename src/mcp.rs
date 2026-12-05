@@ -2595,7 +2595,7 @@ fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subta
     /// Shrink a custom field value for `clickup_task_get`: drop_down and
     /// labels values become option names (raw value when no option
     /// matches); arrays of users/tasks/attachments keep only identifying
-    /// keys. Anything else is returned as-is.
+    /// keys, chosen by the field type. Anything else is returned as-is.
     fn compact_field_value(field: &Value, value: &Value) -> Value {
         let options = field
             .get("type_config")
@@ -2638,11 +2638,21 @@ fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subta
             }
             Value::Object(m)
         };
+        // The field type decides the keys kept; item keys are only a guess
+        // for types not listed here.
+        let keys: Option<&[&str]> = match field.get("type").and_then(|t| t.as_str()) {
+            Some("users") | Some("people") => Some(&["id", "username"]),
+            Some("tasks") | Some("list_relationship") => Some(&["id", "name"]),
+            Some("attachment") => Some(&["id", "title", "url"]),
+            _ => None,
+        };
         Value::Array(
             list.iter()
                 .map(|item| {
                     if !item.is_object() {
                         item.clone()
+                    } else if let Some(keys) = keys {
+                        pick(item, keys)
                     } else if item.get("username").is_some() {
                         pick(item, &["id", "username"])
                     } else if item.get("name").is_some() {

@@ -311,7 +311,7 @@ fn checklist_reply() -> Value {
     json!({"checklist": {"id": "cl1", "name": "Release", "items": [
         {"id": "new", "name": "Ship", "resolved": false, "date_created": "1567711599999", "children": []},
         {"id": "old", "name": "Ship", "resolved": true, "date_created": "1567711566859", "children": []},
-        {"id": "other", "name": "Test", "resolved": false, "date_created": "1567711700000", "children": []}
+        {"id": "other", "name": "Test", "resolved": false, "date_created": "1567711500000", "children": []}
     ]}})
 }
 
@@ -479,7 +479,7 @@ async fn mcp_task_get_keeps_subtasks_checklists_fields_tags_parent() {
                 {"id": "f6", "name": "Related", "type": "tasks", "value": [
                     {"id": "t9", "name": "Other task", "status": "open", "url": "https://example.com/t9"}]},
                 {"id": "f7", "name": "Files", "type": "attachment", "value": [
-                    {"id": "a1", "title": "spec.pdf", "url": "https://example.com/a1",
+                    {"id": "a1", "name": "spec", "title": "spec.pdf", "url": "https://example.com/a1",
                      "thumbnail_small": "https://example.com/a1s", "extension": "pdf"}]}
             ],
             "time_estimate": 3600000,
@@ -682,7 +682,7 @@ async fn invite_matches_trimmed_email_and_projects_full_user() {
 }
 
 #[tokio::test]
-async fn invite_single_member_is_the_invitee() {
+async fn invite_lone_member_with_other_email_gets_note() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
     mount(
@@ -704,7 +704,11 @@ async fn invite_single_member_is_the_invitee() {
             "guest@example.com",
         ],
     );
-    assert!(out.contains("184,-,alias@example.com,4"), "got: {out}");
+    assert!(
+        out.contains("could not identify the new member"),
+        "got: {out}"
+    );
+    assert!(!out.contains("184"), "got: {out}");
 }
 
 #[tokio::test]
@@ -717,7 +721,7 @@ async fn checklist_add_item_matches_trimmed_name() {
         "/v2/checklist/cl1/checklist_item",
         json!({"checklist": {"id": "cl1", "items": [
             {"id": "d1", "name": "Deploy", "date_created": "1567711500000"},
-            {"id": "newest", "name": "Unrelated", "date_created": "1567711999999"}
+            {"id": "older", "name": "Unrelated", "date_created": "1567711400000"}
         ]}}),
     )
     .await;
@@ -782,6 +786,217 @@ async fn checklist_add_item_with_no_items_never_reports_the_checklist() {
     assert!(out.contains("could not identify it"), "got: {out}");
     assert!(!out.contains("Release"), "got: {out}");
 
+    let got = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_checklist_add_item",
+        json!({"checklist_id": "cl1", "name": "Ship"}),
+    );
+    assert!(
+        got["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not identify it"),
+        "{got}"
+    );
+}
+
+// ── round 2 review ───────────────────────────────────────────────────────────
+
+/// Mount `POST endpoint` answering `reply` any number of times.
+async fn mount_any(server: &MockServer, endpoint: &str, reply: Value) {
+    Mock::given(method("POST"))
+        .and(path(endpoint))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn invite_lone_owner_is_never_the_invitee() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    // Even with the invited email and with no email, role 1 is the owner.
+    for owner in [
+        json!({"id": 183, "email": "new@example.com", "role": 1}),
+        json!({"id": 183, "email": "", "role": 1}),
+    ] {
+        server.reset().await;
+        mount_any(
+            &server,
+            "/v2/team/9001/user",
+            json!({"team": {"members": [{"user": owner}]}}),
+        )
+        .await;
+        let out = run(
+            dir.path(),
+            &server,
+            &[
+                "--output",
+                "csv",
+                "user",
+                "invite",
+                "--email",
+                "new@example.com",
+            ],
+        );
+        assert!(
+            out.contains("could not identify the new member"),
+            "got: {out}"
+        );
+        assert!(!out.contains("183"), "got: {out}");
+    }
+}
+
+#[tokio::test]
+async fn invite_lone_member_without_email_is_the_invitee() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_any(
+        &server,
+        "/v2/team/9001/guest",
+        json!({"team": {"members": [{"user": {"id": 184, "role": 4}}]}}),
+    )
+    .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &[
+            "--output",
+            "csv",
+            "guest",
+            "invite",
+            "--email",
+            "guest@example.com",
+        ],
+    );
+    assert!(out.contains("184,-,-,4"), "got: {out}");
+}
+
+#[tokio::test]
+async fn unidentified_notes_go_to_stderr_under_quiet() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_any(
+        &server,
+        "/v2/team/9001/user",
+        invite_reply("someone@example.com"),
+    )
+    .await;
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": []}}),
+    )
+    .await;
+
+    for args in [
+        &["-q", "user", "invite", "--email", "new@example.com"][..],
+        &["-q", "checklist", "add-item", "cl1", "--name", "Ship"][..],
+    ] {
+        let out = clickup(dir.path(), &server)
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        assert!(out.stdout.is_empty(), "{args:?} stdout: {:?}", out.stdout);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("could not identify"),
+            "{args:?} stderr: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unidentified_notes_are_json_under_json_compact() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_any(
+        &server,
+        "/v2/team/9001/guest",
+        invite_reply("someone@example.com"),
+    )
+    .await;
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": []}}),
+    )
+    .await;
+
+    let out = run(
+        dir.path(),
+        &server,
+        &[
+            "--output",
+            "json-compact",
+            "guest",
+            "invite",
+            "--email",
+            "new@example.com",
+        ],
+    );
+    let got: Value = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(got["invited"], "new@example.com");
+    assert!(got["note"].as_str().unwrap().contains("could not identify"));
+
+    let out = run(
+        dir.path(),
+        &server,
+        &[
+            "--output",
+            "json-compact",
+            "checklist",
+            "add-item",
+            "cl1",
+            "--name",
+            "Ship",
+        ],
+    );
+    let got: Value = serde_json::from_str(&out).expect("JSON");
+    assert!(got["message"]
+        .as_str()
+        .unwrap()
+        .contains("could not identify it"));
+}
+
+#[tokio::test]
+async fn checklist_add_item_prefers_strictly_newer_item_over_old_name_match() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    // An old item already had the text; the server stored the new one with
+    // different text but a strictly newer date.
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": [
+            {"id": "old", "name": "Ship", "date_created": "1567711500000"},
+            {"id": "new", "name": "Ship!", "date_created": "1567711999999"}
+        ]}}),
+    )
+    .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &["-q", "checklist", "add-item", "cl1", "--name", "Ship"],
+    );
+    assert_eq!(out.trim(), "new");
+}
+
+#[tokio::test]
+async fn checklist_add_item_without_dates_or_name_match_gets_note() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_any(
+        &server,
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": [
+            {"id": "a", "name": "First"}, {"id": "b", "name": "Second"}
+        ]}}),
+    )
+    .await;
     let got = mcp_call(
         dir.path(),
         &server,
