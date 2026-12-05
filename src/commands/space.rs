@@ -201,9 +201,11 @@ pub async fn execute(command: SpaceCommands, cli: &Cli) -> Result<(), CliError> 
                 .post(&format!("/v2/team/{}/space", ws_id), &body)
                 .await?;
             if private && client.is_dry_run() {
-                eprintln!(
+                crate::output::note(
+                    "dry_run_followup",
                     "note: a real run also sends PUT /v2/space/<new id> (after reading the new \
-                     space) to apply privacy, because ClickUp ignores private on create"
+                     space) to apply privacy, because ClickUp ignores private on create",
+                    serde_json::json!({ "method": "PUT", "path": "/v2/space/<new id>" }),
                 );
             }
             let resp = apply_private_after_create(&client, private, resp).await?;

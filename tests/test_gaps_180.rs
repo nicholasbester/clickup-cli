@@ -46,28 +46,32 @@ async fn count(server: &MockServer, verb: &str, endpoint: &str) -> usize {
         .count()
 }
 
-/// The JSON error object on stderr under `--output json`, which must be
-/// the whole of stderr. Only a 429 may (and must) be preceded by the
-/// plain-text "Rate limited. Waiting" note announcing its one retry.
+/// The JSON error object on stderr under `--output json`. Every stderr line
+/// must parse as JSON (#195) and the error must be the last line. Only a 429
+/// may (and must) be preceded by one line, the `rate_limited` note
+/// announcing its one retry.
 fn json_error(stderr: &str, status: u16) -> Value {
-    let json = if status == 429 {
-        assert!(
-            stderr.starts_with("Rate limited. Waiting"),
-            "429 retry note missing: {stderr}"
-        );
-        let at = stderr
-            .find("\n{")
-            .unwrap_or_else(|| panic!("no JSON error on stderr: {stderr}"));
-        &stderr[at + 1..]
+    let lines: Vec<Value> = stderr
+        .lines()
+        .map(|l| {
+            serde_json::from_str(l)
+                .unwrap_or_else(|e| panic!("stderr line is not JSON ({e}): {l:?} in {stderr}"))
+        })
+        .collect();
+    let (error, notes) = lines
+        .split_last()
+        .unwrap_or_else(|| panic!("no JSON error on stderr: {stderr}"));
+    if status == 429 {
+        assert_eq!(notes.len(), 1, "429 retry note missing: {stderr}");
+        assert_eq!(notes[0]["note"], json!("rate_limited"), "{stderr}");
+        assert_eq!(notes[0]["retry_after_secs"], json!(1), "{stderr}");
     } else {
         assert!(
-            stderr.trim_start().starts_with('{'),
+            notes.is_empty(),
             "stderr must be only the JSON error: {stderr}"
         );
-        stderr
-    };
-    serde_json::from_str(json)
-        .unwrap_or_else(|e| panic!("stderr error is not one JSON object ({e}): {stderr}"))
+    }
+    error.clone()
 }
 
 /// The `err` text the mock sends for `status`.

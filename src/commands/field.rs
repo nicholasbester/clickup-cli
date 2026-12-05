@@ -79,9 +79,13 @@ fn maybe_unswap(field_id: String, task_id: Option<String>) -> (String, Option<St
             // Deliberately unconditional (not gated on -q/output mode like
             // the branch-detect breadcrumb): this note reports that the
             // request semantics were changed, not routine resolution.
-            eprintln!(
-                "note: arguments looked swapped (field IDs are UUIDs); using '{}' as the field and '{}' as the task",
-                t, field_id
+            crate::output::note(
+                "arguments_swapped",
+                &format!(
+                    "note: arguments looked swapped (field IDs are UUIDs); using '{}' as the field and '{}' as the task",
+                    t, field_id
+                ),
+                serde_json::json!({ "field_id": t, "task_id": field_id }),
             );
             (t, Some(field_id))
         }

@@ -33,6 +33,7 @@ Paginated output never hides truncation, and stdout keeps its shape (a plain lis
 - `warning: stopped after 100 pages (the --all cap); more results exist. Resume with ...` names the `--page`, `--cursor`, `--start`/`--start-id` or `--page-timestamp` value to continue from.
 - `warning: pages N-1 and N repeated earlier results ...; results may be incomplete` (actual page numbers for page-style lists; `requests N-1 and N` for cursor, comment and audit-log walks) when two pages in a row contain only IDs already returned (a server ignoring the page parameter). A single repeated page is dropped and the walk continues.
 - `note: more results exist; next page: --page N` (or `--cursor X`) `(or --all)` when a single page (no `--all`) is not the last one, as reported by the server's `last_page: false` or `next_cursor`. Endpoints that send no such signal (task templates) get no note. Comment lists print `note: more results may exist (full page); next page: --start MS --start-id ID` after a full page of 25, and `audit-log query --page-rows N` prints the next `--page-timestamp` after a full page of N.
+- Under `--output json` / `json-compact` each of these is one JSON line instead (`page_cap`, `repeated_page`, `more_results`, with the resume flags in `next`); see [Stderr in JSON modes](#stderr-in-json-modes).
 - Notes are skipped once `--limit` is reached. Cursor and ID values are shell-quoted when they contain spaces or shell metacharacters.
 
 ---
@@ -804,6 +805,58 @@ clickup-cli mcp serve
 | 4 | Rate limited (429) |
 | 5 | Server error (5xx) or request timeout (except a write already answered with a 2xx: exit 1, change applied) |
 
-Retries: a GET (and the read-only `audit-log query` POST) is retried up to 3 times with 1/2/4-second backoff after a 5xx or a transport error (refused or dropped connection, or a response body cut off mid-read); a timeout is retried only once, because `--timeout` applies to each attempt. A write is never replayed after a 5xx or once the request may have reached ClickUp; it is retried only when the connection could not be opened (nothing was sent). A 429 is retried once for every method, uploads included, after waiting for `X-RateLimit-Reset` plus one second (1 second without the header); if the reset is more than 60 seconds away (a few seconds of clock-skew slack allowed) the command fails at once with exit 4 and a `Retry after N seconds` hint. A request timeout exits 5; the error status line shows the real 5xx code. Exception: a write ClickUp already answered with a 2xx whose response body then fails or times out exits 1 and says the change was applied (do not repeat it). Under `--output json` or `json-compact`, errors are printed to stderr as JSON with `message`, `exit_code`, `hint` and, when known, `status`.
+Retries: a GET (and the read-only `audit-log query` POST) is retried up to 3 times with 1/2/4-second backoff after a 5xx or a transport error (refused or dropped connection, or a response body cut off mid-read); a timeout is retried only once, because `--timeout` applies to each attempt. A write is never replayed after a 5xx or once the request may have reached ClickUp; it is retried only when the connection could not be opened (nothing was sent). A 429 is retried once for every method, uploads included, after waiting for `X-RateLimit-Reset` plus one second (1 second without the header); if the reset is more than 60 seconds away (a few seconds of clock-skew slack allowed) the command fails at once with exit 4 and a `Retry after N seconds` hint. A request timeout exits 5; the error status line shows the real 5xx code. Exception: a write ClickUp already answered with a 2xx whose response body then fails or times out exits 1 and says the change was applied (do not repeat it). Under `--output json` or `json-compact`, stderr is JSON Lines; see [Stderr in JSON modes](#stderr-in-json-modes).
+
+### Stderr in JSON modes
+
+Under `--output json` or `json-compact` (from the flag, `CLICKUP_OUTPUT` or the config), every line the CLI writes to stderr is one compact JSON object (#195). Table, csv and tsv print the same information as plain text, worded as before.
+
+- A note or warning is `{"note": CODE, "message": TEXT, ...}` or `{"warning": CODE, "message": TEXT, ...}`. `message` is the plain-text line without its `note:`/`warning:` prefix; the extra fields depend on the code (below). A diagnostic never carries an `error` key.
+- An error is the last line: `{"error": true, "message": ..., "exit_code": N, "hint": ... , "status": N}` (`status` only when there was an HTTP response). Usage errors (unknown flag, missing argument, a command group without its subcommand) are JSON errors with exit 1 when `--output json`/`json-compact` is in the arguments or `CLICKUP_OUTPUT` asks for it: `message` is clap's first paragraph (e.g. `unexpected argument '--bogus' found`, `the following required arguments were not provided:\n  --list <LIST>`, or `'clickup-cli task' requires a subcommand but one was not provided`) and `hint` holds the rest (tip, usage, and for a missing subcommand the group's help). A `[defaults] output` in the config is not read for them. An invalid `--output` value is reported in the mode `CLICKUP_OUTPUT` or the config gives.
+- Keys are unordered: read them by name, not by position.
+- Exceptions, which stay plain text: interactive prompts on a terminal (`setup` asking for a token or a workspace; `auth login` asking for a client ID or secret). Without a terminal on stdin no prompt is printed: `setup` lists the workspaces as a `workspace_choices` note and reads the piped choice, skipping up to two leading blank lines (EOF: `No workspace selected: stdin is closed ...`; only blank lines: `No workspace selected: no choice was given ...`, both ending `Pass --workspace ID or set CLICKUP_WORKSPACE`), and reads a piped token the same way (`No token provided` when stdin is empty). The other exception is everything `mcp serve` writes to stderr (stdout carries the protocol; its stderr is a log). `--help` and `--version` print to stdout. A crash (Rust panic) is not JSON.
+
+| Code | Kind | Extra fields | When |
+|------|------|--------------|------|
+| `rate_limited` | note | `status` (429), `retry_after_secs` | A 429 is retried once after the wait |
+| `server_error_retry` | note | `status`, `retry_after_secs` | A GET (or the audit-log query POST) got a 5xx and is retried |
+| `transport_retry` | note | `reason` (`timed out`, `could not connect`, `transport error`), `retry_after_secs` | A request failed in transport and is retried |
+| `more_results` | note | `next` | A single page is not the last. `next` holds the flags that fetch the next page: `--page N`, `--cursor X` (shell-quoted when needed), `--start MS --start-id ID` or `--page-timestamp MS`; add `--all` to walk the rest instead. `null` when the audit-log boundary could not be read |
+| `page_cap` | warning | `pages` (100), `next` | `--all` stopped at the 100-page cap. Unlike `more_results`, `next` already ends in `--all` (e.g. `--page 100 --all`) |
+| `repeated_page` | warning | `repeated` (e.g. `pages 6 and 7`, `requests 2 and 3`) | Two pages in a row held only IDs already returned; the walk stopped |
+| `no_page_boundary` | warning | | An audit-log page was full but its last row had no event time; the walk stopped |
+| `crowded_timestamp` | warning | `timestamp` | More audit-log events share one timestamp than a page holds |
+| `dry_run` | note | `writes` | `--dry-run` printed this many write requests on stdout instead of sending them |
+| `dry_run_followup` | note | `method`, `path` | `space create --private --dry-run`: a real run also sends this request |
+| `unresolved_result` | note | | `-q` (or csv/tsv): a write succeeded but the created object could not be identified |
+| `mention_lookup_failed` | warning | | `comment create`/`reply`/`update`: the member lookup for @mentions failed; the comment was still sent |
+| `arguments_swapped` | note | `field_id`, `task_id` | `field set`/`unset` got a task ID and a field UUID in swapped order and used them the other way round |
+| `embed_failed` | warning | `url`, `doc_id`, `page_id` | `doc embed-image` uploaded the image but could not edit the page; the message has the command to finish without re-uploading |
+| `unknown_output_mode` | warning | `value`, `source` | An invalid output mode from `CLICKUP_OUTPUT` or the config was ignored (the output is then `table`, so this is plain text in practice) |
+| `config_unreadable` | warning | | The config could not be read, so its `[defaults] output` was not applied (output is then `table`) |
+| `non_default_api_url` | warning | `origin` | `auth oauth-token` / `auth login` send the client secret to a base URL other than `https://api.clickup.com` |
+| `keychain_remove_failed` | warning | | A previous OS keychain credential could not be removed; file storage is used |
+| `authenticated` | note | `username` | `setup` / `auth login` validated the token |
+| `workspace_choices` | note | `workspaces` (`[{id, name}]`) | `setup` / `auth login` found several workspaces and needs one; on a terminal the picker follows; otherwise the piped choice is read without a prompt (leading blank lines skipped), and an empty stdin fails with exit 1 (pass `--workspace ID` or set `CLICKUP_WORKSPACE`) |
+| `workspace_selected` | note | `workspace_id`, `reason` (`configured_default` or `only_workspace`), `name` (only_workspace) | `setup` / `auth login` chose the default workspace without asking |
+| `config_saved` | note | `path` | `setup --token` saved the config |
+| `config_replaced` | warning | `path`, `backup` | `setup` / `auth login` replaced a malformed config after copying it to `backup` |
+| `project_override` | note | `path`, `setting` (`token` or `workspace_id`), `workspace_id` | The nearest `.clickup.toml` overrides what was just saved, when run from this directory |
+| `project_config_unreadable` | warning | `path` | That `.clickup.toml` could not be read |
+| `authorize_url` | note | `url` | `auth login`: the URL to open in a browser |
+| `waiting_for_callback` | note | `timeout_secs`, `redirect_uri` | `auth login` is waiting for the browser callback |
+| `browser_open_failed` | warning | | `auth login` could not open a browser; open `url` by hand |
+| `oauth_saved` | note | `path`, `storage` (`file` or `keychain`) | `auth login` saved the OAuth credentials |
+| `override_hint` | note | | `auth login`: flag, env or project tokens may still override the login |
+| `credentials_removed` | note | `path` | `auth logout` removed stored credentials from this file |
+| `logout_failed` | warning | `path`, `detail`, `hint` | `auth logout` could not use this file; `message` and `detail` are the error text, `hint` the advice (or `null`). The command then exits non-zero with a JSON error |
+| `logged_out` / `no_stored_credentials` | note | | `auth logout` summary |
+| `reference_injected` | note | `path` | `agent-config inject` wrote the reference into this file |
+| `project_config_created` / `project_config_exists` | note | `path` | `agent-config init` created `.clickup.toml`, or left an existing one |
+| `gitignore_hint` | note | | `agent-config init`: add `.clickup.toml` to `.gitignore` if it holds a token |
+| `mcp_config_created` / `mcp_config_updated` / `mcp_config_unchanged` | note | `path` | `agent-config init --mcp` and `.mcp.json` |
+| `mcp_tools` | note | | `agent-config init --mcp`: what the MCP server provides |
+
+The branch-detect breadcrumb (`task_from_branch`) is printed only in table mode, so it never appears in JSON modes.
 
 [← Home](.)  ·  [Installation →](install)  ·  [MCP Server →](mcp)

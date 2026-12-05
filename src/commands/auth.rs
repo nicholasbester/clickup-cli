@@ -303,26 +303,56 @@ fn logout() -> Result<(), CliError> {
     for path in paths {
         match logout_one(&path) {
             Ok(true) => {
-                eprintln!("Removed credentials from {}", path.display());
+                crate::output::note(
+                    "credentials_removed",
+                    &format!("Removed credentials from {}", path.display()),
+                    serde_json::json!({ "path": path.display().to_string() }),
+                );
                 removed += 1;
             }
             Ok(false) => {}
             Err(error) => {
-                eprintln!("error: {}", error);
                 // Only a config-file error has file-specific advice; the
                 // generic ConfigError hint (run setup) is wrong here, e.g.
                 // for a keychain failure.
-                if let CliError::ConfigFile { hint, .. } = &error {
-                    eprintln!("  hint: {}", hint);
+                let hint = match &error {
+                    CliError::ConfigFile { hint, .. } => Some(hint.clone()),
+                    _ => None,
+                };
+                let detail = error.to_string();
+                let mut text = format!("error: {}", detail);
+                if let Some(hint) = &hint {
+                    text.push_str(&format!("\n  hint: {}", hint));
                 }
+                // JSON: the bare error text as `message`, the hint as its
+                // own field (never an `error` key: that marks the final
+                // error object).
+                crate::output::warning_with_message(
+                    "logout_failed",
+                    &text,
+                    &detail,
+                    serde_json::json!({
+                        "path": path.display().to_string(),
+                        "detail": detail,
+                        "hint": hint,
+                    }),
+                );
                 failed.push(path.display().to_string());
             }
         }
     }
     if removed > 0 {
-        eprintln!("Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.");
+        crate::output::note(
+            "logged_out",
+            "Logged out of stored credentials. Environment/flag tokens are unchanged. Revoke OAuth app access in ClickUp Settings > Apps if needed.",
+            serde_json::Value::Null,
+        );
     } else if failed.is_empty() {
-        eprintln!("No stored credentials found. Environment/flag tokens are unchanged.");
+        crate::output::note(
+            "no_stored_credentials",
+            "No stored credentials found. Environment/flag tokens are unchanged.",
+            serde_json::Value::Null,
+        );
     }
     if failed.is_empty() {
         return Ok(());

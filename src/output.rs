@@ -1,5 +1,5 @@
 use comfy_table::{ContentArrangement, Table};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Every `--output` mode the CLI accepts.
 pub const OUTPUT_MODES: &[&str] = &["table", "json", "json-compact", "csv", "tsv"];
@@ -8,6 +8,89 @@ pub const OUTPUT_MODES: &[&str] = &["table", "json", "json-compact", "csv", "tsv
 /// non-tabular results must then be JSON too.
 pub fn is_json_mode(mode: &str) -> bool {
     matches!(mode, "json" | "json-compact")
+}
+
+/// Whether stderr diagnostics are JSON Lines (`--output json`/`json-compact`,
+/// #195). Set once at startup by [`set_stderr_mode`].
+static STDERR_JSON: AtomicBool = AtomicBool::new(false);
+
+/// Choose how [`note`] and [`warning`] print, from the resolved output mode.
+/// Call once at startup, before any request is sent.
+pub fn set_stderr_mode(mode: &str) {
+    STDERR_JSON.store(is_json_mode(mode), Ordering::Relaxed);
+}
+
+/// Whether stderr diagnostics are printed as JSON Lines.
+pub fn stderr_is_json() -> bool {
+    STDERR_JSON.load(Ordering::Relaxed)
+}
+
+/// A stderr note (retry, progress, pagination or status information).
+///
+/// `text` is the plain-text line printed as-is in table/csv/tsv mode. In
+/// json/json-compact mode one compact JSON object goes on its own line
+/// instead: `{"note": code, "message": text, ...fields}`, with a leading
+/// `note: ` dropped from the message and surrounding whitespace trimmed.
+/// `fields` is a JSON object (or null); the codes and their fields are
+/// listed in docs/commands.md.
+pub fn note(code: &str, text: &str, fields: serde_json::Value) {
+    diagnostic("note", code, text, None, fields);
+}
+
+/// A stderr warning: like [`note`], keyed `"warning"` in JSON mode.
+pub fn warning(code: &str, text: &str, fields: serde_json::Value) {
+    diagnostic("warning", code, text, None, fields);
+}
+
+/// A warning whose JSON `message` differs from its plain-text `text` (for
+/// example when the text embeds a hint that JSON carries as its own field).
+pub fn warning_with_message(code: &str, text: &str, message: &str, fields: serde_json::Value) {
+    diagnostic("warning", code, text, Some(message), fields);
+}
+
+fn diagnostic(
+    level: &str,
+    code: &str,
+    text: &str,
+    message: Option<&str>,
+    fields: serde_json::Value,
+) {
+    if stderr_is_json() {
+        eprintln!(
+            "{}",
+            diagnostic_json(level, code, message.unwrap_or(text), fields)
+        );
+    } else {
+        eprintln!("{}", text);
+    }
+}
+
+/// Keys a diagnostic's `fields` may not set: the level keys and `message`
+/// belong to the diagnostic itself, and `error` marks the final error object.
+const RESERVED_DIAGNOSTIC_KEYS: &[&str] = &["note", "warning", "message", "error"];
+
+/// The one-line JSON form of a diagnostic (see [`note`]). A field named
+/// like a reserved key (`note`, `warning`, `message`, `error`) is dropped
+/// (and fails a debug assertion), so a note can never pose as the error.
+pub fn diagnostic_json(level: &str, code: &str, text: &str, fields: serde_json::Value) -> String {
+    let text = text.trim();
+    let message = ["note: ", "warning: ", "Warning: "]
+        .iter()
+        .find_map(|p| text.strip_prefix(p))
+        .unwrap_or(text);
+    let mut obj = serde_json::Map::new();
+    obj.insert(level.into(), code.into());
+    obj.insert("message".into(), message.into());
+    if let serde_json::Value::Object(extra) = fields {
+        for (key, value) in extra {
+            let reserved = RESERVED_DIAGNOSTIC_KEYS.contains(&key.as_str());
+            debug_assert!(!reserved, "diagnostic field '{key}' is reserved");
+            if !reserved {
+                obj.insert(key, value);
+            }
+        }
+    }
+    serde_json::Value::Object(obj).to_string()
 }
 
 /// Number of writes the CLI's `--dry-run` printed as plan entries instead of
@@ -212,7 +295,7 @@ impl OutputConfig {
             return;
         }
         if self.quiet || self.mode == "csv" || self.mode == "tsv" {
-            eprintln!("{}", note);
+            crate::output::note("unresolved_result", note, serde_json::Value::Null);
             return;
         }
         match self.mode.as_str() {
