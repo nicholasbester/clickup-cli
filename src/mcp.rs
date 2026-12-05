@@ -7424,10 +7424,13 @@ fn as_integer(v: &Value) -> Option<i64> {
         .or_else(|| digit_string(v))
 }
 
-fn matches_type(ty: &str, v: &Value) -> bool {
+/// Whether `v` fits type `ty`. `string_first` is true when the slot lists
+/// `string` first: an integer there is sent as text, so any size fits;
+/// elsewhere an integer must fit in i64 (a larger one would be dropped).
+fn matches_type(ty: &str, v: &Value, string_first: bool) -> bool {
     match ty {
         "string" => v.is_string(),
-        "integer" => v.is_u64() || as_integer(v).is_some(),
+        "integer" => as_integer(v).is_some() || (string_first && v.is_u64()),
         "number" => v.is_number(),
         "boolean" => v.is_boolean(),
         "array" => v.is_array(),
@@ -7468,7 +7471,8 @@ fn check_value(schema: &Value, value: Value, path: &str) -> Result<Value, String
         Some(Value::Array(ts)) => ts.iter().filter_map(|t| t.as_str()).collect(),
         _ => Vec::new(),
     };
-    if !types.is_empty() && !types.iter().any(|t| matches_type(t, &value)) {
+    let string_first = types.first() == Some(&"string");
+    if !types.is_empty() && !types.iter().any(|t| matches_type(t, &value, string_first)) {
         let shown = value.to_string();
         let shown = if shown.chars().count() > 60 {
             format!("{}…", shown.chars().take(60).collect::<String>())

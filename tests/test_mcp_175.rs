@@ -240,6 +240,12 @@ async fn mistyped_arguments_are_rejected_without_a_request() {
             json!({"list_id": "9001", "name": "n", "due_date": "2025-01-01"}),
             "due_date",
         ),
+        // Larger than i64: the handler would drop it, so it is an error.
+        (
+            "clickup_task_create",
+            json!({"list_id": "9001", "name": "n", "due_date": 18446744073709551615u64}),
+            "due_date",
+        ),
         (
             "clickup_task_create",
             json!({"list_id": "9001", "name": "n", "assignees": "7"}),

@@ -325,7 +325,7 @@ By default `clickup-cli mcp serve` exposes all 156 tools. You can restrict this 
 
 | Flag | Env var | Purpose |
 | --- | --- | --- |
-| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` (109 tools: no destructive tools, and none that overwrite wholesale, change access, send data off-host, upload local files or mint credentials) |
+| `--profile <name>` | `CLICKUP_MCP_PROFILE` | Preset: `all` (default), `read`, `safe` (109 tools: no destructive tools, none that overwrite wholesale, grant access, send data off-host, upload local files or mint credentials, and no access-widening arguments; moving work between containers stays allowed) |
 | `--read-only` | `CLICKUP_MCP_READ_ONLY=1` (or `CLICKUP_READ_ONLY=1`) | Alias for `--profile read`; also refuses writes at the HTTP client layer. Because `CLICKUP_READ_ONLY=1` implies it, combining that env var with `--profile all`/`safe` is a startup error |
 | `--dry-run` | `CLICKUP_MCP_DRY_RUN=1` | Write tools return the request plan instead of sending it |
 | `--groups a,b,c` | `CLICKUP_MCP_GROUPS` | Include only these resource groups |
