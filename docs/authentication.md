@@ -83,7 +83,7 @@ storage = "file"
 workspace_id = "12345"
 ```
 
-Login writes global config and preserves unrelated settings. An existing project token or flag/environment token may still override it. `CLICKUP_CONFIG=/absolute/path/config.toml` selects one explicit file for reads and writes and disables ancestor/global discovery, useful for isolated environments. Otherwise the global location comes from the OS config directory (`~/Library/Application Support/clickup-cli/config.toml` on macOS, `$XDG_CONFIG_HOME/clickup-cli/config.toml` or `~/.config/clickup-cli/config.toml` on Linux, and the roaming AppData directory on Windows).
+Login writes global config and preserves unrelated settings. An existing project token or flag/environment token may still override it. `CLICKUP_CONFIG=/absolute/path/config.toml` selects one explicit file for reads and writes and disables ancestor/global discovery, useful for isolated environments. Otherwise the global location comes from the OS config directory (`~/Library/Application Support/clickup-cli/config.toml` on macOS, `$XDG_CONFIG_HOME/clickup-cli/config.toml` or `~/.config/clickup-cli/config.toml` on Linux, and `%APPDATA%\clickup-cli\config.toml` (the roaming AppData directory) on Windows).
 
 `auth status` calls ClickUp and reports the effective identity, token kind, source and configured workspace. It never prints a token. `status` is an offline configuration summary: it shows a masked token (prefix and suffix only) for flag, environment and file tokens, says a keychain token is in the OS keychain without reading it, and does not claim the token is valid. A revoked OAuth token returns an authentication error with re-login guidance.
 

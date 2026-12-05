@@ -78,15 +78,23 @@ Run the MCP server as a Docker container:
 # Build
 docker build -t clickup-cli .
 
-# Run MCP server (stdio) with your existing config file
+# Run MCP server (stdio) with your existing config file.
+# Linux host:
 docker run -i --rm \
   --user "$(id -u):$(id -g)" \
   -e CLICKUP_CONFIG=/config/config.toml \
   -v ~/.config/clickup-cli/config.toml:/config/config.toml:ro \
   clickup-cli mcp serve
+
+# macOS host (the global config lives under Application Support):
+docker run -i --rm \
+  --user "$(id -u):$(id -g)" \
+  -e CLICKUP_CONFIG=/config/config.toml \
+  -v "$HOME/Library/Application Support/clickup-cli/config.toml":/config/config.toml:ro \
+  clickup-cli mcp serve
 ```
 
-The image runs as the unprivileged user `clickup` (uid 10001) with `/home/clickup` as its home and working directory. Running it with your own uid (`--user`) lets it read your `chmod 600` config, and `CLICKUP_CONFIG` points it at the mounted file. Before this image ran as root, the documented mount target was `/root/.config/clickup-cli`; that path is no longer read, and a config that is not readable shows up as "Not configured". On macOS the config is at `~/Library/Application Support/clickup-cli/config.toml`.
+The image runs as the unprivileged user `clickup` (uid 10001) with `/home/clickup` as its home and working directory. Running it with your own uid (`--user`) lets it read your `chmod 600` config, and `CLICKUP_CONFIG` points it at the mounted file. Before this image ran as root, the documented mount target was `/root/.config/clickup-cli`; that path is no longer read, and a config that is not readable shows up as "Not configured". Mount the file from your host's config directory: `~/.config/clickup-cli/config.toml` on Linux, `~/Library/Application Support/clickup-cli/config.toml` on macOS (quote the path, it has a space), `%APPDATA%\clickup-cli\config.toml` on Windows.
 
 Or configure with environment variable:
 
@@ -178,7 +186,7 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 
 | | `clickup-cli mcp serve` (this project) | ClickUp official MCP |
 | --- | --- | --- |
-| Auth | Personal API token | OAuth only |
+| Auth | Personal API token, or OAuth through your own ClickUp app ([authentication](../authentication/)) | OAuth only |
 | Hosting | Local (stdio) | ClickUp-hosted (HTTPS) |
 | Data residency | Stays on your machine | Routed through ClickUp |
 | Tool count | 156 (100% API coverage) | Curated subset |
@@ -187,9 +195,9 @@ ClickUp ships [its own MCP server](https://developer.clickup.com/docs/connect-an
 | Offline / air-gapped | ✅ | ❌ |
 | Setup | `clickup-cli mcp serve` (or via .mcp.json) | OAuth flow |
 
-**Pick this project when** you want local execution, personal-token auth, complete API coverage, and the ability to shape a read-only or task-focused agent via the filter flags.
+**Pick this project when** you want local execution, personal-token or bring-your-own-app OAuth auth, complete API coverage, and the ability to shape a read-only or task-focused agent via the filter flags.
 
-**Pick ClickUp's official** when you want OAuth (multi-user), zero install, or a curated tool set that ClickUp maintains.
+**Pick ClickUp's official** when you want ClickUp-hosted OAuth with no app of your own to register (multi-user), zero install, or a curated tool set that ClickUp maintains.
 
 ## Available Tools (156)
 

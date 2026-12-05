@@ -35,36 +35,36 @@ npm install -g @nick.bester/clickup-cli
 
 ```bash
 # Configure (get token from ClickUp Settings > Apps > API Token)
-clickup setup --token pk_your_token_here
+clickup-cli setup --token pk_your_token_here
 
 # Verify
-clickup auth whoami
+clickup-cli auth whoami
 
 # Navigate workspace
-clickup workspace list
-clickup space list
-clickup folder list --space 12345
-clickup list list --folder 67890
+clickup-cli workspace list
+clickup-cli space list
+clickup-cli folder list --space 12345
+clickup-cli list list --folder 67890
 
 # Task management
-clickup task list --list 12345
-clickup task create --list 12345 --name "My Task" --priority 3
-clickup task get abc123
-clickup task update abc123 --status "in progress"
-clickup task search --status "in progress"
+clickup-cli task list --list 12345
+clickup-cli task create --list 12345 --name "My Task" --priority 3
+clickup-cli task get abc123
+clickup-cli task update abc123 --status "in progress"
+clickup-cli task search --status "in progress"
 ```
 
 ## Output Modes
 
 ```bash
-clickup task list --list 12345                      # Table (default, compact)
-clickup task list --list 12345 --output json         # Full API JSON
-clickup task list --list 12345 --output json-compact # Flattened JSON
-clickup task list --list 12345 --output csv          # CSV
-clickup task list --list 12345 -q                    # IDs only
+clickup-cli task list --list 12345                      # Table (default, compact)
+clickup-cli task list --list 12345 --output json         # Full API JSON
+clickup-cli task list --list 12345 --output json-compact # Flattened JSON
+clickup-cli task list --list 12345 --output csv          # CSV
+clickup-cli task list --list 12345 -q                    # IDs only
 ```
 
-## Command Groups (28 resource groups + 4 utilities)
+## Command Groups (28 resource groups + 5 utilities)
 
 | Category | Commands |
 |----------|----------|
@@ -73,7 +73,7 @@ clickup task list --list 12345 -q                    # IDs only
 | **Tracking** | time, goal, view, member, user |
 | **Communication** | chat (v3), doc (v3), webhook, template |
 | **Admin** | guest, group, role, shared, audit-log, acl |
-| **Utilities** | status, completions, agent-config, mcp |
+| **Utilities** | status, completions, agent-config, api, mcp |
 
 ## AI Agent Integration
 
@@ -82,7 +82,7 @@ clickup task list --list 12345 -q                    # IDs only
 Inject a compressed command reference (~1,000 tokens) into your project's agent instructions:
 
 ```bash
-clickup agent-config inject   # Auto-detects: CLAUDE.md, agent.md, .cursorrules, etc.
+clickup-cli agent-config inject   # Auto-detects: CLAUDE.md, agent.md, .cursorrules, etc.
 ```
 
 ### MCP Mode (156 tools with compact responses)
@@ -90,7 +90,7 @@ clickup agent-config inject   # Auto-detects: CLAUDE.md, agent.md, .cursorrules,
 For Claude Desktop, Cursor, and other MCP-capable tools:
 
 ```bash
-clickup agent-config init --mcp   # Creates .mcp.json at project root
+clickup-cli agent-config init --mcp   # Creates .mcp.json at project root
 ```
 
 Or configure manually — add `.mcp.json` to your project root:
@@ -99,7 +99,7 @@ Or configure manually — add `.mcp.json` to your project root:
 {
   "mcpServers": {
     "clickup-cli": {
-      "command": "clickup",
+      "command": "clickup-cli",
       "args": ["mcp", "serve"]
     }
   }
@@ -109,7 +109,7 @@ Or configure manually — add `.mcp.json` to your project root:
 ## Project-Level Config
 
 ```bash
-clickup agent-config init --token pk_xxx --workspace 12345 --mcp
+clickup-cli agent-config init --token pk_xxx --workspace 12345 --mcp
 ```
 
 Creates `.clickup.toml` (auth) + `.mcp.json` (MCP server) in one command. Project config takes priority over global config.
@@ -117,9 +117,9 @@ Creates `.clickup.toml` (auth) + `.mcp.json` (MCP server) in one command. Projec
 ## Shell Completions
 
 ```bash
-clickup completions bash > ~/.bash_completion.d/clickup
-clickup completions zsh > ~/.zfunc/_clickup
-clickup completions fish > ~/.config/fish/completions/clickup.fish
+clickup-cli completions bash > ~/.bash_completion.d/clickup-cli
+clickup-cli completions zsh > ~/.zfunc/_clickup-cli
+clickup-cli completions fish > ~/.config/fish/completions/clickup-cli.fish
 ```
 
 ## Other Install Methods

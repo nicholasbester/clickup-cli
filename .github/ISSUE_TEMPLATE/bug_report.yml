@@ -20,8 +20,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `clickup --version`
-      placeholder: "clickup 0.8.2"
+      description: Output of `clickup-cli --version`
+      placeholder: "clickup-cli 0.21.0"
     validations:
       required: true
 
