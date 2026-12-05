@@ -163,9 +163,11 @@ pub(crate) const DEFAULT_TAG_BG: &str = "#000000";
 
 /// Tag objects for Add Tags to Time Entries. ClickUp's spec requires
 /// `tag_fg` and `tag_bg` on every tag (#176). A colour not given is taken
-/// from the workspace's existing tag of that name, so adding an existing
-/// tag doesn't recolour it, and otherwise defaults to white on black. The
-/// workspace's tags are only fetched when a colour is missing.
+/// from the workspace's existing tag of that name (exact match first, then
+/// case-insensitive), so adding an existing tag doesn't recolour it, and
+/// otherwise defaults to white on black. The workspace's tags are only
+/// fetched when a colour is missing; if that read fails nothing is sent,
+/// since guessing could recolour an existing tag.
 pub(crate) async fn time_tag_objects(
     client: &ClickUpClient,
     ws_id: &str,
@@ -178,19 +180,36 @@ pub(crate) async fn time_tag_objects(
     } else {
         client
             .get(&format!("/v2/team/{}/time_entries/tags", ws_id))
-            .await?
+            .await
+            .map_err(|e| {
+                e.map_message(|cause| {
+                    format!(
+                        "could not read the workspace's time-entry tags to keep their colours \
+                         (ClickUp requires tag_fg and tag_bg on every tag); nothing was sent. \
+                         Pass both --tag-fg and --tag-bg (MCP: tag_fg and tag_bg) to skip the \
+                         lookup: {cause}"
+                    )
+                })
+            })?
             .get("data")
             .and_then(|d| d.as_array())
             .cloned()
             .unwrap_or_default()
     };
+    let tag_name =
+        |t: &serde_json::Value| t.get("name").and_then(|n| n.as_str()).map(str::to_string);
     let colour = |name: &str, key: &str, given: Option<&str>, default: &str| -> String {
         given
             .map(str::to_string)
             .or_else(|| {
                 existing
                     .iter()
-                    .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(name))
+                    .find(|t| tag_name(t).as_deref() == Some(name))
+                    .or_else(|| {
+                        existing.iter().find(|t| {
+                            tag_name(t).is_some_and(|n| n.to_lowercase() == name.to_lowercase())
+                        })
+                    })
                     .and_then(|t| t.get(key))
                     .and_then(|c| c.as_str())
                     .map(str::to_string)

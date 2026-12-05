@@ -33,6 +33,53 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// The same error (same variant, so the same exit code and status) with
+    /// its message rewritten by `f`.
+    pub fn map_message(self, f: impl FnOnce(String) -> String) -> CliError {
+        match self {
+            CliError::ClientError { message, status } => CliError::ClientError {
+                message: f(message),
+                status,
+            },
+            CliError::AuthError { message } => CliError::AuthError {
+                message: f(message),
+            },
+            CliError::Forbidden { message } => CliError::Forbidden {
+                message: f(message),
+            },
+            CliError::NotFound {
+                message,
+                resource_id,
+            } => CliError::NotFound {
+                message: f(message),
+                resource_id,
+            },
+            CliError::RateLimited {
+                message,
+                retry_after,
+            } => CliError::RateLimited {
+                message: f(message),
+                retry_after,
+            },
+            CliError::ServerError { message } => CliError::ServerError {
+                message: f(message),
+            },
+            CliError::ConfigError(message) => CliError::ConfigError(f(message)),
+            CliError::BranchDetect { message, hint } => CliError::BranchDetect {
+                message: f(message),
+                hint,
+            },
+            CliError::OAuthExchange { message, status } => CliError::OAuthExchange {
+                message: f(message),
+                status,
+            },
+            CliError::IoError(e) => CliError::ClientError {
+                message: f(e.to_string()),
+                status: 0,
+            },
+        }
+    }
+
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::ClientError { .. } => 1,

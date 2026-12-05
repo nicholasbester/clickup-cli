@@ -146,10 +146,10 @@ pub async fn execute(command: FieldCommands, cli: &Cli) -> Result<(), CliError> 
             let mut parsed_value: serde_json::Value =
                 serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value.clone()));
             let q = crate::commands::workspace::custom_task_query(cli, &task)?;
-            // A numeric-looking value for a text-type field is sent as the
-            // string typed (#176): `--value 12345` on a short_text field
-            // must not become the number 12345.
-            if parsed_value.is_number()
+            // A number- or boolean-looking value for a text-type field is
+            // sent as the raw text typed (#176): `--value 12345` on a
+            // short_text field must not become the number 12345.
+            if (parsed_value.is_number() || parsed_value.is_boolean())
                 && is_text_field(&client, &format!("/v2/task/{}{}", task.id, q), &field_id).await
             {
                 parsed_value = serde_json::Value::String(value);

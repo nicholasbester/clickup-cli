@@ -88,6 +88,14 @@ pub async fn execute(command: WebhookCommands, cli: &Cli) -> Result<(), CliError
             task,
         } => {
             let ws_id = resolve_workspace(cli)?;
+            if events.iter().any(|e| e.trim().is_empty()) {
+                return Err(CliError::ClientError {
+                    message: "--event must name an event (use * for every event); got an empty \
+                              value"
+                        .into(),
+                    status: 0,
+                });
+            }
             let mut body = serde_json::json!({
                 "endpoint": endpoint,
                 "events": events,

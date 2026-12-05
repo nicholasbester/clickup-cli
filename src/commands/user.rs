@@ -52,14 +52,23 @@ const USER_FIELDS: &[&str] = &["id", "username", "email", "role"];
 /// admin and custom_role_id, so the member is fetched and the values not
 /// being changed are sent back (#176): `admin` from the member's role
 /// (1 owner / 2 admin), `custom_role_id` from its custom role when it has
-/// one. Refuses rather than guess when the read lacks the username, or the
-/// role while `admin` isn't being set.
+/// one, except when `admin` is being changed (a custom role is tied to the
+/// old role, so it is only sent when given explicitly). A null username
+/// (a pending invite) is left out. With all three fields given there is
+/// nothing to fetch. Refuses rather than guess when the read has no
+/// username field at all, or no role while `admin` isn't being set.
 pub(crate) async fn full_user_update_body(
     client: &ClickUpClient,
     ws_id: &str,
     user_id: &str,
     changes: serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, CliError> {
+    if ["username", "admin", "custom_role_id"]
+        .iter()
+        .all(|k| changes.contains_key(*k))
+    {
+        return Ok(serde_json::Value::Object(changes));
+    }
     let resp = client
         .get(&format!("/v2/team/{}/user/{}", ws_id, user_id))
         .await?;
@@ -74,10 +83,12 @@ pub(crate) async fn full_user_update_body(
         status: 0,
     };
     let mut body = serde_json::Map::new();
-    match user.get("username").and_then(|v| v.as_str()) {
-        Some(u) if !u.is_empty() => {
+    match user.get("username") {
+        Some(serde_json::Value::String(u)) if !u.is_empty() => {
             body.insert("username".into(), serde_json::json!(u));
         }
+        // A pending invite has no username yet: leave it out.
+        Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
         _ if changes.contains_key("username") => {}
         _ => return Err(unreadable()),
     }
@@ -88,11 +99,11 @@ pub(crate) async fn full_user_update_body(
         None if changes.contains_key("admin") => {}
         None => return Err(unreadable()),
     }
-    if let Some(r) = user
+    let carried_role = user
         .get("custom_role")
         .and_then(|c| c.get("id"))
-        .and_then(|v| v.as_i64())
-    {
+        .and_then(|v| v.as_i64());
+    if let (Some(r), false) = (carried_role, changes.contains_key("admin")) {
         body.insert("custom_role_id".into(), serde_json::json!(r));
     }
     body.extend(changes);

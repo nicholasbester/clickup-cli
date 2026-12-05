@@ -484,7 +484,7 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "task_id": {"type": "string", "description": "ID of the task whose field value should change. Obtain from clickup_task_list (field: id)."},
                     "field_id": {"type": "string", "description": "ID of the custom field to set. Obtain from clickup_field_list (field: id) or clickup_task_get (custom_fields[].id)."},
-                    "value": {"description": "New value; the accepted type depends on the custom field type. Examples: 'hello' (text), 42 (number), 'option-uuid' (drop_down), ['option-uuid'] (labels), 1735689600000 (date as Unix ms). See clickup_field_list for the field's type and option ids."}
+                    "value": {"description": "New value; the accepted type depends on the custom field type. On a text-type field (text, short_text, email, phone, url) a number or boolean is sent as a string, re-serialised from JSON (1.50 becomes \"1.5\"; pass a string to keep exact text); this reads the task first. Examples: 'hello' (text), 42 (number), 'option-uuid' (drop_down), ['option-uuid'] (labels), 1735689600000 (date as Unix ms). See clickup_field_list for the field's type and option ids."}
                 },
                 "required": ["task_id", "field_id", "value"]
             }
@@ -595,7 +595,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_goal_update",
-            "description": "Modify a ClickUp goal's top-level fields (name, description, due date). To change progress, update the goal's key results instead via clickup_goal_update_kr — the goal's percent complete is derived automatically. Returns the updated goal object.",
+            "description": "Modify a ClickUp goal's top-level fields (name, description, due date). Reads the goal first (one extra GET) and re-sends its current name, due date, description and color with the change, since ClickUp requires them all; refuses if the goal cannot be read, and errors with nothing to update when no field is given. To change progress, update the goal's key results instead via clickup_goal_update_kr — the goal's percent complete is derived automatically. Returns the updated goal object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -769,7 +769,7 @@ pub fn tool_list() -> Value {
                 "properties": {
                     "team_id": {"type": "string", "description": "Workspace (team) ID. Obtain from clickup_workspace_list (field: id). Omit to use the default workspace from config."},
                     "name": {"type": "string", "description": "Display name for the space (shown in the sidebar)."},
-                    "private": {"type": "boolean", "description": "true = private space (only explicit members see it); false or omitted = visible to the whole workspace."},
+                    "private": {"type": "boolean", "description": "true = private space (only explicit members see it); false or omitted = visible to the whole workspace. ClickUp ignores this on create, so true is applied by reading the new space and sending a follow-up update (one GET and one PUT). If that follow-up fails, the tool errors with a message naming the new space id: the space exists but is public, so do not create it again; call clickup_space_update with private=true instead."},
                     "multiple_assignees": {"type": "boolean", "description": "true = tasks in this space may have more than one assignee. Default false."}
                 },
                 "required": ["name"]
@@ -777,7 +777,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_space_update",
-            "description": "Modify a ClickUp space — rename it, toggle privacy, or archive/unarchive it. Archiving is the reversible alternative to deletion: archived spaces are hidden from default views but retain all their folders, lists, and tasks. Returns the updated space object.",
+            "description": "Modify a ClickUp space — rename it, toggle privacy, or archive/unarchive it. Reads the space first (one extra GET) and re-sends its current settings (multiple_assignees, private, features, etc., when the read returns them) with the change, because ClickUp resets settings left out; refuses if the space cannot be read, and errors with nothing to update when no field is given. Archiving is the reversible alternative to deletion: archived spaces are hidden from default views but retain all their folders, lists, and tasks. Returns the updated space object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -877,7 +877,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_list_update",
-            "description": "Modify a ClickUp list's name, description, due date, or status. To move tasks between lists use clickup_task_move, and to add or remove this list from tasks with multi-list membership use clickup_list_add_task / clickup_list_remove_task. Returns the updated list object.",
+            "description": "Modify a ClickUp list's name, description, due date, or status. ClickUp requires a name, so without name the current one is read first (one extra GET) and re-sent; errors with nothing to update when no field is given. To move tasks between lists use clickup_task_move, and to add or remove this list from tasks with multi-list membership use clickup_list_add_task / clickup_list_remove_task. Returns the updated list object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1358,7 +1358,7 @@ pub fn tool_list() -> Value {
                     "events": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Event names to subscribe to (e.g. ['taskCreated','taskUpdated','taskStatusUpdated','commentPosted']). Pass ['*'] to subscribe to every event ClickUp emits."
+                        "description": "Event names to subscribe to (e.g. ['taskCreated','taskUpdated','taskStatusUpdated','commentPosted']). Pass ['*'] to subscribe to every event ClickUp emits. Must be non-empty, with no blank names."
                     },
                     "space_id": {"type": ["integer", "string"], "description": "Numeric space ID. Scope events to this space only. Mutually exclusive with folder_id/list_id/task_id."},
                     "folder_id": {"type": ["integer", "string"], "description": "Numeric folder ID. Scope events to this folder only. Mutually exclusive with space_id/list_id/task_id."},
@@ -1946,9 +1946,9 @@ pub fn tool_list() -> Value {
                     "tag_names": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Tag names to apply. Created if they don't exist in the workspace's tag set."
+                        "description": "Tag names to apply (at least one). Created if they don't exist in the workspace's tag set."
                     },
-                    "tag_fg": {"type": "string", "description": "Foreground colour as a hex string (e.g. #FFFFFF), applied to every tag. Optional."},
+                    "tag_fg": {"type": "string", "description": "Foreground colour as a hex string (e.g. #FFFFFF), applied to every tag. Optional: when tag_fg or tag_bg is missing, the workspace's tags are read and an existing tag keeps its colour (name matched exactly, then case-insensitively), else #FFFFFF / #000000 is used."},
                     "tag_bg": {"type": "string", "description": "Background colour as a hex string (e.g. #000000), applied to every tag. Optional."}
                 },
                 "required": ["entry_ids", "tag_names"]
@@ -2137,7 +2137,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_update",
-            "description": "Update a ClickUp workspace member's username and/or admin role. Only the authenticated user (if self) or a workspace admin can call this. To change per-item permissions use role-based or share endpoints instead. Returns the updated user object.",
+            "description": "Update a ClickUp workspace member's username and/or admin role. Unless username, admin and custom_role_id are all given, reads the member first (one extra GET) and re-sends the values not changed, since ClickUp requires all three (a carried-over custom role is dropped when admin changes); errors with nothing to update when no field is given. Only the authenticated user (if self) or a workspace admin can call this. To change per-item permissions use role-based or share endpoints instead. Returns the updated user object.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2880,10 +2880,18 @@ async fn dispatch_tool(
             if let Some(parent) = args.get("parent").and_then(|v| v.as_str()) {
                 body["parent"] = json!(parent);
             }
-            if let Some(add) = args.get("add_assignees") {
-                body["assignees"] = json!({"add": add, "rem": args.get("rem_assignees").cloned().unwrap_or(json!([]))});
-            } else if let Some(rem) = args.get("rem_assignees") {
-                body["assignees"] = json!({"add": [], "rem": rem});
+            // Empty or null add/rem lists are no change (#176).
+            let given = |key: &str| {
+                args.get(key)
+                    .filter(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+                    .cloned()
+            };
+            let (add, rem) = (given("add_assignees"), given("rem_assignees"));
+            if add.is_some() || rem.is_some() {
+                body["assignees"] = json!({
+                    "add": add.unwrap_or(json!([])),
+                    "rem": rem.unwrap_or(json!([])),
+                });
             }
             if body.as_object().is_some_and(|o| o.is_empty()) {
                 return Err(crate::commands::no_changes(
@@ -3043,8 +3051,9 @@ async fn dispatch_tool(
                 Some(q) => format!("/v2/task/{}?{}", task_id, q),
                 None => format!("/v2/task/{}", task_id),
             };
-            // A number for a text-type field is sent as a string (#176).
-            let value = if value.is_number()
+            // A number or boolean for a text-type field is sent as a string
+            // (#176), re-serialised from the JSON value (1.50 becomes "1.5").
+            let value = if (value.is_number() || value.is_boolean())
                 && crate::commands::field::is_text_field(client, &task_path, field_id).await
             {
                 json!(value.to_string())
@@ -4643,9 +4652,13 @@ async fn dispatch_tool(
                 .get("events")
                 .ok_or("Missing required parameter: events")?;
             // The spec requires events; an empty list subscribes to nothing (#176).
-            if !events.as_array().is_some_and(|a| !a.is_empty()) {
+            if !events.as_array().is_some_and(|a| {
+                !a.is_empty()
+                    && a.iter()
+                        .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
+            }) {
                 return Err(
-                    "events must be a non-empty array of event names (use [\"*\"] for all)"
+                    "events must be a non-empty array of non-blank event names (use [\"*\"] for all)"
                         .to_string(),
                 );
             }
@@ -4763,6 +4776,13 @@ async fn dispatch_tool(
             }
             if let Some(parent) = args.get("parent").and_then(|v| v.as_str()) {
                 body["parent"] = json!(parent);
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_checklist_update_item",
+                    "name, resolved, assignee, parent",
+                )
+                .to_string());
             }
             client
                 .put(
@@ -4991,10 +5011,18 @@ async fn dispatch_tool(
             if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
                 body["name"] = json!(name);
             }
-            if let Some(add) = args.get("add_members") {
-                body["members"] = json!({"add": add, "rem": args.get("rem_members").cloned().unwrap_or(json!([]))});
-            } else if let Some(rem) = args.get("rem_members") {
-                body["members"] = json!({"add": [], "rem": rem});
+            // Empty or null add/rem lists are no change (#176).
+            let given = |key: &str| {
+                args.get(key)
+                    .filter(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+                    .cloned()
+            };
+            let (add, rem) = (given("add_members"), given("rem_members"));
+            if add.is_some() || rem.is_some() {
+                body["members"] = json!({
+                    "add": add.unwrap_or(json!([])),
+                    "rem": rem.unwrap_or(json!([])),
+                });
             }
             if body.as_object().is_some_and(|o| o.is_empty()) {
                 return Err(crate::commands::no_changes(
@@ -6309,6 +6337,13 @@ async fn dispatch_tool(
                 if !normalized.is_empty() {
                     body["entries"] = Value::Array(normalized);
                 }
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(crate::commands::no_changes(
+                    "clickup_acl_update",
+                    "private, entries (non-empty)",
+                )
+                .to_string());
             }
             client
                 .patch(

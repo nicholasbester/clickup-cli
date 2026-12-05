@@ -611,3 +611,418 @@ async fn field_set_numeric_value_on_number_field_stays_a_number() {
         .assert()
         .success();
 }
+
+// ── review round 1 ────────────────────────────────────────────────────────
+
+/// Count received requests with this HTTP method.
+async fn count(server: &MockServer, verb: &str) -> usize {
+    methods(server).await.iter().filter(|m| *m == verb).count()
+}
+
+async fn mount_public_create(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/v2/team/9001/space"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": "777", "private": false})),
+        )
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn space_create_private_follow_up_put_forbidden_names_the_space() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_public_create(&server).await;
+    get_returns(&server, "/v2/space/777", current_space()).await;
+    Mock::given(method("PUT"))
+        .and(path("/v2/space/777"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"err": "no", "ECODE": "X"})))
+        .mount(&server)
+        .await;
+    let out = clickup(dir.path(), &server)
+        .args(["space", "create", "--name", "S", "--private"])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("space 777 was created but is NOT private"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Do not retry"), "{stderr}");
+    // --output json carries the id in the message too.
+    let out = clickup(dir.path(), &server)
+        .args([
+            "--output",
+            "json",
+            "space",
+            "create",
+            "--name",
+            "S",
+            "--private",
+        ])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(err["message"].as_str().unwrap().contains("777"), "{err}");
+    assert_eq!(err["exit_code"], json!(2));
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_space_create",
+        json!({"name": "S", "private": true}),
+    );
+    assert!(is_tool_error(&rpc), "{rpc}");
+    assert!(
+        tool_error_text(&rpc).contains("space 777 was created"),
+        "{rpc}"
+    );
+    // One POST per call, never repeated.
+    assert_eq!(count(&server, "POST").await, 3);
+}
+
+#[tokio::test]
+async fn space_create_private_follow_up_read_failure_names_the_space() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_public_create(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/space/777"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"err": "gone"})))
+        .mount(&server)
+        .await;
+    let out = clickup(dir.path(), &server)
+        .args(["space", "create", "--name", "S", "--private"])
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("space 777 was created but is NOT private"),
+        "{stderr}"
+    );
+    assert_eq!(count(&server, "POST").await, 1);
+    assert_eq!(count(&server, "PUT").await, 0);
+}
+
+#[tokio::test]
+async fn space_create_private_dry_run_notes_the_follow_up() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let out = clickup(dir.path(), &server)
+        .args(["--dry-run", "space", "create", "--name", "S", "--private"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("PUT /v2/space/<new id>"), "{stderr}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn space_update_private_flag_merges() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(&server, "/v2/space/9001", current_space()).await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/space/9001",
+        merged_space(json!({"private": true})),
+        json!({"id": "9001"}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["space", "update", "9001", "--private", "true"])
+        .assert()
+        .success();
+}
+
+fn member_with_role() -> Value {
+    json!({"member": {"user": {"id": 42, "username": "Ada", "role": 3,
+                               "custom_role": {"id": 7, "name": "r"}}}})
+}
+
+#[tokio::test]
+async fn user_update_admin_change_drops_carried_custom_role() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(&server, "/v2/team/9001/user/42", member_with_role()).await;
+    Mock::given(method("PUT"))
+        .and(path("/v2/team/9001/user/42"))
+        .and(body_json(json!({"username": "Ada", "admin": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    clickup(dir.path(), &server)
+        .args(["user", "update", "42", "--admin", "true"])
+        .assert()
+        .success();
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_user_update",
+        json!({"user_id": 42, "admin": true}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn user_update_with_all_fields_skips_the_read() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/v2/team/9001/user/42"))
+        .and(body_json(
+            json!({"username": "B", "admin": false, "custom_role_id": 9}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    clickup(dir.path(), &server)
+        .args([
+            "user",
+            "update",
+            "42",
+            "--username",
+            "B",
+            "--admin",
+            "false",
+        ])
+        .args(["--custom-role-id", "9"])
+        .assert()
+        .success();
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_user_update",
+        json!({"user_id": 42, "username": "B", "admin": false, "custom_role_id": 9}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+    assert_eq!(methods(&server).await, vec!["PUT", "PUT"]);
+}
+
+#[tokio::test]
+async fn user_update_pending_invite_with_null_username_still_updates() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(
+        &server,
+        "/v2/team/9001/user/42",
+        json!({"member": {"user": {"id": 42, "username": null, "role": 3,
+                                   "custom_role": {"id": 7, "name": "r"}}}}),
+    )
+    .await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/team/9001/user/42",
+        json!({"admin": false, "custom_role_id": 8}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["user", "update", "42", "--custom-role-id", "8"])
+        .assert()
+        .success();
+}
+
+#[tokio::test]
+async fn more_updates_without_changes_fail_locally() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let cli_cases: &[&[&str]] = &[
+        &["checklist", "update-item", "c1", "i1"],
+        &["acl", "update", "list", "l1"],
+        &["acl", "update", "list", "l1", "--body", "{}"],
+    ];
+    for args in cli_cases {
+        let out = clickup(dir.path(), &server)
+            .args(*args)
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("nothing to update"), "{args:?}: {stderr}");
+    }
+    let mcp_cases = [
+        (
+            "clickup_checklist_update_item",
+            json!({"checklist_id": "c1", "item_id": "i1"}),
+        ),
+        (
+            "clickup_acl_update",
+            json!({"object_type": "list", "object_id": "l1"}),
+        ),
+        (
+            "clickup_acl_update",
+            json!({"object_type": "list", "object_id": "l1", "entries": []}),
+        ),
+        (
+            "clickup_task_update",
+            json!({"task_id": "abc123", "add_assignees": [], "rem_assignees": []}),
+        ),
+        (
+            "clickup_group_update",
+            json!({"group_id": "grp1", "add_members": [], "rem_members": []}),
+        ),
+    ];
+    for (tool, args) in mcp_cases {
+        let rpc = mcp_call(dir.path(), &server, tool, args);
+        assert!(
+            tool_error_text(&rpc).contains("nothing to update"),
+            "{tool}: {rpc}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_task_update_one_empty_assignee_list_is_ignored() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    expect(
+        &server,
+        "PUT",
+        "/v2/task/abc123",
+        json!({"assignees": {"add": [5], "rem": []}}),
+        json!({"id": "abc123"}),
+    )
+    .await;
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_task_update",
+        json!({"task_id": "abc123", "add_assignees": [5], "rem_assignees": []}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn webhook_create_rejects_blank_events() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    for blank in ["", "  "] {
+        clickup(dir.path(), &server)
+            .args(["webhook", "create", "--endpoint", "https://example.test/h"])
+            .args(["--event", "taskCreated", "--event", blank])
+            .assert()
+            .code(1);
+    }
+    for events in [json!(["taskCreated", ""]), json!([" "]), json!([1])] {
+        let rpc = mcp_call(
+            dir.path(),
+            &server,
+            "clickup_webhook_create",
+            json!({"endpoint": "https://example.test/h", "events": events}),
+        );
+        assert!(is_tool_error(&rpc), "{rpc}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn time_add_tags_matches_existing_colours_case_insensitively() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    get_returns(
+        &server,
+        "/v2/team/9001/time_entries/tags",
+        json!({"data": [
+            {"name": "Billing", "tag_fg": "#111111", "tag_bg": "#222222"},
+            {"name": "billing", "tag_fg": "#333333", "tag_bg": "#444444"},
+            {"name": "Ops", "tag_fg": "#555555", "tag_bg": "#666666"},
+        ]}),
+    )
+    .await;
+    expect(
+        &server,
+        "POST",
+        "/v2/team/9001/time_entries/tags",
+        json!({"time_entry_ids": ["te1"], "tags": [
+            {"name": "billing", "tag_fg": "#333333", "tag_bg": "#444444"},
+            {"name": "OPS", "tag_fg": "#555555", "tag_bg": "#666666"},
+        ]}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["time", "add-tags", "--entry-id", "te1"])
+        .args(["--tag", "billing", "--tag", "OPS"])
+        .assert()
+        .success();
+}
+
+#[tokio::test]
+async fn time_add_tags_fails_closed_when_tags_cannot_be_read() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/team/9001/time_entries/tags"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"err": "no"})))
+        .mount(&server)
+        .await;
+    let out = clickup(dir.path(), &server)
+        .args(["time", "add-tags", "--entry-id", "te1", "--tag", "a"])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("time-entry tags"), "{stderr}");
+    assert!(stderr.contains("--tag-fg"), "{stderr}");
+    assert_eq!(count(&server, "POST").await, 0);
+}
+
+#[tokio::test]
+async fn field_set_boolean_on_text_field_is_a_string() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_task_fields(&server).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v2/task/abc123/field/{FIELD}")))
+        .and(body_json(json!({"value": "true"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    clickup(dir.path(), &server)
+        .args(["field", "set", FIELD, "--value", "true", "abc123"])
+        .assert()
+        .success();
+    let rpc = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_field_set",
+        json!({"task_id": "abc123", "field_id": FIELD, "value": true}),
+    );
+    assert!(!is_tool_error(&rpc), "{rpc}");
+}
+
+#[tokio::test]
+async fn field_set_keeps_raw_cli_text_on_text_field() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount_task_fields(&server).await;
+    expect(
+        &server,
+        "POST",
+        &format!("/v2/task/abc123/field/{FIELD}"),
+        json!({"value": "1.50"}),
+        json!({}),
+    )
+    .await;
+    clickup(dir.path(), &server)
+        .args(["field", "set", FIELD, "--value", "1.50", "abc123"])
+        .assert()
+        .success();
+}
