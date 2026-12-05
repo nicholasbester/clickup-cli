@@ -2,15 +2,17 @@
 //!
 //! The reference printed by `agent-config show` (and kept identical in the
 //! CLAUDE.md block) is what AI agents copy commands from, so a form that clap
-//! rejects sends agents down a dead end. This test pulls the `Commands:`
-//! section out of the reference, expands alternatives (`a|b`, `(x or y)`) and
-//! optional parts (`[..]`), substitutes sample values for placeholders
-//! (`ID`, `N`, `MS`, ...) and runs each resulting argv through
-//! `Cli::try_parse_from`. No request is sent.
+//! rejects sends agents down a dead end. This test pulls every form in the
+//! `Commands:` section and the `mcp serve` form out of the reference, expands
+//! alternatives (`a|b`, `(x or y)`) and optional parts (`[..]`), substitutes
+//! sample values for placeholders (`ID`, `N`, `MS`, ...) and runs each
+//! resulting argv through `Cli::try_parse_from`. Each flag in the
+//! `Global flags:` list is parsed the same way. No request is sent.
 
 use assert_cmd::Command;
 use clap::{CommandFactory, Parser};
 use clickup_cli::Cli;
+use std::collections::BTreeSet;
 
 const BEGIN: &str = "<!-- clickup-cli:begin -->";
 const END: &str = "<!-- clickup-cli:end -->";
@@ -29,17 +31,23 @@ fn agent_reference() -> String {
         .output()
         .unwrap();
     assert!(out.status.success(), "agent-config show failed");
-    String::from_utf8(out.stdout)
-        .unwrap()
+    normalize(&String::from_utf8(out.stdout).unwrap())
         .trim_end()
         .to_string()
+}
+
+/// Line endings differ by platform (a Windows checkout has CRLF), so every
+/// text read from disk or a process is compared with LF only.
+fn normalize(s: &str) -> String {
+    s.replace("\r\n", "\n")
 }
 
 #[test]
 fn agent_reference_matches_claude_md_block() {
     let shown = agent_reference();
-    let claude_md =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CLAUDE.md")).unwrap();
+    let claude_md = normalize(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CLAUDE.md")).unwrap(),
+    );
     let start = claude_md
         .find(BEGIN)
         .expect("CLAUDE.md has no begin marker");
@@ -336,66 +344,186 @@ fn split_top(s: &str, sep: char) -> Vec<String> {
     out
 }
 
-/// Every concrete argv (without the binary name) the reference documents.
-fn reference_forms(reference: &str) -> Vec<Vec<String>> {
+/// Expand one group (`resource action ... | action ...`) into concrete argv
+/// lists (without the binary name). Returns the resource name too.
+fn group_forms(group: &str) -> (String, Vec<Vec<String>>) {
     let root = Cli::command();
-    let mut forms = Vec::new();
-    for group in split_top(&commands_section(reference), ';') {
-        // `--resolved[=true|false]`: make both alternatives attach to the flag.
-        let group = group.replace("[=true|false]", "[=true|=false]");
-        let toks = tokenize(&group);
-        let mut pos = 0;
-        let segs = parse_alts(&toks, &mut pos);
-        assert_eq!(pos, toks.len(), "unbalanced brackets in: {group}");
-        let mut segs = segs.into_iter();
-        let mut first = segs.next().unwrap();
-        let Node::Word(resource) = first.remove(0) else {
-            panic!("group does not start with a resource: {group}");
-        };
-        let cmd = root
-            .find_subcommand(&resource)
-            .unwrap_or_else(|| panic!("unknown resource `{resource}` in the reference"));
-        let has_actions = cmd.has_subcommands();
+    // `--resolved[=true|false]`: make both alternatives attach to the flag.
+    let group = group.replace("[=true|false]", "[=true|=false]");
+    let toks = tokenize(&group);
+    let mut pos = 0;
+    let segs = parse_alts(&toks, &mut pos);
+    assert_eq!(pos, toks.len(), "unbalanced brackets in: {group}");
+    let mut segs = segs.into_iter();
+    let mut first = segs.next().unwrap();
+    let Node::Word(resource) = first.remove(0) else {
+        panic!("group does not start with a resource: {group}");
+    };
+    let cmd = root
+        .find_subcommand(&resource)
+        .unwrap_or_else(|| panic!("unknown resource `{resource}` in the reference"));
+    let has_actions = cmd.has_subcommands();
 
-        // Re-split the `|` segments into actions: a segment starting with a
-        // subcommand name begins a new action; any other segment continues
-        // the alternatives of the current one.
-        let mut actions: Vec<Vec<Vec<Node>>> = vec![vec![first]];
-        for seg in segs {
-            let starts_action = has_actions
-                && matches!(seg.first(), Some(Node::Word(w)) if cmd.find_subcommand(w).is_some());
-            if starts_action {
-                actions.push(vec![seg]);
-            } else {
-                actions.last_mut().unwrap().push(seg);
-            }
-        }
-
-        for action in actions {
-            if has_actions {
-                match action[0].first() {
-                    Some(Node::Word(w)) if cmd.find_subcommand(w).is_some() => {}
-                    other => panic!("`{resource}` action is not a subcommand: {other:?}"),
-                }
-            }
-            for argv in expand(&join_segments(action)) {
-                let mut full = vec![resource.clone()];
-                for w in argv {
-                    // `--flag[=value]` and `ID[:LEVEL]`: the optional suffix
-                    // attaches to the previous word.
-                    match w.chars().next() {
-                        Some(sep @ ('=' | ':')) => {
-                            let v = substitute(&w[1..]);
-                            full.last_mut().unwrap().push_str(&format!("{sep}{v}"));
-                        }
-                        _ => full.push(substitute(&w)),
-                    }
-                }
-                forms.push(full);
-            }
+    // Re-split the `|` segments into actions: a segment starting with a
+    // subcommand name begins a new action; any other segment continues the
+    // alternatives of the current one.
+    let mut actions: Vec<Vec<Vec<Node>>> = vec![vec![first]];
+    for seg in segs {
+        let starts_action = has_actions
+            && matches!(seg.first(), Some(Node::Word(w)) if cmd.find_subcommand(w).is_some());
+        if starts_action {
+            actions.push(vec![seg]);
+        } else {
+            actions.last_mut().unwrap().push(seg);
         }
     }
+
+    let mut forms = Vec::new();
+    for action in actions {
+        if has_actions {
+            match action[0].first() {
+                Some(Node::Word(w)) if cmd.find_subcommand(w).is_some() => {}
+                other => panic!("`{resource}` action is not a subcommand: {other:?}"),
+            }
+        }
+        for argv in expand(&join_segments(action)) {
+            let mut full = vec![resource.clone()];
+            for w in argv {
+                // `--flag[=value]` and `ID[:LEVEL]`: the optional suffix
+                // attaches to the previous word.
+                match w.chars().next() {
+                    Some(sep @ ('=' | ':')) => {
+                        let v = substitute(&w[1..]);
+                        full.last_mut().unwrap().push_str(&format!("{sep}{v}"));
+                    }
+                    _ => full.push(substitute(&w)),
+                }
+            }
+            forms.push(full);
+        }
+    }
+    (resource, forms)
+}
+
+/// Every concrete argv in the `Commands:` section, and the resource names of
+/// its groups in order.
+fn reference_forms_with_groups(reference: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut groups = Vec::new();
+    let mut forms = Vec::new();
+    for group in split_top(&commands_section(reference), ';') {
+        let (resource, f) = group_forms(&group);
+        groups.push(resource);
+        forms.extend(f);
+    }
+    (groups, forms)
+}
+
+fn reference_forms(reference: &str) -> Vec<Vec<String>> {
+    reference_forms_with_groups(reference).1
+}
+
+/// The `mcp serve ...` form quoted after `MCP server:`.
+fn mcp_section(reference: &str) -> String {
+    let marker = "MCP server: `clickup-cli ";
+    let start = reference.find(marker).expect("no `MCP server:` form") + marker.len();
+    let len = reference[start..].find('`').expect("unterminated MCP form");
+    reference[start..start + len].to_string()
+}
+
+/// Top-level subcommands the `Commands:` section deliberately leaves out:
+/// `mcp serve` has its own form (checked below), the others are documented
+/// outside the reference's command list.
+const NOT_IN_COMMANDS: &[&str] = &["status", "completions", "agent-config", "mcp"];
+
+#[test]
+fn commands_section_covers_every_resource_group() {
+    let (groups, _) = reference_forms_with_groups(&agent_reference());
+    let listed: BTreeSet<String> = groups.iter().cloned().collect();
+    assert_eq!(
+        listed.len(),
+        groups.len(),
+        "a group is listed twice: {groups:?}"
+    );
+    let expected: BTreeSet<String> = Cli::command()
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .filter(|n| !NOT_IN_COMMANDS.contains(&n.as_str()))
+        .collect();
+    assert_eq!(
+        listed, expected,
+        "the Commands: section's groups differ from clap's top-level subcommands \
+         (a group was dropped by the extractor or is missing from the reference)"
+    );
+}
+
+#[test]
+fn mcp_serve_form_parses() {
+    let (resource, forms) = group_forms(&mcp_section(&agent_reference()));
+    assert_eq!(resource, "mcp");
+    assert!(forms.len() > 5, "too few mcp serve forms: {forms:?}");
+    assert_eq!(unparsable(&forms), Vec::<String>::new());
+}
+
+/// Each `--flag VALUE` in the `Global flags:` list (up to the first sentence
+/// end) parses on a plain command. Parenthesised notes are skipped.
+#[test]
+fn global_flags_parse() {
+    let reference = agent_reference();
+    let start =
+        reference.find("Global flags: ").expect("no Global flags:") + "Global flags: ".len();
+    let rest = &reference[start..];
+    let mut depth = 0i32;
+    let mut plain = String::new();
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '.' if depth == 0 && rest[i + 1..].starts_with(' ') => break,
+            _ if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    let mut forms = Vec::new();
+    for item in plain.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut words = item.split_whitespace();
+        let flag = words.next().unwrap();
+        assert!(
+            flag.starts_with('-'),
+            "not a flag in Global flags: {item:?}"
+        );
+        let values: Vec<String> = match words.next() {
+            Some(v) => v.split('|').map(substitute).collect(),
+            None => vec![String::new()],
+        };
+        for v in values {
+            let mut argv = Vec::new();
+            // `--token-kind` requires `--token`.
+            if flag == "--token-kind" {
+                argv.extend(["--token".to_string(), "pk_x".to_string()]);
+            }
+            argv.push(flag.to_string());
+            if !v.is_empty() {
+                argv.push(v);
+            }
+            argv.extend(["workspace".to_string(), "list".to_string()]);
+            forms.push(argv);
+        }
+    }
+    assert!(forms.len() >= 14, "too few global flag forms: {forms:?}");
+    assert_eq!(unparsable(&forms), Vec::<String>::new());
+}
+
+/// The argv lists clap rejects, with the error kind.
+fn unparsable(forms: &[Vec<String>]) -> Vec<String> {
     forms
+        .iter()
+        .filter_map(|argv| {
+            let args = std::iter::once("clickup-cli".to_string()).chain(argv.iter().cloned());
+            Cli::try_parse_from(args)
+                .err()
+                .map(|e| format!("clickup-cli {}\n    {}", argv.join(" "), e.kind()))
+        })
+        .collect()
 }
 
 #[test]
@@ -407,15 +535,7 @@ fn every_agent_reference_command_form_parses() {
         "only {} forms extracted; the reference parser is broken",
         forms.len()
     );
-    let failures: Vec<String> = forms
-        .iter()
-        .filter_map(|argv| {
-            let args = std::iter::once("clickup-cli".to_string()).chain(argv.iter().cloned());
-            Cli::try_parse_from(args)
-                .err()
-                .map(|e| format!("clickup-cli {}\n    {}", argv.join(" "), e.kind()))
-        })
-        .collect();
+    let failures = unparsable(&forms);
     assert!(
         failures.is_empty(),
         "{} agent-reference form(s) do not parse:\n{}",
