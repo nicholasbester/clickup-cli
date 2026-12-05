@@ -229,7 +229,7 @@ clickup-cli task add-tag <ID> <TAG_NAME>
 clickup-cli task remove-tag <ID> <TAG_NAME>
 
 # Time and estimates
-clickup-cli task time-in-status <ID>...    # custom ids OK; bulk mode cannot mix custom and regular ids
+clickup-cli task time-in-status <ID>...    # custom ids OK; bulk mode cannot mix custom and regular ids; durations in minutes
 clickup-cli task move <ID> --list <LIST_ID> [--status-map SRC_STATUS_ID:DST_STATUS_ID]... \
   [--move-custom-fields] [--custom-field FIELD_ID]...
 clickup-cli task set-estimate <ID> --assignee USER_ID --time MS
@@ -406,7 +406,7 @@ clickup-cli time stop
 # CRUD
 clickup-cli time list [--start-date DATE] [--end-date DATE] [--assignee ID] [--task ID]
 clickup-cli time get <ID>
-clickup-cli time current
+clickup-cli time current                   # "No timer running" (or [] in json modes) when idle
 clickup-cli time create --start MS --duration MS [--task ID] [--description TEXT] [--billable]
 clickup-cli time update <ID> [--start MS --end MS] [--description TEXT] [--billable BOOL]
 clickup-cli time delete <ID>
@@ -688,7 +688,13 @@ id,name,status,priority,assignees,due_date
 abc123,Migrate database,Open,urgent,Alex Chen,-
 ```
 
+### Timestamps
+Table, CSV, TSV and JSON Compact output (and MCP responses) show Unix-millisecond timestamps, whether ClickUp sends them as strings or numbers, in the machine's local timezone as `YYYY-MM-DD HH:MM`. A value at exactly local midnight, or one whose `<field>_time` flag is `false` (ClickUp's `due_date_time` / `start_date_time` for date-only dates), shows as `YYYY-MM-DD`. `id` and `*_id` fields are never treated as timestamps. Use `--output json` for the raw value.
+
+`comment list` shortens `comment_text` to 60 characters in the table only; every other mode carries the full text.
+
 ### Quiet (`-q`)
+Prints the ID of each item, one per line, whether the ID is a string or a number (member, user, role and task-type IDs are numbers).
 ```
 abc123
 def456

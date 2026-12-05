@@ -5481,9 +5481,12 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/time_entries/current", team_id))
                 .await
                 .map_err(|e| e.to_string())?;
+            // No running timer is `{"data": null}`: return an empty list,
+            // not a row of "-" placeholders (#170).
             let data = resp.get("data").cloned().unwrap_or(resp);
+            let items: Vec<Value> = if data.is_null() { vec![] } else { vec![data] };
             Ok(compact_items(
-                &[data],
+                &items,
                 &["id", "task", "duration", "start", "billable"],
             ))
         }

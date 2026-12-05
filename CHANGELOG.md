@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Output fixes (#170): `-q` now prints numeric IDs (`member list`, `auth whoami`, `role list`, `task-type list`, `user get` printed nothing). `comment list` shortens `comment_text` to 60 characters only in the table; json, json-compact, csv and tsv carry the full text. Millisecond timestamps (string or number, e.g. v3 doc `date_created`) render in the local timezone as `YYYY-MM-DD HH:MM` in table, csv, tsv, json-compact and MCP output, instead of a bare UTC date that could show the previous day; a value at local midnight, or with its `<field>_time` flag `false`, shows the date only, and `id`/`*_id` fields are never formatted. `task time-in-status` labels durations as minutes (it said `ms`) and gives structured rows under json-compact/csv/tsv. `time current` with no running timer prints "No timer running" (`[]` in json modes, also in MCP `clickup_time_current`) instead of a row of dashes or `[null]`. `workspace seats` keeps ClickUp's `"Infinity"` guest seats instead of showing 0.
+
 ### Changed
 - The "bring your own OAuth app" error and `docs/authentication.md` now give ClickUp's current registration path (Settings > Apps > OAuth apps > Create, in a workspace you own or administer) instead of "Create new app".
 - Website: the Authentication page is in the navigation, Quick Start shows `setup --oauth` and `auth status`, and the homepage has a "Built for Agents" section covering `--dry-run`, `--read-only`, `--output tsv`, `api` and OAuth login.

@@ -89,11 +89,14 @@ pub async fn execute(command: WorkspaceCommands, cli: &Cli) -> Result<(), CliErr
                 //    guests:  {filled_guest_seats, total_guest_seats, empty_guest_seats}}
                 // (an earlier version read a non-existent `seats.members.*`
                 // wrapper and always printed 0/0, #161).
+                // Counts are passed through as returned: guest seats can be
+                // the string "Infinity", which must not become 0 (#170). A
+                // missing count renders as "-".
                 let seat = |group: &str, key: &str| {
                     resp.get(group)
                         .and_then(|g| g.get(key))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null)
                 };
                 let items = vec![serde_json::json!({
                     "filled_seats": seat("members", "filled_members_seats"),

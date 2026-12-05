@@ -439,7 +439,9 @@ clickup-cli completions powershell > clickup-cli.ps1
 | `--output json-compact` | Default fields as JSON |
 | `--output csv` | CSV format |
 | `--output tsv` | Tab-separated table columns, untruncated, with `\t` `\n` `\r` `\\` escaped |
-| `-q` / `--quiet` | IDs only, one per line |
+| `-q` / `--quiet` | IDs only, one per line (string or numeric) |
+
+Timestamps show in your local timezone as `YYYY-MM-DD HH:MM` (just the date at local midnight or for date-only due/start dates) in every mode except `--output json`, which keeps ClickUp's raw Unix-millisecond value.
 
 Set a default with `CLICKUP_OUTPUT=tsv` or `[defaults] output = "tsv"` in `.clickup.toml` / the global config (`--output` wins over the env var, which wins over config).
 

@@ -63,9 +63,13 @@ impl OutputConfig {
             return;
         }
         if self.quiet {
+            // IDs may be JSON strings or numbers (member, user, role and
+            // task-type IDs are integers); print both, raw (#170).
             for item in items {
-                if let Some(id) = item.get(id_field).and_then(|v| v.as_str()) {
-                    println!("{}", id);
+                match item.get(id_field) {
+                    Some(serde_json::Value::String(id)) => println!("{}", id),
+                    Some(serde_json::Value::Number(id)) => println!("{}", id),
+                    _ => {}
                 }
             }
             return;
@@ -99,7 +103,7 @@ impl OutputConfig {
                 for item in items {
                     let row: Vec<String> = names
                         .iter()
-                        .map(|&f| csv_field(&flatten_value(item.get(f))))
+                        .map(|&f| csv_field(&flatten_field(item, f)))
                         .collect();
                     println!("{}", row.join(","));
                 }
@@ -119,7 +123,7 @@ impl OutputConfig {
                 for item in items {
                     let row: Vec<String> = names
                         .iter()
-                        .map(|&f| tsv_field(&flatten_value(item.get(f))))
+                        .map(|&f| tsv_field(&flatten_field(item, f)))
                         .collect();
                     println!("{}", row.join("\t"));
                 }
@@ -136,8 +140,7 @@ impl OutputConfig {
                     table.set_header(names.iter().map(|f| f.to_string()).collect::<Vec<_>>());
                 }
                 for item in items {
-                    let row: Vec<String> =
-                        names.iter().map(|&f| flatten_value(item.get(f))).collect();
+                    let row: Vec<String> = names.iter().map(|&f| flatten_field(item, f)).collect();
                     table.add_row(row);
                 }
                 println!("{}", table);
@@ -235,13 +238,13 @@ pub fn compact_items(items: &[serde_json::Value], fields: &[&str]) -> serde_json
                 if let Some(key) = field.strip_suffix('?') {
                     match item.get(key) {
                         None | Some(serde_json::Value::Null) => {}
-                        Some(v) => {
-                            let val = flatten_value(Some(v));
+                        Some(_) => {
+                            let val = flatten_field(item, key);
                             obj.insert(key.to_string(), serde_json::Value::String(val));
                         }
                     }
                 } else {
-                    let val = flatten_value(item.get(field));
+                    let val = flatten_field(item, field);
                     obj.insert(field.to_string(), serde_json::Value::String(val));
                 }
             }
@@ -251,20 +254,89 @@ pub fn compact_items(items: &[serde_json::Value], fields: &[&str]) -> serde_json
     serde_json::Value::Array(compacted)
 }
 
+/// Flatten `item[field]` for tabular / compact output. Like [`flatten_value`],
+/// with two field-aware twists:
+/// - `id` and `*_id` fields are never rendered as timestamps, even when a
+///   numeric ID happens to fall in the millisecond range;
+/// - a timestamp whose companion flag `<field>_time` is `false` (ClickUp's
+///   `due_date_time` / `start_date_time`, meaning "date only") renders as a
+///   date without a time of day.
+pub fn flatten_field(item: &serde_json::Value, field: &str) -> String {
+    let value = item.get(field);
+    if field == "id" || field.ends_with("_id") {
+        return flatten_with(value, TsMode::Off);
+    }
+    let date_only = matches!(
+        item.get(format!("{field}_time")),
+        Some(serde_json::Value::Bool(false))
+    );
+    flatten_with(
+        value,
+        if date_only {
+            TsMode::DateOnly
+        } else {
+            TsMode::Auto
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TsMode {
+    /// Never treat the value as a timestamp.
+    Off,
+    /// Date, plus the time of day unless it is exactly local midnight.
+    Auto,
+    /// Date only.
+    DateOnly,
+}
+
+/// The value as Unix milliseconds, when it is a string or integer in the
+/// plausible ms-timestamp range (2001-09-09 .. 2286-11-20).
+fn as_ms_timestamp(value: &serde_json::Value) -> Option<i64> {
+    let ms = match value {
+        serde_json::Value::String(s) => s.parse::<i64>().ok()?,
+        serde_json::Value::Number(n) => n.as_i64()?,
+        _ => return None,
+    };
+    (ms > 1_000_000_000_000 && ms < 10_000_000_000_000).then_some(ms)
+}
+
+/// Render a Unix-ms timestamp in `tz`: `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD`
+/// when `date_only` is set or the time of day is exactly midnight.
+pub fn format_timestamp_ms(ms: i64, date_only: bool, tz: &jiff::tz::TimeZone) -> Option<String> {
+    let zdt = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned_datetime(tz.clone());
+    let midnight =
+        zdt.hour() == 0 && zdt.minute() == 0 && zdt.second() == 0 && zdt.subsec_nanosecond() == 0;
+    let fmt = if date_only || midnight {
+        "%Y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    Some(zdt.strftime(fmt).to_string())
+}
+
+/// The machine's local timezone (honours `TZ`), falling back to UTC.
+fn local_tz() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
 pub fn flatten_value(value: Option<&serde_json::Value>) -> String {
+    flatten_with(value, TsMode::Auto)
+}
+
+fn flatten_with(value: Option<&serde_json::Value>, ts: TsMode) -> String {
+    if ts != TsMode::Off {
+        if let Some(ms) = value.and_then(as_ms_timestamp) {
+            if let Some(s) = format_timestamp_ms(ms, ts == TsMode::DateOnly, &local_tz()) {
+                return s;
+            }
+        }
+    }
     match value {
         None | Some(serde_json::Value::Null) => "-".to_string(),
-        Some(serde_json::Value::String(s)) => {
-            // Try to parse as Unix millisecond timestamp
-            if let Ok(ms) = s.parse::<i64>() {
-                if ms > 1_000_000_000_000 && ms < 10_000_000_000_000 {
-                    if let Ok(ts) = jiff::Timestamp::from_millisecond(ms) {
-                        return ts.strftime("%Y-%m-%d").to_string();
-                    }
-                }
-            }
-            s.clone()
-        }
+        Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
         Some(serde_json::Value::Bool(b)) => b.to_string(),
         Some(serde_json::Value::Array(arr)) => {
