@@ -149,6 +149,24 @@ impl OutputConfig {
         self.print_items(std::slice::from_ref(item), default_fields, id_field);
     }
 
+    /// Print the invitee of a user/guest invite response (see
+    /// [`invited_user`]). When the invitee cannot be identified, print the
+    /// raw response under `--output json` and a plain note otherwise, rather
+    /// than another member's row (#174).
+    pub fn print_invited(
+        &self,
+        resp: &serde_json::Value,
+        wrapper_key: &str,
+        email: &str,
+        default_fields: &[&str],
+    ) {
+        match invited_user(resp, wrapper_key, email) {
+            Some(user) => self.print_single(&user, default_fields, "id"),
+            None if self.mode == "json" => print_json(resp),
+            None => self.print_message(&invite_unidentified_note(email)),
+        }
+    }
+
     pub fn print_message(&self, message: &str) {
         if results_suppressed() {
             return;
@@ -173,40 +191,56 @@ pub fn unwrap_key(resp: serde_json::Value, key: &str) -> serde_json::Value {
     }
 }
 
-/// Return the `user` object from a workspace member/guest response, so the
-/// `id`/`username`/`email`/`role` columns resolve (#174). Handles every
-/// shape the spec documents:
-///
-/// - `{member: {user: {...}}}` / `{guest: {user: {...}}}` (get, update,
-///   share/unshare) — unwrap `wrapper_key`, then `user`;
-/// - `{team: {members: [{user: {...}}, ...]}}` (user and guest invite) —
-///   pick the member whose email matches `email`, else the last member.
-///
-/// Anything else comes back unchanged.
-pub fn unwrap_member_user(
-    resp: serde_json::Value,
+/// Return the `user` object from a `{member: {user}}` / `{guest: {user}}`
+/// response (get, update, share/unshare), so the `id`/`username`/`email`/
+/// `role` columns resolve (#174): unwrap `wrapper_key`, then `user`. Any
+/// level that is missing is skipped.
+pub fn unwrap_member_user(resp: serde_json::Value, wrapper_key: &str) -> serde_json::Value {
+    unwrap_key(unwrap_key(resp, wrapper_key), "user")
+}
+
+/// The invited user in a user/guest invite response (#174). The spec
+/// returns the whole workspace, `{team: {members: [{user}, ...]}}`, so the
+/// invitee is the member whose email equals `email` (trimmed, compared
+/// case-insensitively). With no email match, a lone member is taken as the
+/// invitee; with several, `None`, since picking one would report an
+/// unrelated member. A `{wrapper_key: {user}}` response is unwrapped like
+/// [`unwrap_member_user`].
+pub fn invited_user(
+    resp: &serde_json::Value,
     wrapper_key: &str,
-    email: Option<&str>,
-) -> serde_json::Value {
+    email: &str,
+) -> Option<serde_json::Value> {
+    let want = email.trim().to_lowercase();
     if let Some(members) = resp
         .get("team")
         .and_then(|t| t.get("members"))
         .and_then(|m| m.as_array())
     {
-        let by_email = email.and_then(|e| {
-            members.iter().find(|m| {
-                m.get("user")
-                    .and_then(|u| u.get("email"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| v.eq_ignore_ascii_case(e))
-            })
+        let by_email = members.iter().find(|m| {
+            m.get("user")
+                .and_then(|u| u.get("email"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| v.trim().to_lowercase() == want)
         });
-        if let Some(member) = by_email.or_else(|| members.last()) {
-            return unwrap_key(member.clone(), "user");
-        }
-        return resp;
+        let member = match by_email {
+            Some(m) => m,
+            None if members.len() == 1 => &members[0],
+            None => return None,
+        };
+        return Some(unwrap_key(member.clone(), "user"));
     }
-    unwrap_key(unwrap_key(resp, wrapper_key), "user")
+    let user = unwrap_member_user(resp.clone(), wrapper_key);
+    (user.get("id").is_some() || user.get("email").is_some()).then_some(user)
+}
+
+/// Message shown when [`invited_user`] cannot pick the invitee out of the
+/// response.
+pub fn invite_unidentified_note(email: &str) -> String {
+    format!(
+        "Invited {}; could not identify the new member in the response",
+        email.trim()
+    )
 }
 
 /// Webhook objects report their state as `health.status`, not a top-level

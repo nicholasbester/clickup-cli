@@ -295,7 +295,9 @@ clickup-cli checklist update-item <ID> <ITEM_ID> [--name NAME] [--resolved[=true
 clickup-cli checklist delete-item <ID> <ITEM_ID>
 ```
 
-`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`.
+`add-item` prints the new item (`id`, `name`, `resolved`, `assignee`), so its `id` can go straight to `update-item` / `delete-item`. It is matched by name (exact, then trimmed), else the newest item; with nothing to match it prints a note (raw checklist under `--output json`).
+
+`guest invite` and `user invite` print the invited user. ClickUp's response lists every workspace member, so the invitee is the member with the invited email (or the only member); if none matches, a note is printed instead (the raw response under `--output json`).
 
 ---
 
@@ -531,7 +533,7 @@ clickup-cli doc edit-page <DOC_ID> <PAGE_ID> --content TEXT [--mode replace|appe
 clickup-cli doc embed-image <DOC_ID> <PAGE_ID> <FILE> [--via-task TASK_ID] [--alt TEXT] [--mode append|prepend]
 ```
 
-`doc pages` lists subpages too: the page tree is flattened depth-first, with a `parent_page_id` column. `doc list` / `get` / `create` show `public` (ClickUp has no `visibility` field on docs).
+`doc pages` lists subpages too: the page tree is flattened depth-first, with a `parent_page_id` column (also in `--output json`, which is a flat list without nested `pages`). Default columns are `id`, `name`, `parent_page_id`; `--content` adds `date_created` and `date_updated`. `doc list` / `get` / `create` show `public` (ClickUp has no `visibility` field on docs).
 
 `create`: `--parent-type` and `--parent-id` must be given together (the type is sent as its number: SPACE=4, FOLDER=5, LIST=6, EVERYTHING=7, WORKSPACE=12; the number itself is also accepted). `--visibility` is case-insensitive and sent uppercase. `pages` lists page metadata via `/page_listing`; `--content` switches to `/pages`, which returns page bodies. `--max-depth` applies to both.
 

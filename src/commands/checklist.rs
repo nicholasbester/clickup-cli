@@ -74,20 +74,20 @@ pub enum ChecklistCommands {
 
 /// Pick the item `add-item` just created out of the checklist ClickUp
 /// returns (the endpoint answers with the whole checklist, not the item,
-/// #174). Matches on `name`, preferring the newest `date_created` so an
-/// older item with the same text is not reported; nested `children` are
-/// searched too. `None` when no item matches.
+/// #174). Every item, nested `children` included, is a candidate. Tried in
+/// order: exact `name` match, then a match after trimming whitespace (ClickUp
+/// may normalise the text), then any item. Within a stage the newest
+/// `date_created` wins, so an older item with the same text is not
+/// reported. `None` only when the checklist has no items.
 pub(crate) fn find_added_item(
     checklist: &serde_json::Value,
     name: &str,
 ) -> Option<serde_json::Value> {
-    fn walk<'a>(items: &'a [serde_json::Value], name: &str, out: &mut Vec<&'a serde_json::Value>) {
+    fn walk<'a>(items: &'a [serde_json::Value], out: &mut Vec<&'a serde_json::Value>) {
         for item in items {
-            if item.get("name").and_then(|v| v.as_str()) == Some(name) {
-                out.push(item);
-            }
+            out.push(item);
             if let Some(children) = item.get("children").and_then(|c| c.as_array()) {
-                walk(children, name, out);
+                walk(children, out);
             }
         }
     }
@@ -98,11 +98,34 @@ pub(crate) fn find_added_item(
             _ => 0,
         }
     };
-    let items = checklist.get("items")?.as_array()?;
-    let mut matches = Vec::new();
-    walk(items, name, &mut matches);
-    // max_by_key keeps the last of equal keys, i.e. the later item.
-    matches.into_iter().max_by_key(|i| created(i)).cloned()
+    let item_name = |item: &serde_json::Value| -> String {
+        item.get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut all = Vec::new();
+    walk(checklist.get("items")?.as_array()?, &mut all);
+    let newest = |pred: &dyn Fn(&serde_json::Value) -> bool| {
+        all.iter()
+            .copied()
+            .filter(|i| pred(i))
+            // max_by_key keeps the last of equal keys, i.e. the later item.
+            .max_by_key(|i| created(i))
+            .cloned()
+    };
+    newest(&|i| item_name(i) == name)
+        .or_else(|| newest(&|i| item_name(i).trim() == name.trim()))
+        .or_else(|| newest(&|_| true))
+}
+
+/// Message shown when `add-item` cannot find any item in the returned
+/// checklist.
+pub(crate) fn added_item_missing_note(checklist_id: &str, name: &str) -> String {
+    format!(
+        "Added item '{}' to checklist {}; could not identify it in the response",
+        name, checklist_id
+    )
 }
 
 pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliError> {
@@ -160,7 +183,8 @@ pub async fn execute(command: ChecklistCommands, cli: &Cli) -> Result<(), CliErr
                 Some(item) => {
                     output.print_single(&item, &["id", "name", "resolved", "assignee"], "id")
                 }
-                None => output.print_single(&checklist, &["id", "name"], "id"),
+                None if output.mode == "json" => crate::output::print_json(&checklist),
+                None => output.print_message(&added_item_missing_note(&id, &name)),
             }
             Ok(())
         }

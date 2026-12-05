@@ -162,13 +162,16 @@ pub(crate) fn validate_doc_parent(parent: &serde_json::Value) -> Result<serde_js
 
 const DOC_FIELDS: &[&str] = &["id", "name", "public", "date_created"];
 const PAGE_FIELDS: &[&str] = &["id", "name", "date_created", "date_updated"];
-const PAGE_LIST_FIELDS: &[&str] = &[
+/// `doc pages --content` columns (`/pages` carries the dates).
+const PAGE_CONTENT_FIELDS: &[&str] = &[
     "id",
     "name",
     "parent_page_id",
     "date_created",
     "date_updated",
 ];
+/// `doc pages` columns: `/page_listing` returns no dates.
+const PAGE_LISTING_FIELDS: &[&str] = &["id", "name", "parent_page_id"];
 
 /// Flatten a doc's page tree (`/pages` and `/page_listing` nest subpages
 /// under each page's `pages` array) into one depth-first list, so subpage
@@ -286,7 +289,12 @@ pub async fn execute(command: DocCommands, cli: &Cli) -> Result<(), CliError> {
             if let Some(limit) = cli.limit {
                 pages.truncate(limit);
             }
-            output.print_items(&pages, PAGE_LIST_FIELDS, "id");
+            let fields = if content {
+                PAGE_CONTENT_FIELDS
+            } else {
+                PAGE_LISTING_FIELDS
+            };
+            output.print_items(&pages, fields, "id");
             Ok(())
         }
         DocCommands::AddPage {

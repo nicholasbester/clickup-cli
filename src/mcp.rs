@@ -289,7 +289,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_task_get",
-            "description": "Fetch the full object for a single ClickUp task — name, description, status, assignees, tags, custom fields, checklists, due date, time estimates, dependencies, and more. Returns the task object. Includes the task's custom_id when one is set. Use clickup_task_list or clickup_task_search to find a task_id.",
+            "description": "Fetch a single ClickUp task as a compact object: id, custom_id (when set), name, status, priority, assignees, due_date, time_estimate (ms, when set), description, parent (when set), tags (names), checklists (with item ids), custom_fields that hold a value (users/tasks/attachments compacted, drop_down/labels as option names), and subtasks when include_subtasks is true. Use clickup_task_list or clickup_task_search to find a task_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -666,7 +666,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_doc_pages",
-            "description": "List the pages inside a ClickUp doc, including any nested subpages. Returns an array of page objects (id, name, sub_title, parent_page_id, and optionally content). Pages are ordered by their tree position.",
+            "description": "List the pages inside a ClickUp doc, including any nested subpages. Returns a flat array of page objects (id, name, parent_page_id for subpages, and content when content is true), in depth-first tree order.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1440,7 +1440,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_get",
-            "description": "Fetch the profile of a specific member of a ClickUp workspace — username, email, color, profile picture, role. Returns the user object. Use clickup_member_list for task/list members; use clickup_whoami for the authenticated user.",
+            "description": "Fetch a specific member of a ClickUp workspace. Returns id, username, email, role, and custom_role when set. Use clickup_member_list for task/list members; use clickup_whoami for the authenticated user.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1627,7 +1627,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_guest_get",
-            "description": "Fetch the profile of a specific guest user in a ClickUp workspace — email, permissions (can_edit_tags, can_see_time_spent, can_create_views), and shared items. Guests are external collaborators with limited access. Requires Enterprise plan. Returns the guest object.",
+            "description": "Fetch a specific guest user in a ClickUp workspace. Guests are external collaborators with limited access. Requires Enterprise plan. Returns the guest's user fields: id, username, email, role, and custom_role when set.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2004,7 +2004,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_guest_invite",
-            "description": "Invite a new external guest user to a ClickUp workspace by email. Guests have limited access and don't consume paid member seats (they use guest seats). The invitation email is sent automatically; the guest must accept before they can log in. Share specific items with them via clickup_guest_share_task / _share_list / _share_folder. Requires Enterprise plan. Returns the created guest object including its new id.",
+            "description": "Invite a new external guest user to a ClickUp workspace by email. Guests have limited access and don't consume paid member seats (they use guest seats). The invitation email is sent automatically; the guest must accept before they can log in. Share specific items with them via clickup_guest_share_task / _share_list / _share_folder. Requires Enterprise plan. Returns the invited user (id, username, email, role, custom_role when set), or {invited, note} when the invitee cannot be identified in ClickUp's response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2123,7 +2123,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "clickup_user_invite",
-            "description": "Invite a new paid member to a ClickUp workspace by email. Consumes a member seat (see clickup_workspace_seats for availability). For external collaborators who shouldn't have full access, use clickup_guest_invite instead. Returns the created user object.",
+            "description": "Invite a new paid member to a ClickUp workspace by email. Consumes a member seat (see clickup_workspace_seats for availability). For external collaborators who shouldn't have full access, use clickup_guest_invite instead. Returns the invited user (id, username, email, role, custom_role when set), or {invited, note} when the invitee cannot be identified in ClickUp's response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2583,13 +2583,80 @@ fn task_get_extras(task: &Value, out: &mut serde_json::Map<String, Value>, subta
                     "id": flatten_value(f.get("id")),
                     "name": flatten_value(f.get("name")),
                     "type": flatten_value(f.get("type")),
-                    "value": value,
+                    "value": compact_field_value(f, value),
                 }))
             })
             .collect();
         if !set.is_empty() {
             out.insert("custom_fields".into(), Value::Array(set));
         }
+    }
+
+    /// Shrink a custom field value for `clickup_task_get`: drop_down and
+    /// labels values become option names (raw value when no option
+    /// matches); arrays of users/tasks/attachments keep only identifying
+    /// keys. Anything else is returned as-is.
+    fn compact_field_value(field: &Value, value: &Value) -> Value {
+        let options = field
+            .get("type_config")
+            .and_then(|c| c.get("options"))
+            .and_then(|o| o.as_array());
+        let option_name = |v: &Value| -> Option<Value> {
+            options?
+                .iter()
+                .find(|o| {
+                    o.get("id") == Some(v)
+                        || (v.is_number()
+                            && o.get("orderindex").and_then(|i| i.as_i64()) == v.as_i64())
+                })
+                .and_then(|o| o.get("name").or_else(|| o.get("label")))
+                .cloned()
+        };
+        match field.get("type").and_then(|t| t.as_str()) {
+            Some("drop_down") => return option_name(value).unwrap_or_else(|| value.clone()),
+            Some("labels") => {
+                if let Some(ids) = value.as_array() {
+                    return Value::Array(
+                        ids.iter()
+                            .map(|v| option_name(v).unwrap_or_else(|| v.clone()))
+                            .collect(),
+                    );
+                }
+                return value.clone();
+            }
+            _ => {}
+        }
+        let Some(list) = value.as_array() else {
+            return value.clone();
+        };
+        let pick = |obj: &Value, keys: &[&str]| -> Value {
+            let mut m = serde_json::Map::new();
+            for k in keys {
+                if let Some(v) = obj.get(*k) {
+                    m.insert((*k).to_string(), v.clone());
+                }
+            }
+            Value::Object(m)
+        };
+        Value::Array(
+            list.iter()
+                .map(|item| {
+                    if !item.is_object() {
+                        item.clone()
+                    } else if item.get("username").is_some() {
+                        pick(item, &["id", "username"])
+                    } else if item.get("name").is_some() {
+                        // Task relationships ({id, name, status, url, ...}).
+                        pick(item, &["id", "name"])
+                    } else if item.get("url").is_some() || item.get("title").is_some() {
+                        // Attachments ({id, title, url, thumbnail_*, ...}).
+                        pick(item, &["id", "title", "url"])
+                    } else {
+                        item.clone()
+                    }
+                })
+                .collect(),
+        )
     }
 
     if subtasks {
@@ -2885,6 +2952,7 @@ async fn dispatch_tool(
                 "priority",
                 "assignees",
                 "due_date",
+                "time_estimate?",
                 "description",
                 "parent?",
             ];
@@ -4754,7 +4822,9 @@ async fn dispatch_tool(
                     &[item],
                     &["id", "name", "resolved", "assignee"],
                 )),
-                None => Ok(compact_items(&[checklist], &["id", "name"])),
+                None => Ok(json!({
+                    "message": crate::commands::checklist::added_item_missing_note(checklist_id, name),
+                })),
             }
         }
 
@@ -4819,7 +4889,7 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/user/{}", team_id, user_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let user = crate::output::unwrap_member_user(resp, "member", None);
+            let user = crate::output::unwrap_member_user(resp, "member");
             Ok(compact_items(
                 &[user],
                 &["id", "username", "email", "role", "custom_role?"],
@@ -5058,7 +5128,7 @@ async fn dispatch_tool(
                 .get(&format!("/v2/team/{}/guest/{}", team_id, guest_id))
                 .await
                 .map_err(|e| e.to_string())?;
-            let user = crate::output::unwrap_member_user(resp, "guest", None);
+            let user = crate::output::unwrap_member_user(resp, "guest");
             Ok(compact_items(
                 &[user],
                 &["id", "username", "email", "role", "custom_role?"],
@@ -5740,8 +5810,16 @@ async fn dispatch_tool(
                 .await
                 .map_err(|e| e.to_string())?;
             // Spec: invite answers `{team: {members: [{user}]}}` (#174).
-            let user = crate::output::unwrap_member_user(resp, "guest", Some(email));
-            Ok(compact_items(&[user], &["id", "email"]))
+            match crate::output::invited_user(&resp, "guest", email) {
+                Some(user) => Ok(compact_items(
+                    &[user],
+                    &["id", "username", "email", "role", "custom_role?"],
+                )),
+                None => Ok(json!({
+                    "invited": email,
+                    "note": crate::output::invite_unidentified_note(email),
+                })),
+            }
         }
 
         "clickup_guest_update" => {
@@ -5916,8 +5994,16 @@ async fn dispatch_tool(
                 .await
                 .map_err(|e| e.to_string())?;
             // Spec: invite answers `{team: {members: [{user}]}}` (#174).
-            let user = crate::output::unwrap_member_user(resp, "member", Some(email));
-            Ok(compact_items(&[user], &["id", "username", "email"]))
+            match crate::output::invited_user(&resp, "member", email) {
+                Some(user) => Ok(compact_items(
+                    &[user],
+                    &["id", "username", "email", "role", "custom_role?"],
+                )),
+                None => Ok(json!({
+                    "invited": email,
+                    "note": crate::output::invite_unidentified_note(email),
+                })),
+            }
         }
 
         "clickup_user_update" => {

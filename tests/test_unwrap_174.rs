@@ -309,9 +309,9 @@ async fn workspace_plan_reads_integer_plan_id_and_name() {
 
 fn checklist_reply() -> Value {
     json!({"checklist": {"id": "cl1", "name": "Release", "items": [
+        {"id": "new", "name": "Ship", "resolved": false, "date_created": "1567711599999", "children": []},
         {"id": "old", "name": "Ship", "resolved": true, "date_created": "1567711566859", "children": []},
-        {"id": "other", "name": "Test", "resolved": false, "date_created": "1567711566900", "children": []},
-        {"id": "new", "name": "Ship", "resolved": false, "date_created": "1567711599999", "children": []}
+        {"id": "other", "name": "Test", "resolved": false, "date_created": "1567711700000", "children": []}
     ]}})
 }
 
@@ -398,6 +398,29 @@ async fn doc_pages_lists_subpages() {
 }
 
 #[tokio::test]
+async fn doc_pages_listing_columns_have_no_dates() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "GET",
+        "/v3/workspaces/9001/docs/d1/page_listing",
+        page_tree(),
+    )
+    .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &["--output", "csv", "doc", "pages", "d1"],
+    );
+    assert_eq!(
+        out.lines().next(),
+        Some("id,name,parent_page_id"),
+        "got: {out}"
+    );
+}
+
+#[tokio::test]
 async fn mcp_doc_pages_lists_subpages_with_content() {
     let dir = TempDir::new().unwrap();
     let server = MockServer::start().await;
@@ -442,8 +465,24 @@ async fn mcp_task_get_keeps_subtasks_checklists_fields_tags_parent() {
             ]}],
             "custom_fields": [
                 {"id": "f1", "name": "Estimate", "type": "number", "value": "5"},
-                {"id": "f2", "name": "Unset", "type": "text"}
+                {"id": "f2", "name": "Unset", "type": "text"},
+                {"id": "f3", "name": "Stage", "type": "drop_down", "value": 1,
+                 "type_config": {"options": [
+                     {"id": "o0", "name": "Draft", "orderindex": 0},
+                     {"id": "o1", "name": "Review", "orderindex": 1}]}},
+                {"id": "f4", "name": "Areas", "type": "labels", "value": ["l2", "gone"],
+                 "type_config": {"options": [
+                     {"id": "l1", "label": "API"}, {"id": "l2", "label": "UI"}]}},
+                {"id": "f5", "name": "Owners", "type": "users", "value": [
+                    {"id": 183, "username": "Ada", "email": "ada@example.com", "color": "#000",
+                     "initials": "A", "profilePicture": null}]},
+                {"id": "f6", "name": "Related", "type": "tasks", "value": [
+                    {"id": "t9", "name": "Other task", "status": "open", "url": "https://example.com/t9"}]},
+                {"id": "f7", "name": "Files", "type": "attachment", "value": [
+                    {"id": "a1", "title": "spec.pdf", "url": "https://example.com/a1",
+                     "thumbnail_small": "https://example.com/a1s", "extension": "pdf"}]}
             ],
+            "time_estimate": 3600000,
             "subtasks": [{"id": "s1", "name": "Sub", "status": {"status": "done"}, "assignees": []}]
         }),
     )
@@ -467,8 +506,19 @@ async fn mcp_task_get_keeps_subtasks_checklists_fields_tags_parent() {
     );
     assert_eq!(
         task["custom_fields"],
-        json!([{"id": "f1", "name": "Estimate", "type": "number", "value": "5"}])
+        json!([
+            {"id": "f1", "name": "Estimate", "type": "number", "value": "5"},
+            {"id": "f3", "name": "Stage", "type": "drop_down", "value": "Review"},
+            {"id": "f4", "name": "Areas", "type": "labels", "value": ["UI", "gone"]},
+            {"id": "f5", "name": "Owners", "type": "users",
+             "value": [{"id": 183, "username": "Ada"}]},
+            {"id": "f6", "name": "Related", "type": "tasks",
+             "value": [{"id": "t9", "name": "Other task"}]},
+            {"id": "f7", "name": "Files", "type": "attachment",
+             "value": [{"id": "a1", "title": "spec.pdf", "url": "https://example.com/a1"}]}
+        ])
     );
+    assert_eq!(task["time_estimate"], "3600000");
     assert_eq!(task["subtasks"][0]["id"], "s1");
     assert_eq!(task["subtasks"][0]["status"], "done");
 }
@@ -529,4 +579,220 @@ async fn role_list_shows_inherited_role() {
     let out = run(dir.path(), &server, &["--output", "csv", "role", "list"]);
     assert!(out.contains("id,name,inherited_role"), "got: {out}");
     assert!(out.contains("4547089,guest custom,4"), "got: {out}");
+}
+
+// ── round 1 review: no guessing ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn invite_without_email_match_does_not_report_another_member() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    // Three members, none with the invited email.
+    Mock::given(method("POST"))
+        .and(path("/v2/team/9001/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(invite_reply("someone@example.com")))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/team/9001/guest"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(invite_reply("someone@example.com")))
+        .mount(&server)
+        .await;
+
+    for cmd in ["user", "guest"] {
+        let out = run(
+            dir.path(),
+            &server,
+            &[
+                "--output",
+                "csv",
+                cmd,
+                "invite",
+                "--email",
+                "new@example.com",
+            ],
+        );
+        assert!(
+            out.contains("Invited new@example.com; could not identify the new member"),
+            "{cmd}: {out}"
+        );
+        for id in ["183", "184", "185"] {
+            assert!(!out.contains(id), "{cmd} reported member {id}: {out}");
+        }
+
+        let raw = run(
+            dir.path(),
+            &server,
+            &[
+                "--output",
+                "json",
+                cmd,
+                "invite",
+                "--email",
+                "new@example.com",
+            ],
+        );
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["team"]["members"].as_array().unwrap().len(), 3);
+    }
+
+    for tool in ["clickup_user_invite", "clickup_guest_invite"] {
+        let got = mcp_call(
+            dir.path(),
+            &server,
+            tool,
+            json!({"email": "new@example.com"}),
+        );
+        assert_eq!(got["invited"], "new@example.com", "{tool}: {got}");
+        assert!(got["note"].as_str().unwrap().contains("could not identify"));
+        assert!(
+            got.get("id").is_none() && got.get(0).is_none(),
+            "{tool}: {got}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invite_matches_trimmed_email_and_projects_full_user() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/team/9001/user",
+        json!({"team": {"members": [
+            {"user": {"id": 183, "email": "owner@example.com", "role": 1}},
+            {"user": {"id": 184, "username": "New", "email": " New@Example.com ", "role": 3,
+                      "custom_role": {"id": 998877, "name": "member custom"}}},
+            {"user": {"id": 185, "email": "other@example.com", "role": 3}}
+        ]}}),
+    )
+    .await;
+    let got = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_user_invite",
+        json!({"email": "new@example.com "}),
+    );
+    assert_eq!(
+        got,
+        json!([{"id": "184", "username": "New", "email": " New@Example.com ",
+                "role": "3", "custom_role": "member custom"}])
+    );
+}
+
+#[tokio::test]
+async fn invite_single_member_is_the_invitee() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/team/9001/guest",
+        json!({"team": {"members": [{"user": {"id": 184, "email": "alias@example.com", "role": 4}}]}}),
+    )
+    .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &[
+            "--output",
+            "csv",
+            "guest",
+            "invite",
+            "--email",
+            "guest@example.com",
+        ],
+    );
+    assert!(out.contains("184,-,alias@example.com,4"), "got: {out}");
+}
+
+#[tokio::test]
+async fn checklist_add_item_matches_trimmed_name() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "items": [
+            {"id": "d1", "name": "Deploy", "date_created": "1567711500000"},
+            {"id": "newest", "name": "Unrelated", "date_created": "1567711999999"}
+        ]}}),
+    )
+    .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &["-q", "checklist", "add-item", "cl1", "--name", "  Deploy "],
+    );
+    assert_eq!(out.trim(), "d1");
+}
+
+#[tokio::test]
+async fn mcp_checklist_add_item_falls_back_to_newest_nested_item() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/checklist/cl1/checklist_item",
+        json!({"checklist": {"id": "cl1", "name": "Release", "items": [
+            {"id": "a", "name": "First", "date_created": "1567711500000", "children": [
+                {"id": "child", "name": "Renamed by server", "date_created": "1567711999999"}
+            ]},
+            {"id": "b", "name": "Second", "date_created": "1567711600000"}
+        ]}}),
+    )
+    .await;
+    let got = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_checklist_add_item",
+        json!({"checklist_id": "cl1", "name": "Ship it"}),
+    );
+    assert_eq!(got[0]["id"], "child");
+}
+
+#[tokio::test]
+async fn checklist_add_item_with_no_items_never_reports_the_checklist() {
+    let dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/checklist/cl1/checklist_item"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"checklist": {"id": "cl1", "name": "Release", "items": []}})),
+        )
+        .mount(&server)
+        .await;
+    let out = run(
+        dir.path(),
+        &server,
+        &[
+            "--output",
+            "csv",
+            "checklist",
+            "add-item",
+            "cl1",
+            "--name",
+            "Ship",
+        ],
+    );
+    assert!(out.contains("could not identify it"), "got: {out}");
+    assert!(!out.contains("Release"), "got: {out}");
+
+    let got = mcp_call(
+        dir.path(),
+        &server,
+        "clickup_checklist_add_item",
+        json!({"checklist_id": "cl1", "name": "Ship"}),
+    );
+    assert!(
+        got["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not identify it"),
+        "{got}"
+    );
 }

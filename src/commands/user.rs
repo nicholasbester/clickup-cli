@@ -71,8 +71,7 @@ pub async fn execute(command: UserCommands, cli: &Cli) -> Result<(), CliError> {
                 .post(&format!("/v2/team/{}/user", ws_id), &body)
                 .await?;
             // Spec: invite answers `{team: {members: [{user}]}}` (#174).
-            let user = crate::output::unwrap_member_user(resp, "member", Some(&email));
-            output.print_single(&user, USER_FIELDS, "id");
+            output.print_invited(&resp, "member", &email, USER_FIELDS);
             Ok(())
         }
         UserCommands::Get { id } => {

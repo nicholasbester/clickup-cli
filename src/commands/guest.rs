@@ -135,8 +135,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                 .post(&format!("/v2/team/{}/guest", team_id), &body)
                 .await?;
             // Spec: invite answers `{team: {members: [{user}]}}` (#174).
-            let guest = crate::output::unwrap_member_user(resp, "guest", Some(&email));
-            output.print_single(&guest, GUEST_FIELDS, "id");
+            output.print_invited(&resp, "guest", &email, GUEST_FIELDS);
             Ok(())
         }
         GuestCommands::Get { id } => {
@@ -144,7 +143,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .get(&format!("/v2/team/{}/guest/{}", team_id, id))
                 .await?;
-            let guest = crate::output::unwrap_member_user(resp, "guest", None);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -175,7 +174,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &serde_json::Value::Object(body),
                 )
                 .await?;
-            let guest = crate::output::unwrap_member_user(resp, "guest", None);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -196,7 +195,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/task/{}/guest/{}", task_id, guest_id), &body)
                 .await?;
-            let guest = crate::output::unwrap_member_user(resp, "guest", None);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -219,7 +218,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
             let resp = client
                 .post(&format!("/v2/list/{}/guest/{}", list_id, guest_id), &body)
                 .await?;
-            let guest = crate::output::unwrap_member_user(resp, "guest", None);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
@@ -245,7 +244,7 @@ pub async fn execute(command: GuestCommands, cli: &Cli) -> Result<(), CliError> 
                     &body,
                 )
                 .await?;
-            let guest = crate::output::unwrap_member_user(resp, "guest", None);
+            let guest = crate::output::unwrap_member_user(resp, "guest");
             output.print_single(&guest, GUEST_FIELDS, "id");
             Ok(())
         }
