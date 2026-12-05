@@ -105,6 +105,13 @@ pub fn git_in(dir: &Path) -> std::process::Command {
     for var in GIT_ENV_VARS {
         cmd.env_remove(var);
     }
+    // Keep the developer's own git config (signing, hooks, templates) out of
+    // the scratch repo: no global or system config, and never sign commits.
+    cmd.env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join(".gitconfig-none"))
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
     cmd
 }
 
