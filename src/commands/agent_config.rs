@@ -57,7 +57,8 @@ enum McpEntryOutcome {
 
 /// True when an existing `clickup-cli` entry runs the binary directly:
 /// its `command` basename (minus any `.exe`) is `clickup-cli` or `clkup`
-/// and its `args` start with `mcp serve`. Only such an entry gets its
+/// and its `args` contain `mcp` immediately followed by `serve` (global
+/// flags such as `--read-only` may come first). Only such an entry gets its
 /// `command` repointed; wrappers and remote servers are left alone.
 fn is_native_clickup_entry(entry: &serde_json::Map<String, serde_json::Value>) -> bool {
     let Some(command) = entry.get("command").and_then(|c| c.as_str()) else {
@@ -69,11 +70,13 @@ fn is_native_clickup_entry(entry: &serde_json::Map<String, serde_json::Value>) -
     if base != "clickup-cli" && base != "clkup" {
         return false;
     }
-    let args = entry.get("args").and_then(|a| a.as_array());
-    matches!(
-        args.map(|a| a.iter().take(2).map(|v| v.as_str()).collect::<Vec<_>>()),
-        Some(ref v) if v.as_slice() == [Some("mcp"), Some("serve")]
-    )
+    entry
+        .get("args")
+        .and_then(|a| a.as_array())
+        .is_some_and(|args| {
+            args.windows(2)
+                .any(|w| w[0].as_str() == Some("mcp") && w[1].as_str() == Some("serve"))
+        })
 }
 
 /// Add the clickup-cli server entry to the contents of an existing
@@ -253,7 +256,14 @@ fn write_mcp_json(plan: &McpPlan) -> Result<(), CliError> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+                // Replacing a file: 0600 until the original's permissions
+                // are copied over. A new file: 0666 so the umask applies,
+                // as for any normally created file.
+                opts.mode(if plan.permissions.is_some() {
+                    0o600
+                } else {
+                    0o666
+                });
             }
             match opts.open(&tmp) {
                 Ok(f) => {
@@ -273,17 +283,8 @@ fn write_mcp_json(plan: &McpPlan) -> Result<(), CliError> {
         file.write_all(plan.contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        match &plan.permissions {
-            Some(p) => std::fs::set_permissions(&tmp, p.clone())?,
-            // A new .mcp.json holds no secrets: make it readable like a
-            // normally created file rather than 0600.
-            #[cfg(unix)]
-            None => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?
-            }
-            #[cfg(not(unix))]
-            None => {}
+        if let Some(p) = &plan.permissions {
+            std::fs::set_permissions(&tmp, p.clone())?;
         }
         std::fs::rename(&tmp, &plan.target)
     })();
@@ -382,7 +383,8 @@ pub async fn execute(command: AgentConfigCommands, cli: &Cli) -> Result<(), CliE
                 match plan.outcome {
                     Some(McpEntryOutcome::LeftUnchanged) => eprintln!(
                         "MCP config not changed: .mcp.json (existing clickup-cli entry left \
-                         unchanged (not a direct clickup-cli command))"
+                         unchanged (not recognised as `clickup-cli mcp serve`; edit it by hand \
+                         if needed))"
                     ),
                     None => eprintln!("MCP config created: .mcp.json"),
                     Some(McpEntryOutcome::Added) => {

@@ -552,7 +552,8 @@ fn assert_entry_left_unchanged(original: &str) {
     assert!(out.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains(
-            "existing clickup-cli entry left unchanged (not a direct clickup-cli command)"
+            "existing clickup-cli entry left unchanged (not recognised as `clickup-cli mcp serve`; \
+             edit it by hand if needed)"
         ),
         "stderr: {stderr}"
     );
@@ -654,4 +655,53 @@ async fn no_mention_warning_for_lone_and_doubled_at_signs() {
         "meet @ 5pm, ping @@ later",
     ])
     .await;
+}
+
+// ---------- round 4: flags before mcp serve, umask for new files ----------
+
+#[test]
+fn init_mcp_repoints_a_native_entry_with_global_flags_before_mcp_serve() {
+    let dir = TempDir::new().unwrap();
+    let mcp_path = dir.path().join(".mcp.json");
+    std::fs::write(
+        &mcp_path,
+        r#"{"mcpServers": {"clickup-cli": {"command": "/old/bin/clickup-cli", "args": ["--read-only", "mcp", "serve"]}}}"#,
+    )
+    .unwrap();
+
+    let out = init_mcp(dir.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("command updated"), "stderr: {stderr}");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+    let entry = &v["mcpServers"]["clickup-cli"];
+    assert_ne!(entry["command"], json!("/old/bin/clickup-cli"), "{v}");
+    assert_eq!(entry["args"], json!(["--read-only", "mcp", "serve"]), "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn init_mcp_new_file_respects_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let bin = assert_cmd::cargo::cargo_bin("clickup-cli");
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 027 && exec \"$0\" agent-config init --mcp")
+        .arg(&bin)
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+        .env_remove("CLICKUP_TOKEN")
+        .env_remove("CLICKUP_WORKSPACE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    let mode = std::fs::metadata(dir.path().join(".mcp.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640, "mode {mode:o}");
 }
