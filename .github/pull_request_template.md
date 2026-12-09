@@ -18,9 +18,8 @@ Fixes #
 
 ## Testing
 
-- [ ] `cargo test` passes
-- [ ] `cargo fmt --all --check` passes
-- [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes
+- [ ] The local checks in CONTRIBUTING.md pass (`cargo fmt`, `cargo clippy`, `cargo test --locked`, the no-default-features run, and the npm test if `npm/` changed)
+- [ ] New or changed commands: MCP tool, docs (`README.md`, `docs/commands.md`, `docs/mcp.md`, `CLAUDE.md`, agent reference, tool count) and `CHANGELOG.md` updated, or not applicable
 - [ ] Manually verified (explain how):
 
 ## Notes

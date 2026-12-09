@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Started by sync-changelog.yml on its bot PR branch: PRs opened with
+  # GITHUB_TOKEN don't trigger pull_request runs.
+  workflow_dispatch:
 
 permissions:
   contents: read
