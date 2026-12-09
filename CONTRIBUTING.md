@@ -73,7 +73,7 @@ A local ClickUp token is useful for manual testing but not required for tests â€
 | `msrv` | build on the minimum supported Rust version |
 | `coverage` | test coverage report |
 
-Two more run only when relevant files change: `check` from the cargo-deny workflow (licenses and RustSec advisories, when `Cargo.toml`, `Cargo.lock` or `deny.toml` change) and `docker build` (Alpine smoke test, when sources or the Dockerfile change). When they run, they should pass too.
+Two more run only when relevant files change: `check` from the cargo-deny workflow (licenses and RustSec advisories, when `Cargo.toml`, `Cargo.lock` or `deny.toml` change) and `docker build` (Alpine smoke test, when `src/`, `Cargo.toml`, `Cargo.lock`, the Dockerfile or `.dockerignore` change). When they run, they should pass too.
 
 If this is your first contribution, CI on your PR waits until a maintainer approves the workflow run. That's a GitHub safeguard for forks, not a sign anything is wrong.
 
@@ -86,7 +86,7 @@ For my own reference â€” this section is internal. Contributors don't cut releas
    2. Bump `npm/package.json` version (keep in sync)
    3. Update `CHANGELOG.md` with a new `## [X.Y.Z] - YYYY-MM-DD` section and footer compare link
    4. `cargo build` (regenerates `Cargo.lock`)
-   5. `cargo test` (sanity)
+   5. `cargo test --locked` (sanity)
    6. Commit as `release: vX.Y.Z`
 2. Open a PR titled `release: vX.Y.Z` and squash-merge it once CI is green.
 3. Tag the PR's merge commit (not the tip of `main`: the docs-sync commit usually lands on top within a minute): `git fetch origin && git tag -a vX.Y.Z "$(gh pr view <PR> --json mergeCommit -q .mergeCommit.oid)" -m "vX.Y.Z"`.
