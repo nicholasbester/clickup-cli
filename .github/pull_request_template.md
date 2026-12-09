@@ -20,7 +20,8 @@ Fixes #
 
 - [ ] `cargo test` passes
 - [ ] `cargo fmt --all --check` passes
-- [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes
+- [ ] `cargo clippy --locked --all-targets --all-features -- -D warnings` passes
+- [ ] New or changed commands: MCP tool, docs (`README.md`, `docs/commands.md`, `CLAUDE.md`, agent reference) and `CHANGELOG.md` updated, or not applicable
 - [ ] Manually verified (explain how):
 
 ## Notes
