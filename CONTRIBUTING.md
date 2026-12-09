@@ -18,7 +18,11 @@ Thanks for taking the time to contribute. This is a mostly-solo project, so the 
    ```bash
    cargo fmt --all --check
    cargo clippy --locked --all-targets --all-features -- -D warnings
-   cargo test
+   cargo test --locked
+   # auth/config without the OS keyring feature
+   cargo test --locked --no-default-features --lib --test test_auth_cli --test test_auth_storage --test test_config
+   # only if you touched npm/
+   node --test npm/test/install.test.js
    ```
 
 4. Push to your fork and open a pull request against `main`. Fill in the PR template and link the issue (`Fixes #123`).
@@ -54,7 +58,7 @@ A local ClickUp token is useful for manual testing but not required for tests â€
 - **Keep changes focused.** One logical change per PR. Refactors go in separate PRs from feature work.
 - **Tests required for behavior changes.** Existing patterns live in `tests/test_*.rs`; mirror them.
 - **Spawn the binary through `tests/common`.** Add `mod common;` to the test file and build the command with `common::clickup_in(dir)` (you own the `TempDir`), `common::clickup()` (it owns one; use `.dir()` for its path), `common::bin("clkup")`, `common::std_command_in` for a `std::process::Command` (e.g. a pty), or `common::shell_in` for a shell that runs the binary. Use `common::git_in` to build a test repository. Each sets `HOME`, `XDG_CONFIG_HOME` and `APPDATA` to the temp dir, runs in it, and removes every `CLICKUP_*` variable and the `GIT_*` variables that redirect git; add back only what the test needs (`CLICKUP_API_URL`, `CLICKUP_TOKEN`, `CLICKUP_CONFIG`, ...). On Windows `dirs::config_dir()` ignores `APPDATA`, so a test that writes or reads the global config must set `CLICKUP_CONFIG` or be `#[cfg(unix)]`. `tests/test_env_isolation_196.rs` fails on a direct `cargo_bin` / `CARGO_BIN_EXE_*` / `bin_path` / `target/debug` spawn outside `tests/common`, on a new `CLICKUP_*` variable missing from `common::CLICKUP_ENV_VARS`, and when a `.clickup.toml` sits above the system temp dir.
-- **Keep the CLI and MCP in step.** A new or changed command usually needs the matching MCP tool in `src/mcp.rs`, plus the docs that describe it: `README.md`, `docs/commands.md`, `CLAUDE.md` and the agent reference in `src/commands/agent_config.rs`. Add a `CHANGELOG.md` entry under `[Unreleased]`.
+- **Keep the CLI and MCP in step.** A new or changed command usually needs the matching MCP tool in `src/mcp.rs`, plus the docs that describe it: `README.md`, `docs/commands.md`, `docs/mcp.md`, `CLAUDE.md` and the agent reference in `src/commands/agent_config.rs`. Adding or removing an MCP tool also changes the tool count those files quote. The agent block in `CLAUDE.md` must match `cargo run -- agent-config show` exactly (`tests/test_agent_reference_178.rs` checks it). Add a `CHANGELOG.md` entry under `[Unreleased]`.
 - **No unrelated formatting or dependency bumps.** Dependabot handles deps; `cargo fmt` on touched lines only.
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `docs:`, `ci:`, `refactor:`, `test:`). Subject under ~70 chars.
 
@@ -69,7 +73,7 @@ A local ClickUp token is useful for manual testing but not required for tests â€
 | `msrv` | build on the minimum supported Rust version |
 | `coverage` | test coverage report |
 
-Two more run only when relevant files change: `cargo-deny` (licenses and RustSec advisories, when `Cargo.toml`, `Cargo.lock` or `deny.toml` change) and `docker build` (Alpine smoke test, when sources or the Dockerfile change). When they run, they should pass too.
+Two more run only when relevant files change: `check` from the cargo-deny workflow (licenses and RustSec advisories, when `Cargo.toml`, `Cargo.lock` or `deny.toml` change) and `docker build` (Alpine smoke test, when sources or the Dockerfile change). When they run, they should pass too.
 
 If this is your first contribution, CI on your PR waits until a maintainer approves the workflow run. That's a GitHub safeguard for forks, not a sign anything is wrong.
 
@@ -85,7 +89,7 @@ For my own reference â€” this section is internal. Contributors don't cut releas
    5. `cargo test` (sanity)
    6. Commit as `release: vX.Y.Z`
 2. Open a PR titled `release: vX.Y.Z` and squash-merge it once CI is green.
-3. Tag the merge commit: `git fetch origin`, check `git log -1 origin/main` is the release commit, then `git tag -a vX.Y.Z origin/main -m "vX.Y.Z"`.
+3. Tag the PR's merge commit (not the tip of `main`: the docs-sync commit usually lands on top within a minute): `git fetch origin && git tag -a vX.Y.Z "$(gh pr view <PR> --json mergeCommit -q .mergeCommit.oid)" -m "vX.Y.Z"`.
 4. `git push origin vX.Y.Z` â€” the release workflow takes over from there.
 
 `docs/_config.yml` (Jekyll `version`) and `docs/changelog.md` update themselves via the sync-changelog workflow after the merge lands. That workflow is the only thing that pushes to `main` directly: GitHub Actions is the sole bypass on the branch rule.
